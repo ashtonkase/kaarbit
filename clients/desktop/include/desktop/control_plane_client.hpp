@@ -1,0 +1,63 @@
+#pragma once
+
+#include "desktop/models.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace desktop {
+
+struct ParsedEndpoint {
+    std::string host{"127.0.0.1"};
+    std::string port{"8080"};
+    std::string base_path;
+    bool valid{false};
+};
+
+class ControlPlaneClient {
+public:
+    explicit ControlPlaneClient(std::string base_http_url = "http://127.0.0.1:8080");
+
+    void set_base_url(std::string base_http_url);
+    std::string base_url() const { return base_http_url_; }
+    std::string derive_ws_url() const;
+
+    bool fetch_online_stores(std::vector<OnlineStoreEntry>& out_stores, std::string& out_error) const;
+
+    bool fetch_wallet_balance(
+        const std::string& user_id,
+        WalletBalanceInfo& out_balance,
+        std::string& out_error) const;
+
+    bool buy_pack(
+        const BuyApiRequest& req,
+        BuyApiResponse& out_response,
+        std::string& out_receipt_json,
+        std::string& out_error) const;
+
+    bool simulate_paddle_topup(
+        const std::string& webhook_secret,
+        const std::string& event_id,
+        const std::string& buyer_id,
+        std::int64_t amount_cents,
+        std::int64_t& out_balance_cents,
+        std::string& out_error) const;
+
+    static ParsedEndpoint parse_http_url(const std::string& url);
+
+private:
+    bool send_http(
+        const std::string& method,
+        const std::string& target,
+        const std::string& body,
+        const std::string& paddle_signature,
+        int& out_status_code,
+        std::string& out_response_body,
+        std::string& out_error) const;
+
+    std::string base_http_url_;
+    ParsedEndpoint endpoint_;
+};
+
+} // namespace desktop

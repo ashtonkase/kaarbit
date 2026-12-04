@@ -1,0 +1,1169 @@
+#include "server/ledger_db.hpp"
+
+#include <boost/asio/as_tuple.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
+#include <libpq-fe.h>
+
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace control_plane {
+
+namespace asio = boost::asio;
+
+namespace {
+
+struct PgResultDeleter {
+    void operator()(PGresult* res) const noexcept {
+        if (res != nullptr) {
+            PQclear(res);
+        }
+    }
+};
+
+using PgResultPtr = std::unique_ptr<PGresult, PgResultDeleter>;
+
+struct PgParam {
+    std::string data;
+    bool is_binary{false};
+
+    static PgParam text(std::string value) {
+        return PgParam{std::move(value), false};
+    }
+
+    static PgParam binary(std::span<const std::uint8_t> bytes) {
+        std::string raw(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        return PgParam{std::move(raw), true};
+    }
+};
+
+struct QueryOutcome {
+    PgResultPtr result;
+    std::string error;
+    std::string sqlstate;
+    bool ok{false};
+};
+
+bool is_valid_decimal_rate(std::string_view rate) noexcept {
+    if (rate.empty() || rate.size() > 20) {
+        return false;
+    }
+    bool saw_digit = false;
+    bool saw_dot = false;
+    for (const char c : rate) {
+        if (c >= '0' && c <= '9') {
+            saw_digit = true;
+        } else if (c == '.' && !saw_dot) {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+    return saw_digit;
+}
+
+std::optional<std::int64_t> parse_i64(std::string_view text) noexcept {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    std::int64_t value = 0;
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+bool is_retryable_sqlstate(std::string_view sqlstate) noexcept {
+    return sqlstate == "40001" || sqlstate == "40P01";
+}
+
+constexpr int kMaxSerializableRetries = 5;
+constexpr std::size_t kMaxIdleConnections = 16;
+
+} // namespace
+
+class AsyncPgConnection {
+public:
+    explicit AsyncPgConnection(asio::any_io_executor ex)
+        : sock_(std::move(ex)) {}
+
+    ~AsyncPgConnection() {
+        close();
+    }
+
+    AsyncPgConnection(const AsyncPgConnection&) = delete;
+    AsyncPgConnection& operator=(const AsyncPgConnection&) = delete;
+
+    void close() noexcept {
+        boost::system::error_code ec;
+        if (sock_.is_open()) {
+            // Release socket ownership from Boost.Asio BEFORE PQfinish closes it.
+            sock_.release(ec);
+        }
+        bound_fd_ = -1;
+        if (conn_ != nullptr) {
+            PQfinish(conn_);
+            conn_ = nullptr;
+        }
+    }
+
+    bool is_healthy() const noexcept {
+        return conn_ != nullptr && PQstatus(conn_) == CONNECTION_OK &&
+               PQtransactionStatus(conn_) == PQTRANS_IDLE;
+    }
+
+    asio::awaitable<std::string> async_connect(std::string_view conninfo) {
+        close();
+
+        const std::string conninfo_z(conninfo);
+        conn_ = PQconnectStart(conninfo_z.c_str());
+        if (conn_ == nullptr) {
+            co_return std::string("PQconnectStart returned null");
+        }
+        if (PQstatus(conn_) == CONNECTION_BAD) {
+            std::string err = PQerrorMessage(conn_);
+            close();
+            co_return err;
+        }
+
+        PostgresPollingStatusType status = PGRES_POLLING_WRITING;
+        while (status != PGRES_POLLING_OK) {
+            if (status == PGRES_POLLING_FAILED) {
+                std::string err = PQerrorMessage(conn_);
+                close();
+                co_return err;
+            }
+
+            if (auto sync_err = sync_socket_handle(); !sync_err.empty()) {
+                close();
+                co_return sync_err;
+            }
+
+            const auto wait_type = (status == PGRES_POLLING_READING)
+                                       ? asio::ip::tcp::socket::wait_read
+                                       : asio::ip::tcp::socket::wait_write;
+
+            auto [ec] = co_await sock_.async_wait(wait_type, asio::as_tuple(asio::use_awaitable));
+            if (ec) {
+                close();
+                co_return std::string("PostgreSQL connect async_wait failed: ") + ec.message();
+            }
+
+            status = PQconnectPoll(conn_);
+        }
+
+        if (auto sync_err = sync_socket_handle(); !sync_err.empty()) {
+            close();
+            co_return sync_err;
+        }
+
+        if (PQsetnonblocking(conn_, 1) != 0) {
+            std::string err = PQerrorMessage(conn_);
+            close();
+            co_return err;
+        }
+
+        co_return std::string{};
+    }
+
+    asio::awaitable<QueryOutcome> async_exec_params(
+        const char* sql,
+        const std::vector<PgParam>& params) {
+        QueryOutcome outcome{};
+        if (conn_ == nullptr || PQstatus(conn_) != CONNECTION_OK) {
+            outcome.error = "PostgreSQL connection is not open";
+            co_return outcome;
+        }
+
+        std::vector<const char*> values;
+        std::vector<int> lengths;
+        std::vector<int> formats;
+        values.reserve(params.size());
+        lengths.reserve(params.size());
+        formats.reserve(params.size());
+
+        for (const auto& p : params) {
+            values.push_back(p.data.c_str());
+            lengths.push_back(static_cast<int>(p.data.size()));
+            formats.push_back(p.is_binary ? 1 : 0);
+        }
+
+        const int sent = PQsendQueryParams(
+            conn_,
+            sql,
+            static_cast<int>(params.size()),
+            nullptr,
+            values.empty() ? nullptr : values.data(),
+            lengths.empty() ? nullptr : lengths.data(),
+            formats.empty() ? nullptr : formats.data(),
+            0);
+
+        if (sent == 0) {
+            outcome.error = PQerrorMessage(conn_);
+            co_return outcome;
+        }
+
+        // Flush outbound query buffer asynchronously without blocking the io_context.
+        for (;;) {
+            const int flush_rc = PQflush(conn_);
+            if (flush_rc == 0) {
+                break;
+            }
+            if (flush_rc < 0) {
+                outcome.error = PQerrorMessage(conn_);
+                co_return outcome;
+            }
+            if (auto sync_err = sync_socket_handle(); !sync_err.empty()) {
+                outcome.error = std::move(sync_err);
+                co_return outcome;
+            }
+            auto [ec] = co_await sock_.async_wait(
+                asio::ip::tcp::socket::wait_write,
+                asio::as_tuple(asio::use_awaitable));
+            if (ec) {
+                outcome.error = std::string("PostgreSQL flush async_wait failed: ") + ec.message();
+                co_return outcome;
+            }
+            if (PQconsumeInput(conn_) == 0) {
+                outcome.error = PQerrorMessage(conn_);
+                co_return outcome;
+            }
+        }
+
+        // Read all results until PQgetResult returns nullptr.
+        PgResultPtr first_result;
+        for (;;) {
+            while (PQisBusy(conn_) == 1) {
+                if (auto sync_err = sync_socket_handle(); !sync_err.empty()) {
+                    outcome.error = std::move(sync_err);
+                    co_return outcome;
+                }
+                auto [ec] = co_await sock_.async_wait(
+                    asio::ip::tcp::socket::wait_read,
+                    asio::as_tuple(asio::use_awaitable));
+                if (ec) {
+                    outcome.error = std::string("PostgreSQL read async_wait failed: ") + ec.message();
+                    co_return outcome;
+                }
+                if (PQconsumeInput(conn_) == 0) {
+                    outcome.error = PQerrorMessage(conn_);
+                    co_return outcome;
+                }
+            }
+
+            PgResultPtr res(PQgetResult(conn_));
+            if (!res) {
+                break;
+            }
+            if (!first_result) {
+                first_result = std::move(res);
+            }
+        }
+
+        if (!first_result) {
+            outcome.error = PQerrorMessage(conn_);
+            co_return outcome;
+        }
+
+        const ExecStatusType st = PQresultStatus(first_result.get());
+        if (st == PGRES_COMMAND_OK || st == PGRES_TUPLES_OK) {
+            outcome.ok = true;
+            outcome.result = std::move(first_result);
+            co_return outcome;
+        }
+
+        const char* state = PQresultErrorField(first_result.get(), PG_DIAG_SQLSTATE);
+        if (state != nullptr) {
+            outcome.sqlstate = state;
+        }
+        const char* err_msg = PQresultErrorMessage(first_result.get());
+        outcome.error = (err_msg != nullptr && *err_msg != '\0') ? err_msg : PQerrorMessage(conn_);
+        outcome.result = std::move(first_result);
+        co_return outcome;
+    }
+
+    asio::awaitable<QueryOutcome> async_exec(const char* sql) {
+        static const std::vector<PgParam> kEmpty;
+        co_return co_await async_exec_params(sql, kEmpty);
+    }
+
+private:
+    std::string sync_socket_handle() {
+        const int fd = PQsocket(conn_);
+        if (fd < 0) {
+            return "PQsocket returned invalid descriptor";
+        }
+        if (sock_.is_open() && bound_fd_ == fd) {
+            return {};
+        }
+
+        boost::system::error_code ec;
+        if (sock_.is_open()) {
+            sock_.release(ec);
+            bound_fd_ = -1;
+        }
+
+        // On Windows (MSVC), wrap PQsocket() into boost::asio::ip::tcp::socket
+        // using assign() and release() before PQfinish().
+        sock_.assign(
+            asio::ip::tcp::v4(),
+            static_cast<asio::ip::tcp::socket::native_handle_type>(fd),
+            ec);
+        if (ec) {
+            return std::string("tcp::socket::assign failed: ") + ec.message();
+        }
+        bound_fd_ = fd;
+        return {};
+    }
+
+    PGconn* conn_{nullptr};
+    asio::ip::tcp::socket sock_;
+    int bound_fd_{-1};
+};
+
+namespace {
+
+asio::awaitable<std::optional<std::int64_t>> ensure_account_id(
+    AsyncPgConnection& conn,
+    std::optional<std::string> owner_user_id,
+    const std::string& account_code,
+    const char* account_type,
+    std::string& out_error,
+    std::string& out_sqlstate) {
+    if (owner_user_id.has_value()) {
+        auto ins = co_await conn.async_exec_params(
+            "INSERT INTO accounts (owner_user_id, code, type, currency) "
+            "VALUES ($1::uuid, $2, $3::account_type, 'USD') "
+            "ON CONFLICT (code) DO NOTHING",
+            {PgParam::text(*owner_user_id), PgParam::text(account_code), PgParam::text(account_type)});
+        if (!ins.ok) {
+            out_error = ins.error;
+            out_sqlstate = ins.sqlstate;
+            co_return std::nullopt;
+        }
+    }
+
+    auto sel = co_await conn.async_exec_params(
+        "SELECT id FROM accounts WHERE code = $1",
+        {PgParam::text(account_code)});
+    if (!sel.ok) {
+        out_error = sel.error;
+        out_sqlstate = sel.sqlstate;
+        co_return std::nullopt;
+    }
+    if (PQntuples(sel.result.get()) != 1) {
+        out_error = "Account not found: " + account_code;
+        co_return std::nullopt;
+    }
+
+    const char* raw_id = PQgetvalue(sel.result.get(), 0, 0);
+    const auto parsed = parse_i64(raw_id ? std::string_view{raw_id} : std::string_view{});
+    if (!parsed) {
+        out_error = "Failed to parse account id for: " + account_code;
+        co_return std::nullopt;
+    }
+    co_return parsed;
+}
+
+asio::awaitable<std::optional<std::int64_t>> query_credit_balance_cents(
+    AsyncPgConnection& conn,
+    std::int64_t account_id,
+    std::string& out_error,
+    std::string& out_sqlstate) {
+    auto res = co_await conn.async_exec_params(
+        "SELECT COALESCE(-SUM(amount_cents), 0) FROM ledger_lines WHERE account_id = $1::bigint",
+        {PgParam::text(std::to_string(account_id))});
+    if (!res.ok) {
+        out_error = res.error;
+        out_sqlstate = res.sqlstate;
+        co_return std::nullopt;
+    }
+    if (PQntuples(res.result.get()) != 1) {
+        out_error = "Unexpected row count querying account balance";
+        co_return std::nullopt;
+    }
+    const char* val = PQgetvalue(res.result.get(), 0, 0);
+    const auto parsed = parse_i64(val ? std::string_view{val} : std::string_view{});
+    if (!parsed) {
+        out_error = "Failed to parse account balance";
+        co_return std::nullopt;
+    }
+    co_return parsed;
+}
+
+} // namespace
+
+LedgerDb::LedgerDb(
+    asio::any_io_executor executor,
+    std::string conninfo,
+    std::array<std::uint8_t, 32> ed25519_public_key,
+    std::array<std::uint8_t, 64> ed25519_secret_key)
+    : executor_(std::move(executor)),
+      conninfo_(std::move(conninfo)),
+      ed25519_public_key_(ed25519_public_key),
+      ed25519_secret_key_(ed25519_secret_key) {}
+
+LedgerDb::~LedgerDb() {
+    std::lock_guard lock(pool_mutex_);
+    idle_pool_.clear();
+}
+
+asio::awaitable<std::unique_ptr<AsyncPgConnection>> LedgerDb::acquire_connection() {
+    {
+        std::lock_guard lock(pool_mutex_);
+        while (!idle_pool_.empty()) {
+            auto conn = std::move(idle_pool_.back());
+            idle_pool_.pop_back();
+            if (conn && conn->is_healthy()) {
+                co_return conn;
+            }
+        }
+    }
+
+    auto conn = std::make_unique<AsyncPgConnection>(executor_);
+    const std::string err = co_await conn->async_connect(conninfo_);
+    if (!err.empty()) {
+        co_return nullptr;
+    }
+    co_return conn;
+}
+
+void LedgerDb::release_connection(std::unique_ptr<AsyncPgConnection> conn) noexcept {
+    if (!conn || !conn->is_healthy()) {
+        return;
+    }
+    std::lock_guard lock(pool_mutex_);
+    if (idle_pool_.size() < kMaxIdleConnections) {
+        idle_pool_.push_back(std::move(conn));
+    }
+}
+
+asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
+    std::string event_id,
+    std::string buyer_user_id,
+    std::int64_t amount_cents,
+    std::string fx_rate_ngn) {
+    TopupResult out{};
+    if (event_id.empty() || event_id.size() > 100 || !is_valid_uuid(buyer_user_id) ||
+        amount_cents <= 0 || !is_valid_decimal_rate(fx_rate_ngn)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid Paddle top-up parameters";
+        co_return out;
+    }
+
+    const std::string reference_id = "paddle:" + event_id;
+    const std::string wallet_code = "USER_WALLET_" + buyer_user_id;
+
+    for (int attempt = 0; attempt < kMaxSerializableRetries; ++attempt) {
+        auto conn = co_await acquire_connection();
+        if (!conn) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Failed to connect to PostgreSQL";
+            co_return out;
+        }
+
+        std::string sqlstate;
+        auto begin = co_await conn->async_exec("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        if (!begin.ok) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = begin.error;
+            conn->close();
+            co_return out;
+        }
+
+        const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
+            (void)co_await conn->async_exec("ROLLBACK");
+            if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                release_connection(std::move(conn));
+                co_return true;
+            }
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = err;
+            release_connection(std::move(conn));
+            co_return false;
+        };
+
+        std::string helper_err;
+        const auto sys_cash_id = co_await ensure_account_id(
+            *conn, std::nullopt, "SYS_PADDLE_CASH", "ASSET", helper_err, sqlstate);
+        if (!sys_cash_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto wallet_id = co_await ensure_account_id(
+            *conn, buyer_user_id, wallet_code, "LIABILITY", helper_err, sqlstate);
+        if (!wallet_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto je_ins = co_await conn->async_exec_params(
+            "INSERT INTO journal_entries (reference_type, reference_id, fx_rate_ngn, description) "
+            "VALUES ('WALLET_TOPUP', $1, $2::numeric(12,4), $3) "
+            "ON CONFLICT (reference_id) DO NOTHING "
+            "RETURNING id::text",
+            {
+                PgParam::text(reference_id),
+                PgParam::text(fx_rate_ngn),
+                PgParam::text("Paddle wallet top-up for buyer " + buyer_user_id),
+            });
+        if (!je_ins.ok) {
+            if (co_await rollback_and_check_retry(je_ins.error, je_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        if (PQntuples(je_ins.result.get()) == 0) {
+            // Idempotent replay: fetch existing journal entry id and current balance.
+            auto existing = co_await conn->async_exec_params(
+                "SELECT id::text FROM journal_entries WHERE reference_id = $1",
+                {PgParam::text(reference_id)});
+            if (!existing.ok || PQntuples(existing.result.get()) != 1) {
+                if (co_await rollback_and_check_retry(
+                        existing.ok ? "Existing journal entry missing on conflict" : existing.error,
+                        existing.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            const std::string existing_je_id = PQgetvalue(existing.result.get(), 0, 0);
+            const auto balance = co_await query_credit_balance_cents(*conn, *wallet_id, helper_err, sqlstate);
+            if (!balance) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            auto commit = co_await conn->async_exec("COMMIT");
+            if (!commit.ok) {
+                if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            out.status = LedgerStatus::Ok;
+            out.journal_entry_id = existing_je_id;
+            out.balance_cents = *balance;
+            out.idempotent_replay = true;
+            release_connection(std::move(conn));
+            co_return out;
+        }
+
+        const std::string journal_entry_id = PQgetvalue(je_ins.result.get(), 0, 0);
+
+        // Double-entry lines:
+        //   Debit  SYS_PADDLE_CASH      (+amount_cents)
+        //   Credit USER_WALLET_<buyer>  (-amount_cents)
+        auto lines_ins = co_await conn->async_exec_params(
+            "INSERT INTO ledger_lines (journal_entry_id, account_id, amount_cents) VALUES "
+            "($1::uuid, $2::bigint, $3::bigint), "
+            "($1::uuid, $4::bigint, $5::bigint)",
+            {
+                PgParam::text(journal_entry_id),
+                PgParam::text(std::to_string(*sys_cash_id)),
+                PgParam::text(std::to_string(amount_cents)),
+                PgParam::text(std::to_string(*wallet_id)),
+                PgParam::text(std::to_string(-amount_cents)),
+            });
+        if (!lines_ins.ok) {
+            if (co_await rollback_and_check_retry(lines_ins.error, lines_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto balance = co_await query_credit_balance_cents(*conn, *wallet_id, helper_err, sqlstate);
+        if (!balance) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto commit = co_await conn->async_exec("COMMIT");
+        if (!commit.ok) {
+            if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        out.status = LedgerStatus::Ok;
+        out.journal_entry_id = journal_entry_id;
+        out.balance_cents = *balance;
+        out.idempotent_replay = false;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::DatabaseError;
+    out.error_message = "Exceeded SERIALIZABLE retry limit";
+    co_return out;
+}
+
+asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
+    std::string buyer_user_id,
+    std::string seller_user_id,
+    std::string pack_id,
+    std::int64_t amount_cents,
+    std::string fx_rate_ngn) {
+    PurchaseResult out{};
+    if (!is_valid_uuid(buyer_user_id) || !is_valid_uuid(seller_user_id) ||
+        !is_valid_uuid(pack_id) || buyer_user_id == seller_user_id ||
+        amount_cents <= 0 || !is_valid_decimal_rate(fx_rate_ngn)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid purchase parameters";
+        co_return out;
+    }
+
+    // Strict integer cent arithmetic: Seller gets 85%, Platform gets remaining 15%.
+    const std::int64_t seller_cents = (amount_cents * 85) / 100;
+    const std::int64_t fee_cents = amount_cents - seller_cents;
+    if (seller_cents <= 0 || fee_cents <= 0) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Purchase amount too small for 85/15 integer split";
+        co_return out;
+    }
+
+    const std::string buyer_wallet_code = "USER_WALLET_" + buyer_user_id;
+    const std::string seller_payable_code = "CREATOR_PAYABLE_" + seller_user_id;
+
+    for (int attempt = 0; attempt < kMaxSerializableRetries; ++attempt) {
+        auto conn = co_await acquire_connection();
+        if (!conn) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Failed to connect to PostgreSQL";
+            co_return out;
+        }
+
+        std::string sqlstate;
+        auto begin = co_await conn->async_exec("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        if (!begin.ok) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = begin.error;
+            conn->close();
+            co_return out;
+        }
+
+        const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
+            (void)co_await conn->async_exec("ROLLBACK");
+            if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                release_connection(std::move(conn));
+                co_return true;
+            }
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = err;
+            release_connection(std::move(conn));
+            co_return false;
+        };
+
+        std::string helper_err;
+        const auto buyer_wallet_id = co_await ensure_account_id(
+            *conn, buyer_user_id, buyer_wallet_code, "LIABILITY", helper_err, sqlstate);
+        if (!buyer_wallet_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto seller_payable_id = co_await ensure_account_id(
+            *conn, seller_user_id, seller_payable_code, "LIABILITY", helper_err, sqlstate);
+        if (!seller_payable_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto sys_rev_fee_id = co_await ensure_account_id(
+            *conn, std::nullopt, "SYS_REV_FEE", "REVENUE", helper_err, sqlstate);
+        if (!sys_rev_fee_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto current_balance = co_await query_credit_balance_cents(
+            *conn, *buyer_wallet_id, helper_err, sqlstate);
+        if (!current_balance) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        if (*current_balance < amount_cents) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::InsufficientFunds;
+            out.error_message = "Insufficient wallet balance";
+            out.buyer_balance_cents = *current_balance;
+            co_return out;
+        }
+
+        const std::string receipt_id = generate_uuid_v4();
+        const std::int64_t issued_at_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+
+        const ReceiptPayload payload{
+            .receipt_id = receipt_id,
+            .buyer_id = buyer_user_id,
+            .seller_id = seller_user_id,
+            .pack_id = pack_id,
+            .amount_cents = amount_cents,
+            .issued_at_unix = issued_at_unix,
+        };
+        const auto signature = sign_receipt_payload(payload, ed25519_secret_key_);
+
+        auto je_ins = co_await conn->async_exec_params(
+            "INSERT INTO journal_entries (reference_type, reference_id, fx_rate_ngn, description) "
+            "VALUES ('PACK_PURCHASE', $1, $2::numeric(12,4), $3) "
+            "RETURNING id::text",
+            {
+                PgParam::text("purchase:" + receipt_id),
+                PgParam::text(fx_rate_ngn),
+                PgParam::text("Pack purchase " + pack_id + " by buyer " + buyer_user_id),
+            });
+        if (!je_ins.ok || PQntuples(je_ins.result.get()) != 1) {
+            if (co_await rollback_and_check_retry(
+                    je_ins.ok ? "Missing journal_entry_id" : je_ins.error, je_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const std::string journal_entry_id = PQgetvalue(je_ins.result.get(), 0, 0);
+
+        // Double-entry lines:
+        //   Debit  USER_WALLET_<buyer>      (+amount_cents)
+        //   Credit CREATOR_PAYABLE_<seller> (-seller_cents) [85%]
+        //   Credit SYS_REV_FEE              (-fee_cents)    [15%]
+        auto lines_ins = co_await conn->async_exec_params(
+            "INSERT INTO ledger_lines (journal_entry_id, account_id, amount_cents) VALUES "
+            "($1::uuid, $2::bigint, $3::bigint), "
+            "($1::uuid, $4::bigint, $5::bigint), "
+            "($1::uuid, $6::bigint, $7::bigint)",
+            {
+                PgParam::text(journal_entry_id),
+                PgParam::text(std::to_string(*buyer_wallet_id)),
+                PgParam::text(std::to_string(amount_cents)),
+                PgParam::text(std::to_string(*seller_payable_id)),
+                PgParam::text(std::to_string(-seller_cents)),
+                PgParam::text(std::to_string(*sys_rev_fee_id)),
+                PgParam::text(std::to_string(-fee_cents)),
+            });
+        if (!lines_ins.ok) {
+            if (co_await rollback_and_check_retry(lines_ins.error, lines_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto receipt_ins = co_await conn->async_exec_params(
+            "INSERT INTO receipts (receipt_id, buyer_id, seller_id, pack_id, relay_user_id, amount_cents, ed25519_signature) "
+            "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL, $5::bigint, $6::bytea)",
+            {
+                PgParam::text(receipt_id),
+                PgParam::text(buyer_user_id),
+                PgParam::text(seller_user_id),
+                PgParam::text(pack_id),
+                PgParam::text(std::to_string(amount_cents)),
+                PgParam::binary(signature),
+            });
+        if (!receipt_ins.ok) {
+            if (co_await rollback_and_check_retry(receipt_ins.error, receipt_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto commit = co_await conn->async_exec("COMMIT");
+        if (!commit.ok) {
+            if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        out.status = LedgerStatus::Ok;
+        out.buyer_balance_cents = *current_balance - amount_cents;
+        out.seller_payable_cents = seller_cents;
+        out.platform_fee_cents = fee_cents;
+        out.receipt = SignedReceiptToken{
+            .receipt_id = receipt_id,
+            .buyer_id = buyer_user_id,
+            .seller_id = seller_user_id,
+            .pack_id = pack_id,
+            .amount_cents = amount_cents,
+            .issued_at_unix = issued_at_unix,
+            .signature_hex = bytes_to_hex(signature),
+            .public_key_hex = bytes_to_hex(ed25519_public_key_),
+        };
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::DatabaseError;
+    out.error_message = "Exceeded SERIALIZABLE retry limit";
+    co_return out;
+}
+
+asio::awaitable<RelayClaimResult> LedgerDb::claim_relay_reward(
+    std::string receipt_id,
+    std::string relay_user_id,
+    std::string fx_rate_ngn) {
+    RelayClaimResult out{};
+    out.receipt_id = receipt_id;
+    out.relay_user_id = relay_user_id;
+
+    if (!is_valid_uuid(receipt_id) || !is_valid_uuid(relay_user_id) ||
+        !is_valid_decimal_rate(fx_rate_ngn)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid relay claim parameters";
+        co_return out;
+    }
+
+    const std::string relay_wallet_code = "USER_WALLET_" + relay_user_id;
+
+    for (int attempt = 0; attempt < kMaxSerializableRetries; ++attempt) {
+        auto conn = co_await acquire_connection();
+        if (!conn) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Failed to connect to PostgreSQL";
+            co_return out;
+        }
+
+        std::string sqlstate;
+        auto begin = co_await conn->async_exec("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        if (!begin.ok) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = begin.error;
+            conn->close();
+            co_return out;
+        }
+
+        const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
+            (void)co_await conn->async_exec("ROLLBACK");
+            if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                release_connection(std::move(conn));
+                co_return true;
+            }
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = err;
+            release_connection(std::move(conn));
+            co_return false;
+        };
+
+        auto rec_sel = co_await conn->async_exec_params(
+            "SELECT buyer_id::text, COALESCE(relay_user_id::text, ''), amount_cents "
+            "FROM receipts WHERE receipt_id = $1::uuid FOR UPDATE",
+            {PgParam::text(receipt_id)});
+        if (!rec_sel.ok) {
+            if (co_await rollback_and_check_retry(rec_sel.error, rec_sel.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        if (PQntuples(rec_sel.result.get()) == 0) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::NotFound;
+            out.error_message = "Receipt not found";
+            co_return out;
+        }
+
+        const std::string buyer_id = PQgetvalue(rec_sel.result.get(), 0, 0);
+        const std::string existing_relay_id = PQgetvalue(rec_sel.result.get(), 0, 1);
+        const auto amount_cents_opt = parse_i64(PQgetvalue(rec_sel.result.get(), 0, 2));
+        if (!amount_cents_opt || *amount_cents_opt <= 0) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Corrupted receipt amount";
+            co_return out;
+        }
+
+        // Strict integer 3% split from platform's 15% cut (never from creator's 85%).
+        const std::int64_t relay_cents = (*amount_cents_opt * 3) / 100;
+        if (relay_cents <= 0) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::InvalidInput;
+            out.error_message = "Pack amount too small for 3% relay reward";
+            co_return out;
+        }
+
+        if (relay_user_id == buyer_id) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::InvalidInput;
+            out.error_message = "Buyer cannot claim own relay reward";
+            co_return out;
+        }
+
+        std::string helper_err;
+        const auto relay_wallet_id = co_await ensure_account_id(
+            *conn, relay_user_id, relay_wallet_code, "LIABILITY", helper_err, sqlstate);
+        if (!relay_wallet_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        if (!existing_relay_id.empty()) {
+            if (existing_relay_id != relay_user_id) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::AlreadyClaimed;
+                out.error_message = "Receipt already claimed by another relay node";
+                co_return out;
+            }
+
+            const auto balance = co_await query_credit_balance_cents(
+                *conn, *relay_wallet_id, helper_err, sqlstate);
+            if (!balance) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            auto commit = co_await conn->async_exec("COMMIT");
+            if (!commit.ok) {
+                if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            out.status = LedgerStatus::Ok;
+            out.reward_cents = relay_cents;
+            out.relay_balance_cents = *balance;
+            out.idempotent_replay = true;
+            release_connection(std::move(conn));
+            co_return out;
+        }
+
+        const auto sys_rev_fee_id = co_await ensure_account_id(
+            *conn, std::nullopt, "SYS_REV_FEE", "REVENUE", helper_err, sqlstate);
+        if (!sys_rev_fee_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto upd = co_await conn->async_exec_params(
+            "UPDATE receipts SET relay_user_id = $2::uuid WHERE receipt_id = $1::uuid",
+            {PgParam::text(receipt_id), PgParam::text(relay_user_id)});
+        if (!upd.ok) {
+            if (co_await rollback_and_check_retry(upd.error, upd.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto je_ins = co_await conn->async_exec_params(
+            "INSERT INTO journal_entries (reference_type, reference_id, fx_rate_ngn, description) "
+            "VALUES ('RELAY_REWARD', $1, $2::numeric(12,4), $3) "
+            "RETURNING id::text",
+            {
+                PgParam::text("relay:" + receipt_id),
+                PgParam::text(fx_rate_ngn),
+                PgParam::text("Opt-In Relay 3% reward for receipt " + receipt_id),
+            });
+        if (!je_ins.ok || PQntuples(je_ins.result.get()) != 1) {
+            if (co_await rollback_and_check_retry(
+                    je_ins.ok ? "Missing journal_entry_id" : je_ins.error, je_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const std::string journal_entry_id = PQgetvalue(je_ins.result.get(), 0, 0);
+
+        // Double-entry lines:
+        //   Debit  SYS_REV_FEE        (+relay_cents) [reduces platform 15% cut by 3%]
+        //   Credit USER_WALLET_<relay>(-relay_cents) [non-withdrawable store credit]
+        auto lines_ins = co_await conn->async_exec_params(
+            "INSERT INTO ledger_lines (journal_entry_id, account_id, amount_cents) VALUES "
+            "($1::uuid, $2::bigint, $3::bigint), "
+            "($1::uuid, $4::bigint, $5::bigint)",
+            {
+                PgParam::text(journal_entry_id),
+                PgParam::text(std::to_string(*sys_rev_fee_id)),
+                PgParam::text(std::to_string(relay_cents)),
+                PgParam::text(std::to_string(*relay_wallet_id)),
+                PgParam::text(std::to_string(-relay_cents)),
+            });
+        if (!lines_ins.ok) {
+            if (co_await rollback_and_check_retry(lines_ins.error, lines_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto balance = co_await query_credit_balance_cents(
+            *conn, *relay_wallet_id, helper_err, sqlstate);
+        if (!balance) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto commit = co_await conn->async_exec("COMMIT");
+        if (!commit.ok) {
+            if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        out.status = LedgerStatus::Ok;
+        out.reward_cents = relay_cents;
+        out.relay_balance_cents = *balance;
+        out.idempotent_replay = false;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::DatabaseError;
+    out.error_message = "Exceeded SERIALIZABLE retry limit";
+    co_return out;
+}
+
+asio::awaitable<AccountBalanceResult> LedgerDb::get_account_balance(std::string account_code) {
+    AccountBalanceResult out{};
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    auto res = co_await conn->async_exec_params(
+        "SELECT COALESCE(SUM(ll.amount_cents), 0) "
+        "FROM accounts a "
+        "LEFT JOIN ledger_lines ll ON ll.account_id = a.id "
+        "WHERE a.code = $1",
+        {PgParam::text(account_code)});
+
+    if (!res.ok || PQntuples(res.result.get()) != 1) {
+        out.error_message = res.ok ? "Account balance query returned no rows" : res.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const auto parsed = parse_i64(PQgetvalue(res.result.get(), 0, 0));
+    release_connection(std::move(conn));
+    if (!parsed) {
+        out.error_message = "Failed to parse balance sum";
+        co_return out;
+    }
+
+    out.ok = true;
+    out.raw_sum_cents = *parsed;
+    out.debit_balance_cents = *parsed;
+    out.credit_balance_cents = -(*parsed);
+    co_return out;
+}
+
+asio::awaitable<AccountBalanceResult> LedgerDb::get_relay_earnings(std::string user_id) {
+    AccountBalanceResult out{};
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    auto res = co_await conn->async_exec_params(
+        "SELECT COALESCE(SUM(-ll.amount_cents), 0) "
+        "FROM ledger_lines ll "
+        "JOIN journal_entries je ON je.id = ll.journal_entry_id "
+        "JOIN accounts a ON a.id = ll.account_id "
+        "WHERE a.code = $1 AND je.reference_type = 'RELAY_REWARD'",
+        {PgParam::text("USER_WALLET_" + user_id)});
+
+    if (!res.ok || PQntuples(res.result.get()) != 1) {
+        out.error_message = res.ok ? "Relay earnings query returned no rows" : res.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const auto parsed = parse_i64(PQgetvalue(res.result.get(), 0, 0));
+    release_connection(std::move(conn));
+    if (!parsed) {
+        out.error_message = "Failed to parse relay earnings sum";
+        co_return out;
+    }
+
+    out.ok = true;
+    out.credit_balance_cents = *parsed;
+    out.raw_sum_cents = -(*parsed);
+    out.debit_balance_cents = -(*parsed);
+    co_return out;
+}
+
+asio::awaitable<LedgerAuditSummary> LedgerDb::audit_global_ledger() {
+    LedgerAuditSummary out{};
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    auto res = co_await conn->async_exec(
+        "SELECT "
+        "  COALESCE((SELECT SUM(amount_cents) FROM ledger_lines), 0), "
+        "  (SELECT COUNT(*) FROM ("
+        "     SELECT journal_entry_id FROM ledger_lines "
+        "     GROUP BY journal_entry_id HAVING SUM(amount_cents) <> 0"
+        "  ) unbalanced)");
+
+    if (!res.ok || PQntuples(res.result.get()) != 1) {
+        out.error_message = res.ok ? "Ledger audit returned no rows" : res.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const auto global_sum = parse_i64(PQgetvalue(res.result.get(), 0, 0));
+    const auto unbalanced = parse_i64(PQgetvalue(res.result.get(), 0, 1));
+    release_connection(std::move(conn));
+
+    if (!global_sum || !unbalanced) {
+        out.error_message = "Failed to parse ledger audit metrics";
+        co_return out;
+    }
+
+    out.ok = true;
+    out.global_sum_cents = *global_sum;
+    out.unbalanced_journal_count = *unbalanced;
+    co_return out;
+}
+
+} // namespace control_plane

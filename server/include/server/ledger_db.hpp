@@ -1,0 +1,129 @@
+#pragma once
+
+#include "server/crypto.hpp"
+
+#include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/awaitable.hpp>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace control_plane {
+
+enum class LedgerStatus {
+    Ok,
+    InvalidInput,
+    InsufficientFunds,
+    NotFound,
+    AlreadyClaimed,
+    DatabaseError,
+};
+
+struct TopupResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string journal_entry_id;
+    std::int64_t balance_cents{0};
+    bool idempotent_replay{false};
+};
+
+struct PurchaseResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    SignedReceiptToken receipt;
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
+struct RelayClaimResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string receipt_id;
+    std::string relay_user_id;
+    std::int64_t reward_cents{0};
+    std::int64_t relay_balance_cents{0};
+    bool idempotent_replay{false};
+};
+
+struct LedgerAuditSummary {
+    bool ok{false};
+    std::string error_message;
+    std::int64_t global_sum_cents{0};
+    std::int64_t unbalanced_journal_count{0};
+};
+
+struct AccountBalanceResult {
+    bool ok{false};
+    std::string error_message;
+    // Raw SUM(amount_cents): positive = debit-heavy, negative = credit-heavy.
+    std::int64_t raw_sum_cents{0};
+    // Normal balance for credit-normal accounts (LIABILITY / REVENUE): -SUM(amount_cents).
+    std::int64_t credit_balance_cents{0};
+    // Normal balance for debit-normal accounts (ASSET / EXPENSE): +SUM(amount_cents).
+    std::int64_t debit_balance_cents{0};
+};
+
+class AsyncPgConnection;
+
+class LedgerDb {
+public:
+    LedgerDb(
+        boost::asio::any_io_executor executor,
+        std::string conninfo,
+        std::array<std::uint8_t, 32> ed25519_public_key,
+        std::array<std::uint8_t, 64> ed25519_secret_key);
+
+    ~LedgerDb();
+
+    LedgerDb(const LedgerDb&) = delete;
+    LedgerDb& operator=(const LedgerDb&) = delete;
+
+    boost::asio::awaitable<TopupResult> credit_wallet_from_paddle(
+        std::string event_id,
+        std::string buyer_user_id,
+        std::int64_t amount_cents,
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<PurchaseResult> purchase_pack(
+        std::string buyer_user_id,
+        std::string seller_user_id,
+        std::string pack_id,
+        std::int64_t amount_cents,
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<RelayClaimResult> claim_relay_reward(
+        std::string receipt_id,
+        std::string relay_user_id,
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<AccountBalanceResult> get_account_balance(std::string account_code);
+
+    boost::asio::awaitable<AccountBalanceResult> get_relay_earnings(std::string user_id);
+
+    boost::asio::awaitable<LedgerAuditSummary> audit_global_ledger();
+
+    std::span<const std::uint8_t, 32> ed25519_public_key() const noexcept {
+        return ed25519_public_key_;
+    }
+
+private:
+    boost::asio::awaitable<std::unique_ptr<AsyncPgConnection>> acquire_connection();
+    void release_connection(std::unique_ptr<AsyncPgConnection> conn) noexcept;
+
+    boost::asio::any_io_executor executor_;
+    std::string conninfo_;
+    std::array<std::uint8_t, 32> ed25519_public_key_{};
+    std::array<std::uint8_t, 64> ed25519_secret_key_{};
+
+    std::mutex pool_mutex_;
+    std::vector<std::unique_ptr<AsyncPgConnection>> idle_pool_;
+};
+
+} // namespace control_plane

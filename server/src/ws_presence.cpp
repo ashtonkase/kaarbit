@@ -1,0 +1,939 @@
+#include "server/ws_presence.hpp"
+#include "server/crypto.hpp"
+
+#include <algorithm>
+#include <boost/asio/as_tuple.hpp>
+#include <boost/asio/cancel_after.hpp>
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/asio/use_awaitable.hpp>
+#include <boost/beast/core/buffers_to_string.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/redis/config.hpp>
+#include <boost/redis/connection.hpp>
+#include <boost/redis/ignore.hpp>
+#include <boost/redis/logger.hpp>
+#include <boost/redis/request.hpp>
+#include <boost/redis/response.hpp>
+#include <glaze/json.hpp>
+
+#include <chrono>
+#include <deque>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace control_plane {
+
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace websocket = beast::websocket;
+namespace redis = boost::redis;
+
+namespace detail {
+
+struct WsInboundMessage {
+    std::string type;
+    std::string peer_id;
+    std::string role;
+    std::string store_id;
+    std::string seller_id;
+    std::string target_peer_id;
+    std::string sdp;
+    std::string candidate;
+    std::string sdp_mid;
+    std::int32_t sdp_mline_index{0};
+    std::string pack_id;
+    std::string receipt_id;
+    std::string canonical_key_hex;
+    std::string title;
+    std::string artist;
+    std::int64_t price_cents{1000};
+    std::string file_name;
+    SignedReceiptToken receipt_token{};
+};
+
+struct WsAckMessage {
+    std::string type;
+    std::string status;
+    std::string detail;
+    std::int64_t ttl_seconds{0};
+    std::string public_key_hex;
+};
+
+struct WsSeederInfoMessage {
+    std::string type;
+    std::string status;
+    std::string pack_id;
+    std::string peer_id;
+    std::string role;
+};
+
+struct WsRelayKeyRespMessage {
+    std::string type;
+    std::string status;
+    std::string detail;
+    std::string pack_id;
+    std::string receipt_id;
+    std::string canonical_key_hex;
+};
+
+struct WsRelayEnvelope {
+    std::string type;
+    std::string from_peer_id;
+    std::string target_peer_id;
+    std::string sdp;
+    std::string candidate;
+    std::string sdp_mid;
+    std::int32_t sdp_mline_index{0};
+    std::string pack_id;
+    std::string receipt_id;
+};
+
+} // namespace detail
+
+namespace {
+
+constexpr std::string_view kStoreKeyPrefix = "store:";
+constexpr std::string_view kStoreKeySuffix = ":online";
+
+using detail::WsAckMessage;
+using detail::WsInboundMessage;
+using detail::WsRelayEnvelope;
+using detail::WsRelayKeyRespMessage;
+using detail::WsSeederInfoMessage;
+
+std::int64_t unix_now_seconds() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string make_store_online_key(std::string_view store_id) {
+    std::string key;
+    key.reserve(kStoreKeyPrefix.size() + store_id.size() + kStoreKeySuffix.size());
+    key.append(kStoreKeyPrefix);
+    key.append(store_id);
+    key.append(kStoreKeySuffix);
+    return key;
+}
+
+std::string extract_store_id_from_key(std::string_view key) {
+    if (key.size() > kStoreKeyPrefix.size() + kStoreKeySuffix.size() &&
+        key.starts_with(kStoreKeyPrefix) && key.ends_with(kStoreKeySuffix)) {
+        return std::string(
+            key.substr(kStoreKeyPrefix.size(),
+                       key.size() - kStoreKeyPrefix.size() - kStoreKeySuffix.size()));
+    }
+    return std::string(key);
+}
+
+template <class T>
+std::string to_json_string(const T& value) {
+    std::string out;
+    (void)glz::write_json(value, out);
+    return out;
+}
+
+} // namespace
+
+class WsSession : public std::enable_shared_from_this<WsSession> {
+public:
+    WsSession(
+        websocket::stream<beast::tcp_stream> ws,
+        std::shared_ptr<PresenceService> presence)
+        : strand_(asio::make_strand(ws.get_executor())),
+          ws_(std::move(ws)),
+          presence_(std::move(presence)),
+          write_signal_(strand_) {
+        write_signal_.expires_at(asio::steady_timer::time_point::max());
+    }
+
+    void enqueue_text(std::string payload) {
+        auto self = shared_from_this();
+        asio::post(strand_, [self = std::move(self), payload = std::move(payload)]() mutable {
+            if (self->closed_) {
+                return;
+            }
+            self->write_queue_.push_back(std::move(payload));
+            self->write_signal_.cancel_one();
+        });
+    }
+
+    asio::awaitable<void> run(http::request<http::string_body> upgrade_req) {
+        ws_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
+        ws_.set_option(websocket::stream_base::decorator([](websocket::response_type& res) {
+            res.set(http::field::server, "kaarbit-control-plane/0.1");
+        }));
+
+        auto [accept_ec] = co_await ws_.async_accept(
+            upgrade_req, asio::as_tuple(asio::use_awaitable));
+        if (accept_ec) {
+            co_return;
+        }
+
+        auto self = shared_from_this();
+        asio::co_spawn(
+            strand_,
+            [self]() -> asio::awaitable<void> {
+                co_await self->writer_loop();
+            },
+            asio::detached);
+
+        beast::flat_buffer read_buffer;
+        for (;;) {
+            read_buffer.consume(read_buffer.size());
+            auto [read_ec, bytes_read] = co_await ws_.async_read(
+                read_buffer, asio::as_tuple(asio::use_awaitable));
+            (void)bytes_read;
+            if (read_ec) {
+                break;
+            }
+
+            const std::string raw = beast::buffers_to_string(read_buffer.data());
+            co_await handle_inbound_message(raw);
+        }
+
+        closed_ = true;
+        write_signal_.cancel();
+        if (!peer_id_.empty()) {
+            presence_->unregister_peer_session(peer_id_, this);
+            presence_->remove_peer_announcements(peer_id_);
+        }
+        if (!store_id_.empty()) {
+            (void)co_await presence_->remove_store_online(store_id_);
+        }
+    }
+
+private:
+    asio::awaitable<void> writer_loop() {
+        while (!closed_) {
+            if (write_queue_.empty()) {
+                auto [wait_ec] = co_await write_signal_.async_wait(
+                    asio::as_tuple(asio::use_awaitable));
+                (void)wait_ec;
+                continue;
+            }
+
+            std::string next_msg = std::move(write_queue_.front());
+            write_queue_.pop_front();
+
+            ws_.text(true);
+            auto [write_ec, bytes_written] = co_await ws_.async_write(
+                asio::buffer(next_msg), asio::as_tuple(asio::use_awaitable));
+            (void)bytes_written;
+            if (write_ec) {
+                closed_ = true;
+                break;
+            }
+        }
+        co_return;
+    }
+
+    asio::awaitable<void> handle_inbound_message(std::string_view raw_json) {
+        WsInboundMessage msg{};
+        const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(msg, raw_json);
+        if (parse_err) {
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "error",
+                .status = "invalid_json",
+                .detail = "Failed to parse WebSocket JSON frame",
+            }));
+            co_return;
+        }
+
+        if (msg.type == "register") {
+            if (msg.peer_id.empty()) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "invalid_request",
+                    .detail = "register requires peer_id",
+                }));
+                co_return;
+            }
+
+            if (!peer_id_.empty() && peer_id_ != msg.peer_id) {
+                presence_->unregister_peer_session(peer_id_, this);
+            }
+            peer_id_ = msg.peer_id;
+            presence_->register_peer_session(peer_id_, shared_from_this());
+
+            if (!msg.store_id.empty()) {
+                store_id_ = msg.store_id;
+                seller_id_ = msg.seller_id.empty() ? msg.peer_id : msg.seller_id;
+                (void)co_await presence_->refresh_store_heartbeat(store_id_, seller_id_, peer_id_);
+            }
+
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "registered",
+                .status = "ok",
+                .detail = peer_id_,
+                .ttl_seconds = store_id_.empty() ? 0 : PresenceService::kStoreOnlineTtlSeconds,
+                .public_key_hex = presence_->public_key_hex(),
+            }));
+            co_return;
+        }
+
+        if (msg.type == "heartbeat") {
+            const std::string target_store = msg.store_id.empty() ? store_id_ : msg.store_id;
+            const std::string target_seller = msg.seller_id.empty() ? seller_id_ : msg.seller_id;
+            if (target_store.empty()) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "invalid_request",
+                    .detail = "heartbeat requires store_id",
+                }));
+                co_return;
+            }
+            store_id_ = target_store;
+            seller_id_ = target_seller.empty() ? peer_id_ : target_seller;
+
+            const bool refreshed = co_await presence_->refresh_store_heartbeat(
+                store_id_, seller_id_, peer_id_);
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "heartbeat_ack",
+                .status = refreshed ? "ok" : "redis_unavailable",
+                .detail = store_id_,
+                .ttl_seconds = refreshed ? PresenceService::kStoreOnlineTtlSeconds : 0,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "store_close") {
+            const std::string target_store = msg.store_id.empty() ? store_id_ : msg.store_id;
+            if (!target_store.empty()) {
+                (void)co_await presence_->remove_store_online(target_store);
+                if (target_store == store_id_) {
+                    store_id_.clear();
+                }
+            }
+            if (!peer_id_.empty()) {
+                presence_->remove_peer_announcements(peer_id_, "seller");
+            }
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "store_closed",
+                .status = "ok",
+                .detail = target_store,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "announce_pack") {
+            const std::string active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
+            const std::string role = msg.role.empty() ? "seller" : msg.role;
+            if (active_peer.empty() || msg.pack_id.empty()) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "invalid_request",
+                    .detail = "announce_pack requires registered peer_id and pack_id",
+                }));
+                co_return;
+            }
+            const OnlinePackInfo meta{
+                .pack_id = msg.pack_id,
+                .title = msg.title,
+                .artist = msg.artist,
+                .price_cents = msg.price_cents > 0 ? msg.price_cents : 1000,
+                .file_name = msg.file_name,
+            };
+            presence_->announce_pack(msg.pack_id, active_peer, role, meta);
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "pack_announced",
+                .status = "ok",
+                .detail = msg.pack_id,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "unannounce_pack") {
+            const std::string active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
+            if (!active_peer.empty()) {
+                if (msg.pack_id.empty()) {
+                    presence_->remove_peer_announcements(active_peer, msg.role);
+                } else {
+                    presence_->unannounce_pack(msg.pack_id, active_peer, msg.role);
+                }
+            }
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "pack_unannounced",
+                .status = "ok",
+                .detail = msg.pack_id,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "find_seeder") {
+            if (msg.pack_id.empty()) {
+                enqueue_text(to_json_string(WsSeederInfoMessage{
+                    .type = "seeder_info",
+                    .status = "invalid_request",
+                    .pack_id = msg.pack_id,
+                }));
+                co_return;
+            }
+            const auto found = presence_->find_seeder(msg.pack_id, msg.seller_id);
+            if (!found) {
+                enqueue_text(to_json_string(WsSeederInfoMessage{
+                    .type = "seeder_info",
+                    .status = "offline",
+                    .pack_id = msg.pack_id,
+                }));
+                co_return;
+            }
+            enqueue_text(to_json_string(WsSeederInfoMessage{
+                .type = "seeder_info",
+                .status = "ok",
+                .pack_id = msg.pack_id,
+                .peer_id = found->peer_id,
+                .role = found->role,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "publish_relay_key") {
+            const std::string active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
+            if (active_peer.empty() || msg.pack_id.empty() ||
+                !presence_->publish_relay_key(msg.pack_id, active_peer, msg.canonical_key_hex)) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "invalid_request",
+                    .detail = "publish_relay_key requires valid pack_id and 64-char hex canonical_key_hex",
+                }));
+                co_return;
+            }
+            enqueue_text(to_json_string(WsAckMessage{
+                .type = "relay_key_published",
+                .status = "ok",
+                .detail = msg.pack_id,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "relay_key_req") {
+            if (msg.pack_id.empty() || msg.receipt_id.empty()) {
+                enqueue_text(to_json_string(WsRelayKeyRespMessage{
+                    .type = "relay_key_resp",
+                    .status = "invalid_request",
+                    .detail = "relay_key_req requires pack_id and receipt_id",
+                    .pack_id = msg.pack_id,
+                    .receipt_id = msg.receipt_id,
+                }));
+                co_return;
+            }
+
+            if (msg.receipt_token.pack_id != msg.pack_id ||
+                msg.receipt_token.receipt_id != msg.receipt_id ||
+                !verify_signed_receipt_token(msg.receipt_token, presence_->ed25519_public_key())) {
+                enqueue_text(to_json_string(WsRelayKeyRespMessage{
+                    .type = "relay_key_resp",
+                    .status = "unauthorized",
+                    .detail = "Ed25519 ReceiptToken verification failed",
+                    .pack_id = msg.pack_id,
+                    .receipt_id = msg.receipt_id,
+                }));
+                co_return;
+            }
+
+            const auto key_hex = presence_->get_relay_key(msg.pack_id);
+            if (!key_hex) {
+                enqueue_text(to_json_string(WsRelayKeyRespMessage{
+                    .type = "relay_key_resp",
+                    .status = "not_found",
+                    .detail = "Canonical relay key not registered for pack",
+                    .pack_id = msg.pack_id,
+                    .receipt_id = msg.receipt_id,
+                }));
+                co_return;
+            }
+
+            enqueue_text(to_json_string(WsRelayKeyRespMessage{
+                .type = "relay_key_resp",
+                .status = "ok",
+                .detail = "verified",
+                .pack_id = msg.pack_id,
+                .receipt_id = msg.receipt_id,
+                .canonical_key_hex = *key_hex,
+            }));
+            co_return;
+        }
+
+        if (msg.type == "sdp_offer" || msg.type == "sdp_answer" || msg.type == "ice_candidate") {
+            if (msg.target_peer_id.empty()) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "invalid_request",
+                    .detail = "signaling message requires target_peer_id",
+                }));
+                co_return;
+            }
+
+            const WsRelayEnvelope envelope{
+                .type = msg.type,
+                .from_peer_id = peer_id_.empty() ? msg.peer_id : peer_id_,
+                .target_peer_id = msg.target_peer_id,
+                .sdp = msg.sdp,
+                .candidate = msg.candidate,
+                .sdp_mid = msg.sdp_mid,
+                .sdp_mline_index = msg.sdp_mline_index,
+                .pack_id = msg.pack_id,
+                .receipt_id = msg.receipt_id,
+            };
+
+            const bool delivered = presence_->relay_signal_to_peer(
+                msg.target_peer_id, to_json_string(envelope));
+            if (!delivered) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "signal_error",
+                    .status = "peer_offline",
+                    .detail = msg.target_peer_id,
+                }));
+            }
+            co_return;
+        }
+
+        enqueue_text(to_json_string(WsAckMessage{
+            .type = "error",
+            .status = "unknown_type",
+            .detail = msg.type,
+        }));
+    }
+
+    asio::strand<asio::any_io_executor> strand_;
+    websocket::stream<beast::tcp_stream> ws_;
+    std::shared_ptr<PresenceService> presence_;
+    asio::steady_timer write_signal_;
+    std::deque<std::string> write_queue_;
+    bool closed_{false};
+
+    std::string peer_id_;
+    std::string store_id_;
+    std::string seller_id_;
+};
+
+PresenceService::PresenceService(
+    asio::any_io_executor executor,
+    std::string redis_host,
+    std::string redis_port,
+    std::chrono::milliseconds redis_timeout,
+    bool enable_redis,
+    std::array<std::uint8_t, 32> ed25519_public_key)
+    : executor_(std::move(executor)),
+      redis_host_(std::move(redis_host)),
+      redis_port_(std::move(redis_port)),
+      redis_timeout_(redis_timeout),
+      enable_redis_(enable_redis),
+      ed25519_public_key_(ed25519_public_key),
+      public_key_hex_(bytes_to_hex(ed25519_public_key_)),
+      redis_cfg_(std::make_unique<redis::config>()) {
+    redis_cfg_->addr.host = redis_host_;
+    redis_cfg_->addr.port = redis_port_;
+    redis_cfg_->clientname = "kaarbit-control-plane";
+    redis_cfg_->reconnect_wait_interval = std::chrono::seconds{1};
+    redis_cfg_->health_check_interval = std::chrono::seconds{5};
+    redis_cfg_->connect_timeout = redis_timeout_;
+    redis_cfg_->resolve_timeout = redis_timeout_;
+
+    redis_conn_ = std::make_shared<redis::connection>(
+        executor_, redis::logger{redis::logger::level::disabled});
+}
+
+PresenceService::~PresenceService() {
+    stop();
+}
+
+void PresenceService::start() {
+    if (started_ || !enable_redis_ || !redis_conn_) {
+        return;
+    }
+    started_ = true;
+
+    auto conn = redis_conn_;
+    const auto* cfg = redis_cfg_.get();
+    conn->async_run(*cfg, [conn](boost::system::error_code) {});
+}
+
+void PresenceService::stop() {
+    if (redis_conn_) {
+        redis_conn_->cancel();
+    }
+    started_ = false;
+}
+
+asio::awaitable<bool> PresenceService::refresh_store_heartbeat(
+    std::string store_id,
+    std::string seller_id,
+    std::string peer_id) {
+    if (store_id.empty()) {
+        co_return false;
+    }
+
+    const OnlineStoreInfo info{
+        .store_id = store_id,
+        .seller_id = std::move(seller_id),
+        .peer_id = std::move(peer_id),
+        .last_heartbeat_unix = unix_now_seconds(),
+    };
+
+    {
+        std::lock_guard lock(sessions_mutex_);
+        online_stores_[store_id] = OnlineStoreEntry{
+            .info = info,
+            .expires_at = std::chrono::steady_clock::now() + std::chrono::seconds{kStoreOnlineTtlSeconds},
+        };
+    }
+
+    if (!enable_redis_ || !redis_conn_) {
+        co_return true;
+    }
+
+    redis::request req;
+    req.push("SET", make_store_online_key(store_id), to_json_string(info), "EX", kStoreOnlineTtlSeconds);
+
+    auto [ec, consumed] = co_await redis_conn_->async_exec(
+        req,
+        redis::ignore,
+        asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
+    (void)consumed;
+    co_return !ec;
+}
+
+asio::awaitable<bool> PresenceService::remove_store_online(std::string store_id) {
+    if (store_id.empty()) {
+        co_return false;
+    }
+
+    {
+        std::lock_guard lock(sessions_mutex_);
+        online_stores_.erase(store_id);
+    }
+
+    if (!enable_redis_ || !redis_conn_) {
+        co_return true;
+    }
+
+    redis::request req;
+    req.push("DEL", make_store_online_key(store_id));
+
+    auto [ec, consumed] = co_await redis_conn_->async_exec(
+        req,
+        redis::ignore,
+        asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
+    (void)consumed;
+    co_return !ec;
+}
+
+void PresenceService::populate_store_packs_locked(OnlineStoreInfo& store) const {
+    store.packs.clear();
+    for (const auto& [pack_id, entries] : pack_seeders_) {
+        for (const auto& entry : entries) {
+            if (entry.peer_id == store.peer_id && entry.role == "seller") {
+                store.packs.push_back(OnlinePackInfo{
+                    .pack_id = pack_id,
+                    .title = entry.title.empty() ? pack_id : entry.title,
+                    .artist = entry.artist,
+                    .price_cents = entry.price_cents > 0 ? entry.price_cents : 1000,
+                    .file_name = entry.file_name,
+                });
+                break;
+            }
+        }
+    }
+}
+
+asio::awaitable<OnlineStoresResult> PresenceService::list_online_stores() {
+    OnlineStoresResult out{};
+    if (enable_redis_ && redis_conn_) {
+        std::vector<std::string> keys;
+        std::string cursor = "0";
+        bool redis_ok = true;
+
+        for (int iter = 0; iter < 64; ++iter) {
+            redis::request scan_req;
+            scan_req.push("SCAN", cursor, "MATCH", "store:*:online", "COUNT", 100);
+
+            redis::generic_response scan_resp;
+            auto [ec, consumed] = co_await redis_conn_->async_exec(
+                scan_req,
+                scan_resp,
+                asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
+            (void)consumed;
+            if (ec || !scan_resp.has_value()) {
+                redis_ok = false;
+                break;
+            }
+
+            std::string next_cursor = "0";
+            bool saw_cursor = false;
+            for (const auto& node : scan_resp.value()) {
+                if (node.depth == 1 && !saw_cursor &&
+                    (node.data_type == redis::resp3::type::blob_string ||
+                     node.data_type == redis::resp3::type::simple_string)) {
+                    next_cursor = node.value;
+                    saw_cursor = true;
+                } else if (node.depth == 2 &&
+                           (node.data_type == redis::resp3::type::blob_string ||
+                            node.data_type == redis::resp3::type::simple_string)) {
+                    keys.push_back(node.value);
+                }
+            }
+
+            cursor = std::move(next_cursor);
+            if (cursor == "0") {
+                break;
+            }
+        }
+
+        if (redis_ok && keys.empty()) {
+            out.ok = true;
+            co_return out;
+        }
+
+        if (redis_ok && !keys.empty()) {
+            redis::request mget_req;
+            mget_req.push_range("MGET", keys);
+
+            redis::response<std::vector<std::optional<std::string>>> mget_resp;
+            auto [mget_ec, mget_consumed] = co_await redis_conn_->async_exec(
+                mget_req,
+                mget_resp,
+                asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
+            (void)mget_consumed;
+            if (!mget_ec && std::get<0>(mget_resp).has_value()) {
+                const auto& values = std::get<0>(mget_resp).value();
+                out.stores.reserve(values.size());
+                std::lock_guard lock(sessions_mutex_);
+                for (std::size_t i = 0; i < values.size() && i < keys.size(); ++i) {
+                    if (!values[i].has_value()) {
+                        continue;
+                    }
+                    OnlineStoreInfo info{};
+                    const auto err = glz::read<glz::opts{.error_on_unknown_keys = false}>(info, *values[i]);
+                    if (err || info.store_id.empty()) {
+                        info.store_id = extract_store_id_from_key(keys[i]);
+                    }
+                    populate_store_packs_locked(info);
+                    out.stores.push_back(std::move(info));
+                }
+                out.ok = true;
+                co_return out;
+            }
+        }
+    }
+
+    // In-memory TTL fallback (when enable_redis=false or Redis is unavailable in local dev).
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(sessions_mutex_);
+    for (auto it = online_stores_.begin(); it != online_stores_.end();) {
+        if (it->second.expires_at <= now) {
+            it = online_stores_.erase(it);
+        } else {
+            OnlineStoreInfo info = it->second.info;
+            populate_store_packs_locked(info);
+            out.stores.push_back(std::move(info));
+            ++it;
+        }
+    }
+    out.ok = true;
+    co_return out;
+}
+
+asio::awaitable<void> PresenceService::handle_websocket(
+    websocket::stream<beast::tcp_stream> ws,
+    http::request<http::string_body> upgrade_req) {
+    auto session = std::make_shared<WsSession>(std::move(ws), shared_from_this());
+    co_await session->run(std::move(upgrade_req));
+}
+
+bool PresenceService::relay_signal_to_peer(const std::string& target_peer_id, std::string payload) {
+    std::shared_ptr<WsSession> target;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        const auto it = peer_sessions_.find(target_peer_id);
+        if (it != peer_sessions_.end()) {
+            target = it->second.lock();
+            if (!target) {
+                peer_sessions_.erase(it);
+            }
+        }
+    }
+    if (!target) {
+        return false;
+    }
+    target->enqueue_text(std::move(payload));
+    return true;
+}
+
+void PresenceService::register_peer_session(
+    const std::string& peer_id,
+    const std::shared_ptr<WsSession>& session) {
+    std::lock_guard lock(sessions_mutex_);
+    peer_sessions_[peer_id] = session;
+}
+
+void PresenceService::unregister_peer_session(
+    const std::string& peer_id,
+    const WsSession* session) {
+    std::lock_guard lock(sessions_mutex_);
+    const auto it = peer_sessions_.find(peer_id);
+    if (it != peer_sessions_.end()) {
+        const auto locked = it->second.lock();
+        if (!locked || locked.get() == session) {
+            peer_sessions_.erase(it);
+        }
+    }
+}
+
+void PresenceService::announce_pack(
+    const std::string& pack_id,
+    const std::string& peer_id,
+    const std::string& role,
+    const OnlinePackInfo& metadata) {
+    std::lock_guard lock(sessions_mutex_);
+    auto& entries = pack_seeders_[pack_id];
+    for (auto& entry : entries) {
+        if (entry.peer_id == peer_id && entry.role == role) {
+            if (!metadata.title.empty()) {
+                entry.title = metadata.title;
+            }
+            if (!metadata.artist.empty()) {
+                entry.artist = metadata.artist;
+            }
+            if (metadata.price_cents > 0) {
+                entry.price_cents = metadata.price_cents;
+            }
+            if (!metadata.file_name.empty()) {
+                entry.file_name = metadata.file_name;
+            }
+            return;
+        }
+    }
+    entries.push_back(PackSeederInfo{
+        .peer_id = peer_id,
+        .role = role,
+        .title = metadata.title,
+        .artist = metadata.artist,
+        .price_cents = metadata.price_cents > 0 ? metadata.price_cents : 1000,
+        .file_name = metadata.file_name,
+    });
+}
+
+void PresenceService::unannounce_pack(
+    const std::string& pack_id,
+    const std::string& peer_id,
+    const std::string& role) {
+    std::lock_guard lock(sessions_mutex_);
+    const auto it = pack_seeders_.find(pack_id);
+    if (it == pack_seeders_.end()) {
+        return;
+    }
+    auto& entries = it->second;
+    entries.erase(
+        std::remove_if(entries.begin(), entries.end(), [&](const PackSeederInfo& e) {
+            return e.peer_id == peer_id && (role.empty() || e.role == role);
+        }),
+        entries.end());
+    if (entries.empty()) {
+        pack_seeders_.erase(it);
+    }
+}
+
+void PresenceService::remove_peer_announcements(
+    const std::string& peer_id,
+    const std::string& role_filter) {
+    std::lock_guard lock(sessions_mutex_);
+    for (auto it = pack_seeders_.begin(); it != pack_seeders_.end();) {
+        auto& entries = it->second;
+        entries.erase(
+            std::remove_if(entries.begin(), entries.end(), [&](const PackSeederInfo& e) {
+                return e.peer_id == peer_id && (role_filter.empty() || e.role == role_filter);
+            }),
+            entries.end());
+        if (entries.empty()) {
+            it = pack_seeders_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::optional<PackSeederInfo> PresenceService::find_seeder(
+    const std::string& pack_id,
+    const std::string& preferred_seller_id) {
+    std::lock_guard lock(sessions_mutex_);
+    const auto it = pack_seeders_.find(pack_id);
+    if (it == pack_seeders_.end()) {
+        return std::nullopt;
+    }
+
+    auto is_peer_live = [&](const std::string& pid) -> bool {
+        const auto sit = peer_sessions_.find(pid);
+        return sit != peer_sessions_.end() && !sit->second.expired();
+    };
+
+    // Prune dead peers lazily and pick preferred seller > any seller > any relay.
+    auto& entries = it->second;
+    entries.erase(
+        std::remove_if(entries.begin(), entries.end(), [&](const PackSeederInfo& e) {
+            return !is_peer_live(e.peer_id);
+        }),
+        entries.end());
+    if (entries.empty()) {
+        pack_seeders_.erase(it);
+        return std::nullopt;
+    }
+
+    if (!preferred_seller_id.empty()) {
+        for (const auto& e : entries) {
+            if (e.role == "seller" && e.peer_id == preferred_seller_id) {
+                return e;
+            }
+        }
+    }
+    for (const auto& e : entries) {
+        if (e.role == "seller") {
+            return e;
+        }
+    }
+    for (const auto& e : entries) {
+        if (e.role == "relay") {
+            return e;
+        }
+    }
+    return entries.front();
+}
+
+bool PresenceService::publish_relay_key(
+    const std::string& pack_id,
+    const std::string& seller_id,
+    const std::string& canonical_key_hex) {
+    if (pack_id.empty() || seller_id.empty()) {
+        return false;
+    }
+    const auto decoded = hex_to_bytes(canonical_key_hex);
+    if (!decoded || decoded->size() != 32) {
+        return false;
+    }
+    std::lock_guard lock(sessions_mutex_);
+    pack_relay_keys_[pack_id] = RelayKeyEntry{
+        .seller_id = seller_id,
+        .canonical_key_hex = canonical_key_hex,
+    };
+    return true;
+}
+
+std::optional<std::string> PresenceService::get_relay_key(const std::string& pack_id) {
+    std::lock_guard lock(sessions_mutex_);
+    const auto it = pack_relay_keys_.find(pack_id);
+    if (it == pack_relay_keys_.end()) {
+        return std::nullopt;
+    }
+    return it->second.canonical_key_hex;
+}
+
+} // namespace control_plane

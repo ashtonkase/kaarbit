@@ -1,0 +1,151 @@
+#pragma once
+
+#include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/awaitable.hpp>
+#include <boost/beast/core/tcp_stream.hpp>
+#include <boost/beast/http/message.hpp>
+#include <boost/beast/http/string_body.hpp>
+#include <boost/beast/websocket/stream.hpp>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace boost::redis {
+class connection;
+struct config;
+} // namespace boost::redis
+
+namespace control_plane {
+
+struct OnlinePackInfo {
+    std::string pack_id;
+    std::string title;
+    std::string artist;
+    std::int64_t price_cents{1000};
+    std::string file_name;
+};
+
+struct OnlineStoreInfo {
+    std::string store_id;
+    std::string seller_id;
+    std::string peer_id;
+    std::int64_t last_heartbeat_unix{0};
+    std::vector<OnlinePackInfo> packs;
+};
+
+struct OnlineStoresResult {
+    bool ok{false};
+    std::string error_message;
+    std::vector<OnlineStoreInfo> stores;
+};
+
+struct PackSeederInfo {
+    std::string peer_id;
+    std::string role;
+    std::string title;
+    std::string artist;
+    std::int64_t price_cents{1000};
+    std::string file_name;
+};
+
+class WsSession;
+
+class PresenceService : public std::enable_shared_from_this<PresenceService> {
+public:
+    static constexpr std::int64_t kStoreOnlineTtlSeconds = 30;
+    static constexpr std::int64_t kExpectedHeartbeatIntervalSeconds = 15;
+
+    PresenceService(
+        boost::asio::any_io_executor executor,
+        std::string redis_host,
+        std::string redis_port,
+        std::chrono::milliseconds redis_timeout,
+        bool enable_redis,
+        std::array<std::uint8_t, 32> ed25519_public_key = {});
+
+    ~PresenceService();
+
+    PresenceService(const PresenceService&) = delete;
+    PresenceService& operator=(const PresenceService&) = delete;
+
+    void start();
+    void stop();
+
+    const std::array<std::uint8_t, 32>& ed25519_public_key() const noexcept {
+        return ed25519_public_key_;
+    }
+
+    const std::string& public_key_hex() const noexcept {
+        return public_key_hex_;
+    }
+
+    boost::asio::awaitable<bool> refresh_store_heartbeat(
+        std::string store_id,
+        std::string seller_id,
+        std::string peer_id);
+
+    boost::asio::awaitable<bool> remove_store_online(std::string store_id);
+
+    boost::asio::awaitable<OnlineStoresResult> list_online_stores();
+
+    boost::asio::awaitable<void> handle_websocket(
+        boost::beast::websocket::stream<boost::beast::tcp_stream> ws,
+        boost::beast::http::request<boost::beast::http::string_body> upgrade_req);
+
+    bool relay_signal_to_peer(const std::string& target_peer_id, std::string payload);
+
+    void register_peer_session(const std::string& peer_id, const std::shared_ptr<WsSession>& session);
+    void unregister_peer_session(const std::string& peer_id, const WsSession* session);
+
+    void announce_pack(
+        const std::string& pack_id,
+        const std::string& peer_id,
+        const std::string& role,
+        const OnlinePackInfo& metadata = {});
+    void unannounce_pack(const std::string& pack_id, const std::string& peer_id, const std::string& role);
+    void remove_peer_announcements(const std::string& peer_id, const std::string& role_filter = {});
+    std::optional<PackSeederInfo> find_seeder(const std::string& pack_id, const std::string& preferred_seller_id);
+
+    bool publish_relay_key(const std::string& pack_id, const std::string& seller_id, const std::string& canonical_key_hex);
+    std::optional<std::string> get_relay_key(const std::string& pack_id);
+
+private:
+    struct RelayKeyEntry {
+        std::string seller_id;
+        std::string canonical_key_hex;
+    };
+
+    struct OnlineStoreEntry {
+        OnlineStoreInfo info;
+        std::chrono::steady_clock::time_point expires_at;
+    };
+
+    void populate_store_packs_locked(OnlineStoreInfo& store) const;
+
+    boost::asio::any_io_executor executor_;
+    std::string redis_host_;
+    std::string redis_port_;
+    std::chrono::milliseconds redis_timeout_;
+    bool enable_redis_{true};
+    bool started_{false};
+    std::array<std::uint8_t, 32> ed25519_public_key_{};
+    std::string public_key_hex_;
+
+    std::shared_ptr<boost::redis::connection> redis_conn_;
+    std::unique_ptr<boost::redis::config> redis_cfg_;
+
+    std::mutex sessions_mutex_;
+    std::unordered_map<std::string, std::weak_ptr<WsSession>> peer_sessions_;
+    std::unordered_map<std::string, std::vector<PackSeederInfo>> pack_seeders_;
+    std::unordered_map<std::string, RelayKeyEntry> pack_relay_keys_;
+    std::unordered_map<std::string, OnlineStoreEntry> online_stores_;
+};
+
+} // namespace control_plane

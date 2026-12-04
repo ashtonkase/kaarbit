@@ -1,0 +1,22 @@
+# Build & CMake
+build/
+out/
+CMakeUserPresets.json
+
+# vcpkg
+vcpkg_installed/
+
+# MSVC / Visual Studio
+.vs/
+*.user
+*.suo
+*.pdb
+*.obj
+*.exe
+*.lib
+*.dll
+
+# Local runtime / test artifacts
+*.part
+*.wav
+*.env

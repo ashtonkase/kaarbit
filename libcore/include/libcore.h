@@ -1,0 +1,39 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct CoreNode CoreNode;
+
+typedef enum {
+    CORE_ROLE_BUYER  = 0,
+    CORE_ROLE_SELLER = 1,
+    CORE_ROLE_RELAY  = 2 // PC-only opt-in seeding
+} CoreRole;
+
+typedef void (*CoreProgressCb)(const char* pack_id, uint32_t chunks_done, uint32_t chunks_total, void* user_data);
+typedef void (*CoreStatusCb)(int status_code, const char* message, void* user_data);
+
+CoreNode* core_create(const char* control_plane_ws_url, const char* auth_jwt, const char* storage_dir);
+void      core_destroy(CoreNode* node);
+
+// Seller Mode (PC Only)
+int core_seller_mount_folder(CoreNode* node, const char* pack_id, const char* folder_path);
+int core_seller_set_store_open(CoreNode* node, int is_open);
+
+// Buyer Mode (PC & Android)
+int core_buyer_pull_pack(CoreNode* node, const char* pack_id, const uint8_t* receipt_token, size_t token_len,
+                         CoreProgressCb progress_cb, CoreStatusCb status_cb, void* user_data);
+
+// Relay Mode (PC Only, Opt-In)
+int core_relay_configure(CoreNode* node, int enabled, uint32_t max_upload_kbps, uint64_t max_cache_bytes);
+
+// Provenance / Watermark Verification
+int core_verify_watermark(const char* audio_file_path, char* out_receipt_id_buf, size_t buf_len);
+
+#ifdef __cplusplus
+}
+#endif

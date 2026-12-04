@@ -1,0 +1,311 @@
+#include "desktop/control_plane_client.hpp"
+
+#include <boost/asio/connect.hpp>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/core/tcp_stream.hpp>
+#include <boost/beast/http/field.hpp>
+#include <boost/beast/http/message.hpp>
+#include <boost/beast/http/read.hpp>
+#include <boost/beast/http/string_body.hpp>
+#include <boost/beast/http/verb.hpp>
+#include <boost/beast/http/write.hpp>
+#include <glaze/json.hpp>
+#include <sodium.h>
+
+#include <array>
+#include <chrono>
+#include <mutex>
+#include <string_view>
+
+namespace desktop {
+
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+
+namespace {
+
+void ensure_sodium_once() {
+    static std::once_flag flag;
+    std::call_once(flag, []() {
+        (void)sodium_init();
+    });
+}
+
+std::string bytes_to_hex(const unsigned char* data, std::size_t len) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(len * 2U);
+    for (std::size_t i = 0; i < len; ++i) {
+        out.push_back(kHex[(data[i] >> 4U) & 0x0FU]);
+        out.push_back(kHex[data[i] & 0x0FU]);
+    }
+    return out;
+}
+
+std::string compute_paddle_sig(
+    const std::string& secret,
+    const std::string& ts,
+    const std::string& body) {
+    ensure_sodium_once();
+    const std::string signed_payload = ts + ":" + body;
+
+    crypto_auth_hmacsha256_state state{};
+    crypto_auth_hmacsha256_init(
+        &state,
+        reinterpret_cast<const unsigned char*>(secret.data()),
+        secret.size());
+    crypto_auth_hmacsha256_update(
+        &state,
+        reinterpret_cast<const unsigned char*>(signed_payload.data()),
+        signed_payload.size());
+    std::array<unsigned char, crypto_auth_hmacsha256_BYTES> mac{};
+    crypto_auth_hmacsha256_final(&state, mac.data());
+    return "ts=" + ts + ";h1=" + bytes_to_hex(mac.data(), mac.size());
+}
+
+} // namespace
+
+ControlPlaneClient::ControlPlaneClient(std::string base_http_url) {
+    set_base_url(std::move(base_http_url));
+}
+
+void ControlPlaneClient::set_base_url(std::string base_http_url) {
+    while (!base_http_url.empty() && base_http_url.back() == '/') {
+        base_http_url.pop_back();
+    }
+    base_http_url_ = std::move(base_http_url);
+    endpoint_ = parse_http_url(base_http_url_);
+}
+
+ParsedEndpoint ControlPlaneClient::parse_http_url(const std::string& url) {
+    ParsedEndpoint ep{};
+    std::string_view sv(url);
+    if (sv.starts_with("http://")) {
+        sv.remove_prefix(7);
+    } else if (sv.starts_with("ws://")) {
+        sv.remove_prefix(5);
+    } else if (sv.starts_with("https://") || sv.starts_with("wss://")) {
+        return ep;
+    }
+
+    const std::size_t slash = sv.find('/');
+    const std::string_view host_port = (slash == std::string_view::npos) ? sv : sv.substr(0, slash);
+    if (slash != std::string_view::npos) {
+        ep.base_path = std::string(sv.substr(slash));
+    }
+    if (host_port.empty()) {
+        return ep;
+    }
+
+    const std::size_t colon = host_port.rfind(':');
+    if (colon != std::string_view::npos) {
+        ep.host = std::string(host_port.substr(0, colon));
+        ep.port = std::string(host_port.substr(colon + 1U));
+    } else {
+        ep.host = std::string(host_port);
+        ep.port = "8080";
+    }
+
+    ep.valid = !ep.host.empty() && !ep.port.empty();
+    return ep;
+}
+
+std::string ControlPlaneClient::derive_ws_url() const {
+    if (!endpoint_.valid) {
+        return "ws://127.0.0.1:8080/ws";
+    }
+    return "ws://" + endpoint_.host + ":" + endpoint_.port + "/ws";
+}
+
+bool ControlPlaneClient::send_http(
+    const std::string& method,
+    const std::string& target,
+    const std::string& body,
+    const std::string& paddle_signature,
+    int& out_status_code,
+    std::string& out_response_body,
+    std::string& out_error) const {
+    out_status_code = 0;
+    out_response_body.clear();
+    if (!endpoint_.valid) {
+        out_error = "Invalid Control Plane URL: " + base_http_url_;
+        return false;
+    }
+
+    try {
+        asio::io_context ioc{1};
+        asio::ip::tcp::resolver resolver(ioc);
+        const auto results = resolver.resolve(endpoint_.host, endpoint_.port);
+
+        beast::tcp_stream stream(ioc);
+        stream.expires_after(std::chrono::seconds{4});
+        stream.connect(results);
+
+        const http::verb verb = (method == "POST") ? http::verb::post : http::verb::get;
+        http::request<http::string_body> req{verb, endpoint_.base_path + target, 11};
+        req.set(http::field::host, endpoint_.host + ":" + endpoint_.port);
+        req.set(http::field::content_type, "application/json");
+        req.keep_alive(false);
+        if (!paddle_signature.empty()) {
+            req.set("Paddle-Signature", paddle_signature);
+        }
+        if (!body.empty()) {
+            req.body() = body;
+            req.prepare_payload();
+        }
+
+        http::write(stream, req);
+
+        beast::flat_buffer buffer;
+        http::response<http::string_body> res;
+        http::read(stream, buffer, res);
+
+        out_status_code = static_cast<int>(res.result_int());
+        out_response_body = std::move(res.body());
+
+        boost::system::error_code ec;
+        stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+        return true;
+    } catch (const std::exception& ex) {
+        out_error = ex.what();
+        return false;
+    }
+}
+
+bool ControlPlaneClient::fetch_online_stores(
+    std::vector<OnlineStoreEntry>& out_stores,
+    std::string& out_error) const {
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", "/stores/online", {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /stores/online";
+        }
+        return false;
+    }
+
+    OnlineStoresApiResponse parsed{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(parsed, body)) {
+        out_error = "Failed to parse /stores/online JSON";
+        return false;
+    }
+    out_stores = std::move(parsed.stores);
+    return true;
+}
+
+bool ControlPlaneClient::fetch_wallet_balance(
+    const std::string& user_id,
+    WalletBalanceInfo& out_balance,
+    std::string& out_error) const {
+    if (user_id.empty()) {
+        out_error = "Missing user_id";
+        return false;
+    }
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", "/wallet/balance?user_id=" + user_id, {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /wallet/balance";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_balance, body)) {
+        out_error = "Failed to parse /wallet/balance JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::buy_pack(
+    const BuyApiRequest& req,
+    BuyApiResponse& out_response,
+    std::string& out_receipt_json,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/buy", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.error + ": " + err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /buy";
+        }
+        return false;
+    }
+
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /buy response JSON";
+        return false;
+    }
+    out_receipt_json.clear();
+    (void)glz::write_json(out_response.receipt_token, out_receipt_json);
+    return true;
+}
+
+bool ControlPlaneClient::simulate_paddle_topup(
+    const std::string& webhook_secret,
+    const std::string& event_id,
+    const std::string& buyer_id,
+    std::int64_t amount_cents,
+    std::int64_t& out_balance_cents,
+    std::string& out_error) const {
+    const PaddleTopupApiRequest req{
+        .event_id = event_id,
+        .event_type = "transaction.completed",
+        .buyer_id = buyer_id,
+        .amount_cents = amount_cents,
+        .fx_rate_ngn = "1600.0000",
+    };
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const std::string sig = compute_paddle_sig(webhook_secret, std::to_string(now_sec), req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/webhook/paddle", req_json, sig, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /webhook/paddle";
+        }
+        return false;
+    }
+
+    PaddleTopupApiResponse parsed{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(parsed, body)) {
+        out_error = "Failed to parse /webhook/paddle response JSON";
+        return false;
+    }
+    out_balance_cents = parsed.balance_cents;
+    return true;
+}
+
+} // namespace desktop

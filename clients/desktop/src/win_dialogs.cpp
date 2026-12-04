@@ -1,0 +1,78 @@
+#include "win_dialogs.hpp"
+
+#include <ShObjIdl.h>
+
+namespace desktop::ui {
+
+namespace {
+
+bool run_open_dialog(
+    HWND owner,
+    DWORD options,
+    const COMDLG_FILTERSPEC* filter,
+    UINT filter_count,
+    std::filesystem::path& out_path) {
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(
+        CLSID_FileOpenDialog,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dialog));
+    if (FAILED(hr) || !dialog) {
+        return false;
+    }
+
+    DWORD cur_options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&cur_options))) {
+        (void)dialog->SetOptions(cur_options | options);
+    }
+
+    if (filter && filter_count > 0U) {
+        (void)dialog->SetFileTypes(filter_count, filter);
+        (void)dialog->SetFileTypeIndex(1U);
+    }
+
+    bool ok = false;
+    hr = dialog->Show(owner);
+    if (SUCCEEDED(hr)) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR psz_path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz_path)) && psz_path) {
+                out_path = std::filesystem::path(psz_path);
+                CoTaskMemFree(psz_path);
+                ok = true;
+            }
+            item->Release();
+        }
+    }
+
+    dialog->Release();
+    return ok;
+}
+
+} // namespace
+
+bool pick_folder_dialog(HWND owner, std::filesystem::path& out_path) {
+    return run_open_dialog(
+        owner,
+        FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
+        nullptr,
+        0U,
+        out_path);
+}
+
+bool pick_wav_file_dialog(HWND owner, std::filesystem::path& out_path) {
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"WAV Audio (*.wav)", L"*.wav"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    return run_open_dialog(
+        owner,
+        FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
+        kFilters,
+        2U,
+        out_path);
+}
+
+} // namespace desktop::ui
