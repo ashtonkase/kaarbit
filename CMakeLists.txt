@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(KAARBIT_ENABLE_ASAN "Enable MSVC AddressSanitizer (/fsanitize=address)" OFF)
+
 add_library(project_options INTERFACE)
 if(MSVC)
     target_compile_options(project_options INTERFACE
@@ -18,6 +20,14 @@ if(MSVC)
         /external:anglebrackets
         /external:W0
     )
+    if(KAARBIT_ENABLE_ASAN)
+        target_compile_options(project_options INTERFACE /fsanitize=address /Zi)
+        target_compile_definitions(project_options INTERFACE
+            _DISABLE_VECTOR_ANNOTATION
+            _DISABLE_STRING_ANNOTATION
+        )
+        target_link_options(project_options INTERFACE /INCREMENTAL:NO /DEBUG)
+    endif()
     target_compile_definitions(project_options INTERFACE
         WIN32_LEAN_AND_MEAN
         NOMINMAX
@@ -44,4 +54,5 @@ add_subdirectory(server)
 if(WIN32)
     add_subdirectory(clients/desktop)
 endif()
+add_subdirectory(tools/nrs_export)
 add_subdirectory(tests)

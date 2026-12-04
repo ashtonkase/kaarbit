@@ -5,7 +5,9 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <libpq-fe.h>
+#include <sodium.h>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -89,8 +91,8 @@ bool is_retryable_sqlstate(std::string_view sqlstate) noexcept {
     return sqlstate == "40001" || sqlstate == "40P01";
 }
 
-constexpr int kMaxSerializableRetries = 5;
-constexpr std::size_t kMaxIdleConnections = 16;
+constexpr int kMaxSerializableRetries = 40;
+constexpr std::size_t kMaxIdleConnections = 32;
 
 } // namespace
 
@@ -350,7 +352,7 @@ asio::awaitable<std::optional<std::int64_t>> ensure_account_id(
             {PgParam::text(*owner_user_id), PgParam::text(account_code), PgParam::text(account_type)});
         if (!ins.ok) {
             out_error = ins.error;
-            out_sqlstate = ins.sqlstate;
+            out_sqlstate = (ins.sqlstate == "23505") ? "40001" : ins.sqlstate;
             co_return std::nullopt;
         }
     }
@@ -364,7 +366,12 @@ asio::awaitable<std::optional<std::int64_t>> ensure_account_id(
         co_return std::nullopt;
     }
     if (PQntuples(sel.result.get()) != 1) {
-        out_error = "Account not found: " + account_code;
+        if (owner_user_id.has_value() && PQntuples(sel.result.get()) == 0) {
+            out_sqlstate = "40001";
+            out_error = "Concurrent account creation outside SERIALIZABLE snapshot: " + account_code;
+        } else {
+            out_error = "Account not found: " + account_code;
+        }
         co_return std::nullopt;
     }
 
@@ -486,7 +493,14 @@ asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
         const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
             (void)co_await conn->async_exec("ROLLBACK");
             if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                serializable_retry_count_.fetch_add(1, std::memory_order_relaxed);
                 release_connection(std::move(conn));
+                const std::uint32_t max_ms =
+                    std::min<std::uint32_t>(50U, 2U * static_cast<std::uint32_t>(attempt + 1));
+                const std::uint32_t delay_ms = 1U + randombytes_uniform(max_ms);
+                asio::steady_timer timer(executor_);
+                timer.expires_after(std::chrono::milliseconds{delay_ms});
+                (void)co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
                 co_return true;
             }
             out.status = LedgerStatus::DatabaseError;
@@ -669,7 +683,14 @@ asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
         const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
             (void)co_await conn->async_exec("ROLLBACK");
             if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                serializable_retry_count_.fetch_add(1, std::memory_order_relaxed);
                 release_connection(std::move(conn));
+                const std::uint32_t max_ms =
+                    std::min<std::uint32_t>(50U, 2U * static_cast<std::uint32_t>(attempt + 1));
+                const std::uint32_t delay_ms = 1U + randombytes_uniform(max_ms);
+                asio::steady_timer timer(executor_);
+                timer.expires_after(std::chrono::milliseconds{delay_ms});
+                (void)co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
                 co_return true;
             }
             out.status = LedgerStatus::DatabaseError;
@@ -868,7 +889,14 @@ asio::awaitable<RelayClaimResult> LedgerDb::claim_relay_reward(
         const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
             (void)co_await conn->async_exec("ROLLBACK");
             if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                serializable_retry_count_.fetch_add(1, std::memory_order_relaxed);
                 release_connection(std::move(conn));
+                const std::uint32_t max_ms =
+                    std::min<std::uint32_t>(50U, 2U * static_cast<std::uint32_t>(attempt + 1));
+                const std::uint32_t delay_ms = 1U + randombytes_uniform(max_ms);
+                asio::steady_timer timer(executor_);
+                timer.expires_after(std::chrono::milliseconds{delay_ms});
+                (void)co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
                 co_return true;
             }
             out.status = LedgerStatus::DatabaseError;

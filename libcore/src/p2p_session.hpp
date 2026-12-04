@@ -80,6 +80,7 @@ public:
     const std::string& peer_id() const noexcept { return peer_id_; }
     const std::filesystem::path& storage_dir() const noexcept { return storage_dir_; }
     bool is_stopping() const noexcept { return stopping_.load(std::memory_order_acquire); }
+    std::mutex& canonical_prep_mutex() noexcept { return canonical_prep_mutex_; }
 
 private:
     struct SeederQueryResult {
@@ -152,6 +153,7 @@ private:
 
     // Seller & Relay state
     mutable std::mutex state_mutex_;
+    std::mutex canonical_prep_mutex_;
     bool store_open_{false};
     std::unordered_map<std::string, MountedPack> mounted_packs_;
 

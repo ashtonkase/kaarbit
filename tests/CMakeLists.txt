@@ -1,3 +1,7 @@
+find_package(PostgreSQL REQUIRED)
+find_package(blake3 CONFIG REQUIRED)
+find_package(glaze CONFIG REQUIRED)
+
 add_executable(e2e_ledger_audit
     e2e_ledger_audit.cpp
 )
@@ -35,4 +39,55 @@ if(WIN32)
     )
 
     add_test(NAME e2e_desktop_smoke COMMAND e2e_desktop_smoke)
+endif()
+
+add_executable(e2e_stress_test
+    e2e_stress_test.cpp
+)
+
+target_link_libraries(e2e_stress_test
+    PRIVATE
+        server_core
+        libcore
+        BLAKE3::blake3
+        project_options
+)
+
+add_test(NAME e2e_stress_test COMMAND e2e_stress_test)
+
+add_executable(e2e_nrs_export
+    e2e_nrs_export.cpp
+)
+
+target_link_libraries(e2e_nrs_export
+    PRIVATE
+        nrs_export_core
+        PostgreSQL::PostgreSQL
+        glaze::glaze
+        project_options
+)
+
+add_dependencies(e2e_nrs_export kaarbit-nrs-export)
+
+add_test(NAME e2e_nrs_export
+    COMMAND e2e_nrs_export $<TARGET_FILE:kaarbit-nrs-export>
+)
+
+if(MSVC AND KAARBIT_ENABLE_ASAN)
+    get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set_tests_properties(
+        e2e_ledger_audit
+        e2e_p2p_transfer
+        e2e_stress_test
+        e2e_nrs_export
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
+            ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
+    )
+    if(WIN32)
+        set_tests_properties(e2e_desktop_smoke PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
+            ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
+        )
+    endif()
 endif()

@@ -155,6 +155,10 @@ public:
         write_signal_.expires_at(asio::steady_timer::time_point::max());
     }
 
+    asio::strand<asio::any_io_executor> strand() const noexcept {
+        return strand_;
+    }
+
     void enqueue_text(std::string payload) {
         auto self = shared_from_this();
         asio::post(strand_, [self = std::move(self), payload = std::move(payload)]() mutable {
@@ -747,7 +751,12 @@ asio::awaitable<void> PresenceService::handle_websocket(
     websocket::stream<beast::tcp_stream> ws,
     http::request<http::string_body> upgrade_req) {
     auto session = std::make_shared<WsSession>(std::move(ws), shared_from_this());
-    co_await session->run(std::move(upgrade_req));
+    co_await asio::co_spawn(
+        session->strand(),
+        [session, req = std::move(upgrade_req)]() mutable -> asio::awaitable<void> {
+            co_await session->run(std::move(req));
+        },
+        asio::use_awaitable);
 }
 
 bool PresenceService::relay_signal_to_peer(const std::string& target_peer_id, std::string payload) {

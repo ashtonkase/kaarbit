@@ -6,6 +6,7 @@
 #include <boost/asio/awaitable.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -113,6 +114,10 @@ public:
         return ed25519_public_key_;
     }
 
+    std::uint64_t serializable_retry_count() const noexcept {
+        return serializable_retry_count_.load(std::memory_order_relaxed);
+    }
+
 private:
     boost::asio::awaitable<std::unique_ptr<AsyncPgConnection>> acquire_connection();
     void release_connection(std::unique_ptr<AsyncPgConnection> conn) noexcept;
@@ -124,6 +129,7 @@ private:
 
     std::mutex pool_mutex_;
     std::vector<std::unique_ptr<AsyncPgConnection>> idle_pool_;
+    std::atomic<std::uint64_t> serializable_retry_count_{0};
 };
 
 } // namespace control_plane

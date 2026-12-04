@@ -558,22 +558,25 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                         const auto enc_path =
                             eng->storage_dir() / "seller_canonical" / (tok.pack_id + ".canonical.enc");
                         std::error_code ec;
-                        if (!std::filesystem::exists(enc_path, ec)) {
-                            const auto tmp_path = enc_path.string() + ".tmp";
-                            if (!encrypt_canonical_blob(
-                                    seller_pack.source_wav_path,
-                                    tmp_path,
-                                    tok.pack_id,
-                                    seller_pack.canonical_key,
-                                    err)) {
-                                send_error_abort(dc_local, 500U, "Canonical encryption failed: " + err);
-                                break;
-                            }
-                            std::filesystem::rename(tmp_path, enc_path, ec);
-                            if (ec) {
-                                std::filesystem::copy_file(
-                                    tmp_path, enc_path, std::filesystem::copy_options::overwrite_existing, ec);
-                                std::filesystem::remove(tmp_path, ec);
+                        {
+                            std::lock_guard prep_lock(eng->canonical_prep_mutex());
+                            if (!std::filesystem::exists(enc_path, ec)) {
+                                const auto tmp_path = enc_path.string() + "." + tok.receipt_id + ".tmp";
+                                if (!encrypt_canonical_blob(
+                                        seller_pack.source_wav_path,
+                                        tmp_path,
+                                        tok.pack_id,
+                                        seller_pack.canonical_key,
+                                        err)) {
+                                    send_error_abort(dc_local, 500U, "Canonical encryption failed: " + err);
+                                    break;
+                                }
+                                std::filesystem::rename(tmp_path, enc_path, ec);
+                                if (ec) {
+                                    std::filesystem::copy_file(
+                                        tmp_path, enc_path, std::filesystem::copy_options::overwrite_existing, ec);
+                                    std::filesystem::remove(tmp_path, ec);
+                                }
                             }
                         }
                         serving_file_path = enc_path;
@@ -592,7 +595,7 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                             eng->storage_dir() / "seller_watermarked" / (tok.pack_id + "_" + tok.receipt_id + ".wav");
                         std::error_code ec;
                         if (!std::filesystem::exists(wm_path, ec)) {
-                            const auto tmp_path = wm_path.string() + ".tmp";
+                            const auto tmp_path = wm_path.string() + "." + remote_peer_id + ".tmp";
                             if (!embed_wav_watermark(
                                     seller_pack.source_wav_path,
                                     tmp_path,
@@ -741,6 +744,29 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                 break;
             } else if (msg_type == p2p::MsgType::ERROR_ABORT) {
                 break;
+            }
+        }
+
+        // Release WebRTC/UDP/SCTP resources immediately on session completion.
+        std::shared_ptr<rtc::DataChannel> dc_to_close;
+        std::shared_ptr<rtc::PeerConnection> pc_to_close;
+        {
+            std::lock_guard lock(mu);
+            dc_to_close = std::move(dc);
+            pc_to_close = std::move(pc);
+        }
+        if (dc_to_close) {
+            try {
+                dc_to_close->resetCallbacks();
+                dc_to_close->close();
+            } catch (...) {
+            }
+        }
+        if (pc_to_close) {
+            try {
+                pc_to_close->resetCallbacks();
+                pc_to_close->close();
+            } catch (...) {
             }
         }
     }
@@ -1351,6 +1377,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
     CanonicalKey key{};
     const auto key_path = storage_dir_ / "seller_canonical" / (pack_id + ".key");
     std::error_code ec;
+    std::filesystem::create_directories(storage_dir_ / "seller_canonical", ec);
+    std::filesystem::create_directories(storage_dir_ / "seller_watermarked", ec);
     if (std::filesystem::exists(key_path, ec)) {
         std::ifstream ifs(key_path, std::ios::binary);
         ifs.read(reinterpret_cast<char*>(key.data()), static_cast<std::streamsize>(key.size()));
@@ -1795,7 +1823,7 @@ int NodeEngine::buyer_pull_pack(
     }
 
     const auto session_dir = storage_dir_ / "downloads" / (pack_id + "_" + parsed_receipt.receipt_id);
-    const auto overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+    const auto overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{120};
 
     ChunkManifest completed_manifest{};
     bool transfer_complete = false;
@@ -1919,7 +1947,7 @@ int NodeEngine::buyer_pull_pack(
         bool opened = false;
         {
             std::unique_lock lock(attempt->mu);
-            opened = attempt->cv.wait_for(lock, std::chrono::seconds{8}, [&]() {
+            opened = attempt->cv.wait_for(lock, std::chrono::seconds{15}, [&]() {
                 return stopping_.load(std::memory_order_acquire) || attempt->dc_open || attempt->disconnected;
             });
             opened = opened && attempt->dc_open && !attempt->disconnected;
@@ -1971,7 +1999,7 @@ int NodeEngine::buyer_pull_pack(
 
         // Wait for SESSION_MANIFEST.
         std::vector<std::uint8_t> manifest_pkt;
-        if (!pop_packet(std::chrono::seconds{8}, manifest_pkt)) {
+        if (!pop_packet(std::chrono::seconds{20}, manifest_pkt)) {
             attempt->close();
             {
                 std::lock_guard lock(sessions_mutex_);
@@ -2054,7 +2082,7 @@ int NodeEngine::buyer_pull_pack(
 
             while (!stopping_.load(std::memory_order_acquire) && !store.is_complete()) {
                 std::vector<std::uint8_t> data_pkt;
-                if (!pop_packet(std::chrono::milliseconds{2500}, data_pkt)) {
+                if (!pop_packet(std::chrono::milliseconds{5000}, data_pkt)) {
                     // Peer disconnected or stalled mid-transfer; preserve .part + .bitfield and retry.
                     break;
                 }

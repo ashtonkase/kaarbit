@@ -33,6 +33,15 @@
       "name": "debug",
       "displayName": "MSVC v145 Debug (x64)",
       "inherits": "msvc-v145-base"
+    },
+    {
+      "name": "asan",
+      "displayName": "MSVC v145 Release + ASan (x64)",
+      "inherits": "msvc-v145-base",
+      "binaryDir": "${sourceDir}/build/msvc-v145-asan",
+      "cacheVariables": {
+        "KAARBIT_ENABLE_ASAN": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -45,6 +54,11 @@
       "name": "debug",
       "configurePreset": "debug",
       "configuration": "Debug"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "configuration": "Release"
     }
   ]
 }
