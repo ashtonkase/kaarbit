@@ -200,27 +200,35 @@ bool ControlPlaneClient::fetch_online_stores(
     const std::string& media_type,
     const std::string& search_query,
     const std::string& sort,
-    bool trusted_only) const {
+    bool trusted_only,
+    const std::string& buyer_id,
+    const std::vector<std::string>& tags) const {
     std::string target = "/stores/online";
     char sep = '?';
-    if (!media_type.empty() && media_type != "ALL") {
+    auto append_param = [&](const std::string& key, const std::string& val) {
         target += sep;
-        target += "media_type=" + url_encode(media_type);
+        target += key + "=" + url_encode(val);
         sep = '&';
+    };
+    if (!media_type.empty() && media_type != "ALL") {
+        append_param("media_type", media_type);
     }
     if (!search_query.empty()) {
-        target += sep;
-        target += "q=" + url_encode(search_query);
-        sep = '&';
+        append_param("q", search_query);
     }
     if (!sort.empty()) {
-        target += sep;
-        target += "sort=" + url_encode(sort);
-        sep = '&';
+        append_param("sort", sort);
     }
     if (trusted_only) {
-        target += sep;
-        target += "trusted_only=1";
+        append_param("trusted_only", "1");
+    }
+    if (!buyer_id.empty()) {
+        append_param("buyer_id", buyer_id);
+    }
+    for (const auto& t : tags) {
+        if (!t.empty()) {
+            append_param("tag", t);
+        }
     }
 
     int status = 0;
@@ -244,6 +252,94 @@ bool ControlPlaneClient::fetch_online_stores(
         return false;
     }
     out_stores = std::move(parsed.stores);
+    return true;
+}
+
+bool ControlPlaneClient::fetch_discovery(
+    DiscoveryApiResponse& out_discovery,
+    std::string& out_error,
+    const std::string& shelf,
+    const std::string& media_type,
+    const std::string& search_query,
+    bool trusted_only,
+    const std::string& buyer_id,
+    const std::vector<std::string>& tags) const {
+    std::string target = "/stores/discovery";
+    char sep = '?';
+    auto append_param = [&](const std::string& key, const std::string& val) {
+        target += sep;
+        target += key + "=" + url_encode(val);
+        sep = '&';
+    };
+    if (!shelf.empty()) {
+        append_param("shelf", shelf);
+    }
+    if (!media_type.empty() && media_type != "ALL") {
+        append_param("media_type", media_type);
+    }
+    if (!search_query.empty()) {
+        append_param("q", search_query);
+    }
+    if (trusted_only) {
+        append_param("trusted_only", "1");
+    }
+    if (!buyer_id.empty()) {
+        append_param("buyer_id", buyer_id);
+    }
+    for (const auto& t : tags) {
+        if (!t.empty()) {
+            append_param("tag", t);
+        }
+    }
+
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", target, {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /stores/discovery";
+        }
+        return false;
+    }
+
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_discovery, body)) {
+        out_error = "Failed to parse /stores/discovery JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::fetch_buyer_owned(
+    const std::string& buyer_id,
+    BuyerOwnedApiResponse& out_owned,
+    std::string& out_error) const {
+    if (buyer_id.empty()) {
+        out_error = "Missing buyer_id";
+        return false;
+    }
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", "/buyer/owned?buyer_id=" + url_encode(buyer_id), {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /buyer/owned";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_owned, body)) {
+        out_error = "Failed to parse /buyer/owned JSON";
+        return false;
+    }
     return true;
 }
 

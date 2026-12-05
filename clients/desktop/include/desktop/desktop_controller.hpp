@@ -44,6 +44,8 @@ struct SellerMountPackRequest {
     std::filesystem::path trailer_file_path;
     std::filesystem::path cover_art_path;
     std::string cover_art_b64;
+    std::vector<std::string> tags;
+    std::string preview_track_rel_path;
 };
 
 class DesktopController {
@@ -108,6 +110,9 @@ public:
 
     // Buyer Mode
     bool refresh_online_stores_now(std::string& out_error);
+    bool refresh_owned_packs_now(std::string& out_error);
+    BuyerOwnedApiResponse owned_packs() const;
+    OwnedPackStatus get_pack_ownership_status(const std::string& pack_id) const;
     bool refresh_wallet_balance_now(std::string& out_error);
     bool simulate_topup(
         const std::string& webhook_secret,
@@ -221,6 +226,7 @@ private:
 
     std::vector<MountedPackView> mounted_packs_;
     std::vector<OnlineStoreEntry> online_stores_;
+    BuyerOwnedApiResponse owned_packs_{};
     WalletBalanceInfo wallet_balance_{};
     SellerSalesApiResponse seller_sales_{};
     BuyerInvoicesApiResponse buyer_invoices_{};

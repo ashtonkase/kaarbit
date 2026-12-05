@@ -26,6 +26,7 @@ struct PackManifest {
     std::string store_icon_b64;
     std::int64_t price_cents{1000};
     std::string description;
+    std::vector<std::string> tags;
     std::vector<PackMediaFile> files;
 };
 
@@ -41,7 +42,20 @@ struct OnlinePackEntry {
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
+    std::vector<std::string> tags;
     std::int64_t announced_at_unix{0};
+    bool is_owned{false};
+    bool seeder_online{true};
+    std::int32_t remaining_free_downloads{0};
+    std::int64_t next_redownload_fee_cents{0};
+    std::int64_t created_at_unix{0};
+    std::int64_t created_at_us{0};
+    std::int32_t sales_7d{0};
+    std::int32_t total_sales{0};
+    double pack_avg_rating{0.0};
+    std::int32_t pack_rating_count{0};
+    double bayesian_rating{0.0};
+    double trending_score{0.0};
 };
 
 struct OnlineStoreEntry {
@@ -56,10 +70,50 @@ struct OnlineStoreEntry {
     std::int32_t rating_count{0};
     std::int32_t verified_sales_count{0};
     std::int64_t newest_pack_unix{0};
+    double bayesian_rating{0.0};
+    double trending_score{0.0};
+    std::int32_t sales_7d{0};
+    std::int64_t newest_created_us{0};
     std::vector<OnlinePackEntry> packs;
 };
 
 struct OnlineStoresApiResponse {
+    std::vector<OnlineStoreEntry> stores;
+};
+
+struct OwnedPackEntry {
+    std::string pack_id;
+    std::string seller_id;
+    std::string pack_title;
+    std::int32_t download_count{1};
+    std::int32_t remaining_free_downloads{2};
+    std::int64_t next_redownload_fee_cents{0};
+    bool seeder_online{false};
+    std::string seeder_role;
+};
+
+struct BuyerOwnedApiResponse {
+    std::string buyer_id;
+    std::vector<std::string> owned_pack_ids;
+    std::vector<OwnedPackEntry> owned_packs;
+};
+
+struct DiscoveryPackEntry {
+    std::string store_id;
+    std::string seller_id;
+    std::string store_name;
+    std::string reputation_tag{"New Seller"};
+    double seller_avg_rating{0.0};
+    std::int32_t seller_rating_count{0};
+    std::int32_t seller_verified_sales_count{0};
+    OnlinePackEntry pack;
+};
+
+struct DiscoveryApiResponse {
+    std::string shelf;
+    std::vector<std::string> active_tags;
+    std::vector<std::string> available_tags;
+    std::vector<DiscoveryPackEntry> items;
     std::vector<OnlineStoreEntry> stores;
 };
 
@@ -184,6 +238,7 @@ struct PublishPackApiRequest {
     std::string cover_art_b64;
     bool has_inline_trailer{false};
     std::string trailer_title;
+    std::vector<std::string> tags;
 };
 
 struct PublishPackApiResponse {
@@ -192,6 +247,7 @@ struct PublishPackApiResponse {
     std::string media_type;
     bool is_trailer{false};
     std::string trailer_pack_id;
+    std::vector<std::string> tags;
 };
 
 struct TrailerPullApiRequest {
@@ -270,10 +326,12 @@ struct MountedPackView {
     std::string media_type{"MUSIC"};
     std::string trailer_pack_id;
     std::filesystem::path trailer_file_path;
+    std::filesystem::path preview_file_path;
     std::filesystem::path cover_art_path;
     std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string description;
+    std::vector<std::string> tags;
     std::filesystem::path folder_path;
     std::vector<PackMediaFile> media_files;
 };
@@ -285,10 +343,12 @@ struct PersistedMountedPack {
     std::string media_type{"MUSIC"};
     std::string trailer_pack_id;
     std::string trailer_file_path;
+    std::string preview_file_path;
     std::string cover_art_path;
     std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string description;
+    std::vector<std::string> tags;
     std::string folder_path;
     std::vector<PackMediaFile> media_files;
 };
@@ -368,6 +428,17 @@ struct LibraryTrack {
     std::filesystem::path full_path;
     std::uint64_t size_bytes{0};
     bool is_video{false};
+};
+
+struct OwnedPackStatus {
+    bool is_owned{false};
+    bool local_copy_present{false};
+    bool seeder_online{false};
+    std::string seeder_role;
+    std::int32_t download_count{0};
+    std::int32_t remaining_free_downloads{0};
+    std::int64_t next_redownload_fee_cents{0};
+    std::vector<LibraryTrack> local_tracks;
 };
 
 struct WatermarkCheckResult {

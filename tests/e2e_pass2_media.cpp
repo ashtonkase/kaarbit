@@ -634,6 +634,7 @@ void run_desktop_pass2_checks(const control_plane::ServerConfig& cfg, std::uint1
                     .trailer_pack_id = trailer_pack_id,
                     .trailer_file_path = trailer_mp4,
                     .cover_art_path = cover_bmp,
+                    .tags = {"Short Film"},
                 },
                 err),
             "Seller MOVIE mount with trailer failed: " + err);

@@ -182,6 +182,28 @@ endif()
 
 add_test(NAME e2e_paystack_webhook COMMAND e2e_paystack_webhook)
 
+add_executable(e2e_pass5_discovery_and_previews
+    e2e_pass5_discovery_and_previews.cpp
+)
+
+target_link_libraries(e2e_pass5_discovery_and_previews
+    PRIVATE
+        server_core
+        PostgreSQL::PostgreSQL
+        project_options
+)
+if(WIN32)
+    find_package(FFMPEG REQUIRED)
+    target_include_directories(e2e_pass5_discovery_and_previews SYSTEM PRIVATE "${FFMPEG_INCLUDE_DIRS}")
+    target_link_libraries(e2e_pass5_discovery_and_previews
+        PRIVATE
+            desktop_core
+            libcore
+    )
+endif()
+
+add_test(NAME e2e_pass5_discovery_and_previews COMMAND e2e_pass5_discovery_and_previews)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -193,6 +215,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_pass2_media
         e2e_pass3_moderation
         e2e_paystack_webhook
+        e2e_pass5_discovery_and_previews
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

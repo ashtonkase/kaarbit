@@ -29,7 +29,24 @@ public:
         const std::string& media_type = {},
         const std::string& search_query = {},
         const std::string& sort = {},
-        bool trusted_only = false) const;
+        bool trusted_only = false,
+        const std::string& buyer_id = {},
+        const std::vector<std::string>& tags = {}) const;
+
+    bool fetch_discovery(
+        DiscoveryApiResponse& out_discovery,
+        std::string& out_error,
+        const std::string& shelf = {},
+        const std::string& media_type = {},
+        const std::string& search_query = {},
+        bool trusted_only = false,
+        const std::string& buyer_id = {},
+        const std::vector<std::string>& tags = {}) const;
+
+    bool fetch_buyer_owned(
+        const std::string& buyer_id,
+        BuyerOwnedApiResponse& out_owned,
+        std::string& out_error) const;
 
     bool publish_pack(
         const PublishPackApiRequest& req,

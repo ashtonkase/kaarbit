@@ -82,6 +82,31 @@ struct OnlineStoresResponse {
     std::vector<OnlineStoreInfo> stores;
 };
 
+struct BuyerOwnedResponse {
+    std::string buyer_id;
+    std::vector<std::string> owned_pack_ids;
+    std::vector<OwnedPackRecord> owned_packs;
+};
+
+struct DiscoveryPackItem {
+    std::string store_id;
+    std::string seller_id;
+    std::string store_name;
+    std::string reputation_tag{"New Seller"};
+    double seller_avg_rating{0.0};
+    std::int32_t seller_rating_count{0};
+    std::int32_t seller_verified_sales_count{0};
+    OnlinePackInfo pack;
+};
+
+struct DiscoveryResponse {
+    std::string shelf;
+    std::vector<std::string> active_tags;
+    std::vector<std::string> available_tags;
+    std::vector<DiscoveryPackItem> items;
+    std::vector<OnlineStoreInfo> stores;
+};
+
 struct BuyRequest {
     std::string buyer_id;
     std::string seller_id;
@@ -139,6 +164,7 @@ struct PublishPackRequest {
     std::string cover_art_b64;
     bool has_inline_trailer{false};
     std::string trailer_title;
+    std::vector<std::string> tags;
 };
 
 struct PublishPackResponse {
@@ -147,6 +173,7 @@ struct PublishPackResponse {
     std::string media_type;
     bool is_trailer{false};
     std::string trailer_pack_id;
+    std::vector<std::string> tags;
 };
 
 struct TrailerPullRequest {
@@ -321,6 +348,8 @@ private:
     boost::asio::awaitable<HttpResponse> handle_paystack_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paystack_checkout(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_online(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_stores_discovery(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_buyer_owned(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buy(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_redownload(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_relay_claim(const HttpRequest& req);

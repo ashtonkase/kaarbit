@@ -4,6 +4,7 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <glaze/json.hpp>
 #include <libpq-fe.h>
 #include <sodium.h>
 
@@ -106,6 +107,80 @@ std::string normalize_media_type(std::string_view raw) {
     for (const char c : raw) {
         out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
     }
+    return out;
+}
+
+std::string to_lower_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (const char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+bool sanitize_and_validate_tags(
+    const std::vector<std::string>& raw_tags,
+    std::vector<std::string>& out_clean,
+    std::string& out_err,
+    bool require_non_empty) {
+    out_clean.clear();
+    std::vector<std::string> seen_lower;
+    for (const auto& raw : raw_tags) {
+        std::string_view sv(raw);
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+            sv.remove_prefix(1);
+        }
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+            sv.remove_suffix(1);
+        }
+        if (sv.empty()) {
+            continue;
+        }
+        if (sv.size() > 32U) {
+            out_err = "Each tag must be at most 32 characters";
+            return false;
+        }
+        for (const unsigned char uc : sv) {
+            if (uc < 0x20U) {
+                out_err = "Tags must not contain control characters";
+                return false;
+            }
+        }
+        const std::string lower = to_lower_ascii(sv);
+        if (std::find(seen_lower.begin(), seen_lower.end(), lower) != seen_lower.end()) {
+            continue;
+        }
+        seen_lower.push_back(lower);
+        out_clean.emplace_back(sv);
+        if (out_clean.size() > 5U) {
+            out_err = "At least 1 tag and at most 5 tags are required";
+            return false;
+        }
+    }
+    if (require_non_empty && out_clean.empty()) {
+        out_err = "At least 1 tag and at most 5 tags are required";
+        return false;
+    }
+    return true;
+}
+
+std::string format_pg_text_array(const std::vector<std::string>& items) {
+    std::string out = "{";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i > 0U) {
+            out.push_back(',');
+        }
+        out.push_back('"');
+        for (const char c : items[i]) {
+            if (c == '\\' || c == '"') {
+                out.push_back('\\');
+            }
+            out.push_back(c);
+        }
+        out.push_back('"');
+    }
+    out.push_back('}');
     return out;
 }
 
@@ -768,6 +843,25 @@ asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
         };
 
         std::string helper_err;
+        auto own_chk = co_await conn->async_exec_params(
+            "SELECT 1 FROM receipts "
+            "WHERE buyer_id = $1::uuid AND pack_id = $2::uuid AND is_trailer = FALSE "
+            "LIMIT 1",
+            {PgParam::text(buyer_user_id), PgParam::text(pack_id)});
+        if (!own_chk.ok) {
+            if (co_await rollback_and_check_retry(own_chk.error, own_chk.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+        if (PQntuples(own_chk.result.get()) > 0) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::Conflict;
+            out.error_message = "Already owned; use re-download instead";
+            co_return out;
+        }
+
         const auto buyer_wallet_id = co_await ensure_account_id(
             *conn, buyer_user_id, buyer_wallet_code, "LIABILITY", helper_err, sqlstate);
         if (!buyer_wallet_id) {
@@ -1792,6 +1886,15 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
         }
     }
 
+    std::vector<std::string> clean_tags;
+    std::string tag_err;
+    if (!sanitize_and_validate_tags(input.tags, clean_tags, tag_err, !input.is_trailer)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = tag_err;
+        co_return out;
+    }
+    const std::string pg_tags_literal = format_pg_text_array(clean_tags);
+
     auto conn = co_await acquire_connection();
     if (!conn) {
         out.status = LedgerStatus::DatabaseError;
@@ -1807,25 +1910,27 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
         co_return out;
     }
 
-    if (media_type == "MOVIE" && !input.is_trailer) {
+    if (!input.is_trailer && is_valid_uuid(input.trailer_pack_id)) {
         if (input.has_inline_trailer) {
             const std::string tr_title = input.trailer_title.empty()
-                ? (input.title + " (Trailer)")
+                ? (input.title + (media_type == "MOVIE" ? " (Trailer)" : " (30s Preview)"))
                 : input.trailer_title;
             auto tr_ins = co_await conn->async_exec_params(
                 "INSERT INTO pack_listings "
-                "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64) "
-                "VALUES ($1::uuid, $2::uuid, $3, $4, 'MOVIE', TRUE, NULL, 0, $5) "
+                "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags) "
+                "VALUES ($1::uuid, $2::uuid, $3, $4, $5, TRUE, NULL, 0, $6, $7::text[]) "
                 "ON CONFLICT (pack_id) DO UPDATE SET "
                 "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
-                "media_type = 'MOVIE', is_trailer = TRUE, trailer_pack_id = NULL, price_cents = 0, "
-                "cover_art_b64 = EXCLUDED.cover_art_b64, updated_at = NOW()",
+                "media_type = EXCLUDED.media_type, is_trailer = TRUE, trailer_pack_id = NULL, price_cents = 0, "
+                "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, updated_at = NOW()",
                 {
                     PgParam::text(input.trailer_pack_id),
                     PgParam::text(input.seller_id),
                     PgParam::text(tr_title),
                     PgParam::text(input.artist),
+                    PgParam::text(media_type),
                     PgParam::text(input.cover_art_b64),
+                    PgParam::text(pg_tags_literal),
                 });
             if (!tr_ins.ok) {
                 (void)co_await conn->async_exec("ROLLBACK");
@@ -1834,7 +1939,7 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
                 out.error_message = tr_ins.error;
                 co_return out;
             }
-        } else {
+        } else if (media_type == "MOVIE") {
             auto tr_chk = co_await conn->async_exec_params(
                 "SELECT 1 FROM pack_listings "
                 "WHERE pack_id = $1::uuid AND seller_id = $2::uuid AND is_trailer = TRUE",
@@ -1860,13 +1965,13 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
     if (is_valid_uuid(input.trailer_pack_id) && !input.is_trailer) {
         up = co_await conn->async_exec_params(
             "INSERT INTO pack_listings "
-            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64) "
-            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, $7::uuid, $8::bigint, $9) "
+            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, $7::uuid, $8::bigint, $9, $10::text[]) "
             "ON CONFLICT (pack_id) DO UPDATE SET "
             "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
             "media_type = EXCLUDED.media_type, is_trailer = EXCLUDED.is_trailer, "
             "trailer_pack_id = EXCLUDED.trailer_pack_id, price_cents = EXCLUDED.price_cents, "
-            "cover_art_b64 = EXCLUDED.cover_art_b64, updated_at = NOW()",
+            "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, updated_at = NOW()",
             {
                 PgParam::text(input.pack_id),
                 PgParam::text(input.seller_id),
@@ -1877,17 +1982,18 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
                 PgParam::text(input.trailer_pack_id),
                 PgParam::text(std::to_string(input.price_cents)),
                 PgParam::text(input.cover_art_b64),
+                PgParam::text(pg_tags_literal),
             });
     } else {
         up = co_await conn->async_exec_params(
             "INSERT INTO pack_listings "
-            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64) "
-            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, NULL, $7::bigint, $8) "
+            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, NULL, $7::bigint, $8, $9::text[]) "
             "ON CONFLICT (pack_id) DO UPDATE SET "
             "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
             "media_type = EXCLUDED.media_type, is_trailer = EXCLUDED.is_trailer, "
             "trailer_pack_id = NULL, price_cents = EXCLUDED.price_cents, "
-            "cover_art_b64 = EXCLUDED.cover_art_b64, updated_at = NOW()",
+            "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, updated_at = NOW()",
             {
                 PgParam::text(input.pack_id),
                 PgParam::text(input.seller_id),
@@ -1897,6 +2003,7 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
                 PgParam::text(input.is_trailer ? "true" : "false"),
                 PgParam::text(std::to_string(input.is_trailer ? 0 : input.price_cents)),
                 PgParam::text(input.cover_art_b64),
+                PgParam::text(pg_tags_literal),
             });
     }
 
@@ -1918,6 +2025,7 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
     }
 
     release_connection(std::move(conn));
+    out.tags = std::move(clean_tags);
     out.status = LedgerStatus::Ok;
     co_return out;
 }
@@ -2996,6 +3104,136 @@ asio::awaitable<DbTelemetryStats> LedgerDb::get_telemetry_stats() {
                 .expires_at_unix = parse_i64(pg_cell_str(user_q.result.get(), i, 3)).value_or(0),
                 .created_at_utc = pg_cell_str(user_q.result.get(), i, 4),
             });
+        }
+    }
+
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<BuyerOwnedQueryResult> LedgerDb::get_buyer_owned_packs(std::string buyer_user_id) {
+    BuyerOwnedQueryResult out{};
+    if (!is_valid_uuid(buyer_user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid buyer_id UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "SELECT r.pack_id::text, r.seller_id::text, r.pack_title, r.download_count, "
+        "       GREATEST(0, 3 - r.download_count) AS remaining_free_downloads, "
+        "       r.amount_cents "
+        "FROM ( "
+        "    SELECT DISTINCT ON (pack_id) "
+        "           pack_id, seller_id, pack_title, download_count, amount_cents, created_at "
+        "    FROM receipts "
+        "    WHERE buyer_id = $1::uuid AND is_trailer = FALSE "
+        "    ORDER BY pack_id, created_at DESC "
+        ") r "
+        "ORDER BY r.pack_id",
+        {PgParam::text(buyer_user_id)});
+
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const int n = PQntuples(q.result.get());
+    out.owned_packs.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const auto dl_cnt = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 3)).value_or(1));
+        const auto rem_free = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 4)).value_or(0));
+        const auto orig_amt = parse_i64(pg_cell_str(q.result.get(), i, 5)).value_or(0);
+        const std::int64_t next_fee = (rem_free > 0)
+            ? 0LL
+            : std::max<std::int64_t>(10LL, (orig_amt * 10LL) / 100LL);
+
+        out.owned_packs.push_back(OwnedPackRecord{
+            .pack_id = pg_cell_str(q.result.get(), i, 0),
+            .seller_id = pg_cell_str(q.result.get(), i, 1),
+            .pack_title = pg_cell_str(q.result.get(), i, 2),
+            .download_count = dl_cnt,
+            .remaining_free_downloads = rem_free,
+            .next_redownload_fee_cents = next_fee,
+        });
+    }
+
+    release_connection(std::move(conn));
+    out.status = LedgerStatus::Ok;
+    co_return out;
+}
+
+asio::awaitable<std::unordered_map<std::string, PackDiscoveryMetrics>> LedgerDb::get_pack_discovery_metrics(
+    std::vector<std::string> pack_ids) {
+    std::unordered_map<std::string, PackDiscoveryMetrics> out;
+    std::vector<std::string> valid_ids;
+    valid_ids.reserve(pack_ids.size());
+    for (auto& pid : pack_ids) {
+        if (is_valid_uuid(pid) &&
+            std::find(valid_ids.begin(), valid_ids.end(), pid) == valid_ids.end()) {
+            valid_ids.push_back(std::move(pid));
+        }
+    }
+    if (valid_ids.empty()) {
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        co_return out;
+    }
+
+    const std::string pg_ids_literal = format_pg_text_array(valid_ids);
+    const auto q = co_await conn->async_exec_params(
+        "SELECT "
+        "    p.pid::text, "
+        "    COALESCE(array_to_json(pl.tags)::text, '[]'), "
+        "    COALESCE(EXTRACT(EPOCH FROM pl.created_at)::bigint, 0), "
+        "    COALESCE(FLOOR(EXTRACT(EPOCH FROM pl.created_at) * 1000000)::bigint, 0), "
+        "    COALESCE((SELECT COUNT(*)::int FROM receipts r "
+        "              WHERE r.pack_id = p.pid AND r.is_trailer = FALSE "
+        "                AND r.created_at >= NOW() - INTERVAL '7 days'), 0), "
+        "    COALESCE((SELECT COUNT(*)::int FROM receipts r "
+        "              WHERE r.pack_id = p.pid AND r.is_trailer = FALSE), 0), "
+        "    COALESCE((SELECT ROUND(AVG(ur.stars)::numeric, 4)::text "
+        "              FROM user_ratings ur "
+        "              JOIN receipts r ON r.receipt_id = ur.receipt_id "
+        "              WHERE r.pack_id = p.pid AND r.is_trailer = FALSE), '0'), "
+        "    COALESCE((SELECT COUNT(*)::int "
+        "              FROM user_ratings ur "
+        "              JOIN receipts r ON r.receipt_id = ur.receipt_id "
+        "              WHERE r.pack_id = p.pid AND r.is_trailer = FALSE), 0) "
+        "FROM unnest($1::uuid[]) AS p(pid) "
+        "LEFT JOIN pack_listings pl ON pl.pack_id = p.pid",
+        {PgParam::text(pg_ids_literal)});
+
+    if (q.ok) {
+        const int n = PQntuples(q.result.get());
+        for (int i = 0; i < n; ++i) {
+            PackDiscoveryMetrics m{};
+            m.pack_id = pg_cell_str(q.result.get(), i, 0);
+            const std::string tags_json = pg_cell_str(q.result.get(), i, 1);
+            if (!tags_json.empty()) {
+                (void)glz::read<glz::opts{.error_on_unknown_keys = false}>(m.tags, tags_json);
+            }
+            m.created_at_unix = parse_i64(pg_cell_str(q.result.get(), i, 2)).value_or(0);
+            m.created_at_us = parse_i64(pg_cell_str(q.result.get(), i, 3)).value_or(0);
+            m.sales_7d = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 4)).value_or(0));
+            m.total_sales = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 5)).value_or(0));
+            m.avg_rating = parse_f64(pg_cell_str(q.result.get(), i, 6)).value_or(0.0);
+            m.rating_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 7)).value_or(0));
+            m.bayesian_rating = compute_bayesian_rating(m.avg_rating, m.rating_count);
+            m.trending_score = compute_trending_score(m.sales_7d, m.avg_rating, m.rating_count);
+            out.emplace(m.pack_id, std::move(m));
         }
     }
 

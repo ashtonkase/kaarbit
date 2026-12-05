@@ -74,6 +74,7 @@ public:
         std::uint32_t file_count{1};
         std::vector<std::filesystem::path> media_files;
         std::vector<std::string> media_rel_paths;
+        std::vector<std::string> tags;
         CanonicalKey canonical_key{};
     };
 

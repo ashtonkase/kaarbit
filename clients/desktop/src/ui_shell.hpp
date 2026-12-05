@@ -33,10 +33,11 @@ enum class BuyerMediaFilter {
     Movies = 2
 };
 
-enum class StoreSortMode {
-    TopRated = 0,
-    MostPopular = 1,
-    Newest = 2
+enum class DiscoveryShelf {
+    Trending = 0,
+    TopRated = 1,
+    NewUpcoming = 2,
+    BrowseAll = 3
 };
 
 struct UiFonts {
@@ -78,16 +79,22 @@ struct UiState {
     std::array<char, 512> cover_art_path_buf{};
     std::array<char, 512> trailer_path_buf{};
     std::vector<PackMediaFile> scanned_folder_preview;
+    std::vector<std::string> creator_tags;
+    std::array<char, 64> custom_tag_buf{};
+    int creator_preview_track_idx{0};
     std::string seller_feedback;
     bool seller_feedback_error{false};
 
-    // Storefront filter, sort, search & detail view
+    // Storefront filter, discovery shelf, tag filters, search & detail view
     BuyerMediaFilter buyer_filter{BuyerMediaFilter::All};
-    StoreSortMode store_sort{StoreSortMode::TopRated};
+    DiscoveryShelf discovery_shelf{DiscoveryShelf::Trending};
+    std::vector<std::string> active_tag_filters;
     bool trusted_only{false};
     std::array<char, 128> buyer_search_buf{};
     std::string selected_detail_store_id;
     std::string selected_detail_pack_id;
+    std::string pending_preview_pack_id;
+    bool pending_preview_is_video{false};
     std::string buyer_feedback;
     bool buyer_feedback_error{false};
     bool dismiss_completed_pull_bar{false};

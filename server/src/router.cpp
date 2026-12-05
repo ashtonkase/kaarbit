@@ -19,6 +19,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -145,6 +147,15 @@ std::string to_upper_ascii(std::string_view sv) {
     out.reserve(sv.size());
     for (const char c : sv) {
         out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+std::string to_lower_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (const char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
     }
     return out;
 }
@@ -283,6 +294,74 @@ std::string js_string_escape(std::string_view sv) {
     return out;
 }
 
+std::vector<std::string> extract_all_tag_filters(std::string_view target) {
+    std::vector<std::string> tags;
+    std::vector<std::string> seen_lower;
+    const std::size_t q = target.find('?');
+    if (q == std::string_view::npos) {
+        return tags;
+    }
+
+    auto add_tag = [&](std::string_view raw_sv) {
+        const std::string decoded = url_decode(raw_sv);
+        const std::string_view trimmed = trim_ascii(decoded);
+        if (trimmed.empty()) {
+            return;
+        }
+        const std::string lower = to_lower_ascii(trimmed);
+        if (std::find(seen_lower.begin(), seen_lower.end(), lower) == seen_lower.end()) {
+            seen_lower.push_back(lower);
+            tags.emplace_back(trimmed);
+        }
+    };
+
+    std::string_view query = target.substr(q + 1U);
+    while (!query.empty()) {
+        const std::size_t amp = query.find('&');
+        const std::string_view part = (amp == std::string_view::npos) ? query : query.substr(0, amp);
+        const std::size_t eq = part.find('=');
+        if (eq != std::string_view::npos) {
+            const std::string_view k = part.substr(0, eq);
+            std::string_view v = part.substr(eq + 1U);
+            if (k == "tag" || k == "tags") {
+                while (!v.empty()) {
+                    const std::size_t comma = v.find(',');
+                    const std::string_view token = (comma == std::string_view::npos) ? v : v.substr(0, comma);
+                    add_tag(token);
+                    if (comma == std::string_view::npos) {
+                        break;
+                    }
+                    v.remove_prefix(comma + 1U);
+                }
+            }
+        }
+        if (amp == std::string_view::npos) {
+            break;
+        }
+        query.remove_prefix(amp + 1U);
+    }
+    return tags;
+}
+
+bool pack_matches_all_tags(
+    const std::vector<std::string>& pack_tags,
+    const std::vector<std::string>& required_tags) {
+    for (const auto& req_t : required_tags) {
+        const std::string req_lower = to_lower_ascii(req_t);
+        bool found = false;
+        for (const auto& pt : pack_tags) {
+            if (to_lower_ascii(pt) == req_lower) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 Router::Router(
@@ -321,11 +400,13 @@ asio::awaitable<HttpResponse> Router::dispatch(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 24> kRoutes = {{
+    static constexpr std::array<RouteEntry, 26> kRoutes = {{
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::post, "/webhook/paystack", &Router::handle_paystack_webhook},
         {http::verb::get, "/checkout/paystack", &Router::handle_paystack_checkout},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
+        {http::verb::get, "/stores/discovery", &Router::handle_stores_discovery},
+        {http::verb::get, "/buyer/owned", &Router::handle_buyer_owned},
         {http::verb::post, "/buy", &Router::handle_buy},
         {http::verb::post, "/redownload", &Router::handle_redownload},
         {http::verb::post, "/relay/claim", &Router::handle_relay_claim},
@@ -716,13 +797,32 @@ asio::awaitable<HttpResponse> Router::handle_paystack_checkout(const HttpRequest
     co_return res;
 }
 
-asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& req) {
-    if (!presence_) {
-        co_return make_error_response(
+namespace {
+
+struct StoreDiscoveryQueryResult {
+    bool ok{true};
+    HttpResponse error_response;
+    std::string shelf_norm;
+    std::vector<std::string> active_tags;
+    std::vector<std::string> available_tags;
+    std::vector<OnlineStoreInfo> stores;
+    std::vector<DiscoveryPackItem> items;
+};
+
+asio::awaitable<StoreDiscoveryQueryResult> build_discovery_query(
+    const HttpRequest& req,
+    PresenceService* presence,
+    LedgerDb& ledger_db,
+    const BanCache* ban_cache) {
+    StoreDiscoveryQueryResult out{};
+    if (!presence) {
+        out.ok = false;
+        out.error_response = make_error_response(
             http::status::service_unavailable,
             req,
             "presence_unavailable",
             "Presence service not initialized");
+        co_return out;
     }
 
     const std::string media_type_raw = url_decode(extract_query_param(req.target(), "media_type"));
@@ -731,11 +831,13 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
         media_type_norm.clear();
     }
     if (!media_type_norm.empty() && media_type_norm != "MUSIC" && media_type_norm != "MOVIE") {
-        co_return make_error_response(
+        out.ok = false;
+        out.error_response = make_error_response(
             http::status::bad_request,
             req,
             "invalid_input",
             "media_type query parameter must be MUSIC, MOVIE, or ALL");
+        co_return out;
     }
 
     std::string_view q_sv = extract_query_param(req.target(), "q");
@@ -744,36 +846,52 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
     }
     const std::string search_decoded = url_decode(q_sv);
 
-    const std::string sort_raw = url_decode(extract_query_param(req.target(), "sort"));
-    const std::string sort_norm = to_upper_ascii(sort_raw);
+    std::string_view sort_sv = extract_query_param(req.target(), "shelf");
+    if (sort_sv.empty()) {
+        sort_sv = extract_query_param(req.target(), "sort");
+    }
+    std::string sort_norm = to_upper_ascii(url_decode(sort_sv));
+    if (sort_norm == "ALL" || sort_norm == "BROWSE_ALL") {
+        sort_norm.clear();
+    }
     if (!sort_norm.empty() &&
+        sort_norm != "TRENDING" &&
         sort_norm != "TOP_RATED" &&
         sort_norm != "MOST_POPULAR" &&
-        sort_norm != "NEWEST") {
-        co_return make_error_response(
+        sort_norm != "NEWEST" &&
+        sort_norm != "NEW_UPCOMING") {
+        out.ok = false;
+        out.error_response = make_error_response(
             http::status::bad_request,
             req,
             "invalid_input",
-            "sort query parameter must be top_rated, most_popular, or newest");
+            "sort/shelf query parameter must be trending, top_rated, new_upcoming, newest, most_popular, or all");
+        co_return out;
     }
+    out.shelf_norm = sort_norm;
 
     const std::string trusted_raw = to_upper_ascii(url_decode(extract_query_param(req.target(), "trusted_only")));
     const bool trusted_only = (trusted_raw == "1" || trusted_raw == "TRUE");
 
-    auto result = co_await presence_->list_online_stores(media_type_norm, search_decoded);
+    const std::string buyer_id_raw = url_decode(extract_query_param(req.target(), "buyer_id"));
+    out.active_tags = extract_all_tag_filters(req.target());
+
+    auto result = co_await presence->list_online_stores(media_type_norm, search_decoded);
     if (!result.ok) {
-        co_return make_error_response(
+        out.ok = false;
+        out.error_response = make_error_response(
             http::status::service_unavailable,
             req,
             "redis_unavailable",
             result.error_message);
+        co_return out;
     }
 
-    if (ban_cache_) {
+    if (ban_cache) {
         result.stores.erase(
             std::remove_if(result.stores.begin(), result.stores.end(), [&](const OnlineStoreInfo& st) {
-                return ban_cache_->is_user_banned(st.seller_id) ||
-                       ban_cache_->is_user_banned(st.peer_id);
+                return ban_cache->is_user_banned(st.seller_id) ||
+                       ban_cache->is_user_banned(st.peer_id);
             }),
             result.stores.end());
     }
@@ -784,12 +902,13 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
         for (const auto& st : result.stores) {
             seller_ids.push_back(st.seller_id);
         }
-        const auto reps = co_await ledger_db_.get_sellers_reputation(std::move(seller_ids));
+        const auto reps = co_await ledger_db.get_sellers_reputation(std::move(seller_ids));
         for (std::size_t i = 0; i < result.stores.size() && i < reps.size(); ++i) {
             result.stores[i].reputation_tag = reps[i].reputation_tag;
             result.stores[i].avg_rating = reps[i].avg_rating;
             result.stores[i].rating_count = reps[i].rating_count;
             result.stores[i].verified_sales_count = reps[i].verified_sales_count;
+            result.stores[i].bayesian_rating = compute_bayesian_rating(reps[i].avg_rating, reps[i].rating_count);
         }
     }
 
@@ -801,8 +920,188 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
             result.stores.end());
     }
 
-    if (sort_norm == "TOP_RATED") {
+    std::unordered_map<std::string, OwnedPackRecord> owned_map;
+    if (!buyer_id_raw.empty() && is_valid_uuid(buyer_id_raw)) {
+        const auto owned_res = co_await ledger_db.get_buyer_owned_packs(buyer_id_raw);
+        if (owned_res.status == LedgerStatus::Ok) {
+            for (const auto& rec : owned_res.owned_packs) {
+                owned_map.emplace(rec.pack_id, rec);
+            }
+        }
+    }
+
+    std::vector<std::string> all_pack_ids;
+    for (const auto& st : result.stores) {
+        for (const auto& pk : st.packs) {
+            all_pack_ids.push_back(pk.pack_id);
+        }
+    }
+    const auto metrics_map = co_await ledger_db.get_pack_discovery_metrics(std::move(all_pack_ids));
+
+    std::vector<std::string> seen_avail_tags_lower;
+    for (auto& st : result.stores) {
+        double max_pack_bayesian = st.bayesian_rating;
+        double max_pack_trending = 0.0;
+        std::int32_t sum_sales_7d = 0;
+        std::int64_t max_created_us = st.newest_pack_unix * 1000000LL;
+        bool saw_pack_metrics = false;
+
+        for (auto& pk : st.packs) {
+            pk.created_at_unix = pk.announced_at_unix;
+            pk.created_at_us = pk.announced_at_unix * 1000000LL;
+
+            if (const auto mit = metrics_map.find(pk.pack_id); mit != metrics_map.end()) {
+                saw_pack_metrics = true;
+                const auto& m = mit->second;
+                if (!m.tags.empty()) {
+                    pk.tags = m.tags;
+                }
+                if (m.created_at_unix > 0) {
+                    pk.created_at_unix = m.created_at_unix;
+                    pk.created_at_us = m.created_at_us;
+                }
+                pk.sales_7d = m.sales_7d;
+                pk.total_sales = m.total_sales;
+                pk.pack_avg_rating = m.avg_rating;
+                pk.pack_rating_count = m.rating_count;
+                pk.bayesian_rating = m.bayesian_rating;
+                pk.trending_score = m.trending_score;
+
+                max_pack_bayesian = std::max(max_pack_bayesian, pk.bayesian_rating);
+                max_pack_trending = std::max(max_pack_trending, pk.trending_score);
+                sum_sales_7d += pk.sales_7d;
+                max_created_us = std::max(max_created_us, pk.created_at_us);
+            }
+
+            if (const auto oit = owned_map.find(pk.pack_id); oit != owned_map.end()) {
+                pk.is_owned = true;
+                pk.remaining_free_downloads = oit->second.remaining_free_downloads;
+                pk.next_redownload_fee_cents = oit->second.next_redownload_fee_cents;
+            }
+            pk.seeder_online = true;
+
+            for (const auto& tg : pk.tags) {
+                const std::string low = to_lower_ascii(tg);
+                if (std::find(seen_avail_tags_lower.begin(), seen_avail_tags_lower.end(), low) ==
+                    seen_avail_tags_lower.end()) {
+                    seen_avail_tags_lower.push_back(low);
+                    out.available_tags.push_back(tg);
+                }
+            }
+        }
+
+        st.bayesian_rating = max_pack_bayesian;
+        st.sales_7d = sum_sales_7d;
+        st.newest_created_us = max_created_us;
+        st.trending_score = saw_pack_metrics
+            ? max_pack_trending
+            : compute_trending_score(st.verified_sales_count, st.avg_rating, st.rating_count);
+    }
+
+    if (!out.active_tags.empty()) {
+        for (auto& st : result.stores) {
+            st.packs.erase(
+                std::remove_if(st.packs.begin(), st.packs.end(), [&](const OnlinePackInfo& pk) {
+                    return !pack_matches_all_tags(pk.tags, out.active_tags);
+                }),
+                st.packs.end());
+        }
+        result.stores.erase(
+            std::remove_if(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& st) {
+                return st.packs.empty();
+            }),
+            result.stores.end());
+    }
+
+    auto pack_comparator = [&](const OnlinePackInfo& a, const OnlinePackInfo& b) {
+        if (sort_norm == "TRENDING") {
+            if (a.trending_score != b.trending_score) {
+                return a.trending_score > b.trending_score;
+            }
+            if (a.sales_7d != b.sales_7d) {
+                return a.sales_7d > b.sales_7d;
+            }
+            if (a.bayesian_rating != b.bayesian_rating) {
+                return a.bayesian_rating > b.bayesian_rating;
+            }
+            return a.created_at_us > b.created_at_us;
+        }
+        if (sort_norm == "TOP_RATED") {
+            if (a.bayesian_rating != b.bayesian_rating) {
+                return a.bayesian_rating > b.bayesian_rating;
+            }
+            if (a.pack_rating_count != b.pack_rating_count) {
+                return a.pack_rating_count > b.pack_rating_count;
+            }
+            if (a.pack_avg_rating != b.pack_avg_rating) {
+                return a.pack_avg_rating > b.pack_avg_rating;
+            }
+            return a.total_sales > b.total_sales;
+        }
+        if (sort_norm == "NEWEST" || sort_norm == "NEW_UPCOMING") {
+            if (a.created_at_us != b.created_at_us) {
+                return a.created_at_us > b.created_at_us;
+            }
+            return a.announced_at_unix > b.announced_at_unix;
+        }
+        if (sort_norm == "MOST_POPULAR") {
+            if (a.total_sales != b.total_sales) {
+                return a.total_sales > b.total_sales;
+            }
+            return a.pack_rating_count > b.pack_rating_count;
+        }
+        return a.created_at_us > b.created_at_us;
+    };
+
+    for (auto& st : result.stores) {
+        std::sort(st.packs.begin(), st.packs.end(), pack_comparator);
+        for (const auto& pk : st.packs) {
+            out.items.push_back(DiscoveryPackItem{
+                .store_id = st.store_id,
+                .seller_id = st.seller_id,
+                .store_name = st.store_name,
+                .reputation_tag = st.reputation_tag,
+                .seller_avg_rating = st.avg_rating,
+                .seller_rating_count = st.rating_count,
+                .seller_verified_sales_count = st.verified_sales_count,
+                .pack = pk,
+            });
+        }
+    }
+
+    std::sort(out.items.begin(), out.items.end(), [&](const DiscoveryPackItem& a, const DiscoveryPackItem& b) {
+        if (sort_norm == "TOP_RATED") {
+            const double ba = (a.pack.pack_rating_count > 0)
+                ? a.pack.bayesian_rating
+                : compute_bayesian_rating(a.seller_avg_rating, a.seller_rating_count);
+            const double bb = (b.pack.pack_rating_count > 0)
+                ? b.pack.bayesian_rating
+                : compute_bayesian_rating(b.seller_avg_rating, b.seller_rating_count);
+            if (ba != bb) {
+                return ba > bb;
+            }
+        }
+        return pack_comparator(a.pack, b.pack);
+    });
+
+    if (sort_norm == "TRENDING") {
         std::sort(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& a, const OnlineStoreInfo& b) {
+            if (a.trending_score != b.trending_score) {
+                return a.trending_score > b.trending_score;
+            }
+            if (a.sales_7d != b.sales_7d) {
+                return a.sales_7d > b.sales_7d;
+            }
+            if (a.bayesian_rating != b.bayesian_rating) {
+                return a.bayesian_rating > b.bayesian_rating;
+            }
+            return a.newest_created_us > b.newest_created_us;
+        });
+    } else if (sort_norm == "TOP_RATED") {
+        std::sort(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& a, const OnlineStoreInfo& b) {
+            if (a.bayesian_rating != b.bayesian_rating) {
+                return a.bayesian_rating > b.bayesian_rating;
+            }
             if (a.avg_rating != b.avg_rating) {
                 return a.avg_rating > b.avg_rating;
             }
@@ -827,8 +1126,11 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
             }
             return a.newest_pack_unix > b.newest_pack_unix;
         });
-    } else if (sort_norm == "NEWEST") {
+    } else if (sort_norm == "NEWEST" || sort_norm == "NEW_UPCOMING") {
         std::sort(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& a, const OnlineStoreInfo& b) {
+            if (a.newest_created_us != b.newest_created_us) {
+                return a.newest_created_us > b.newest_created_us;
+            }
             if (a.newest_pack_unix != b.newest_pack_unix) {
                 return a.newest_pack_unix > b.newest_pack_unix;
             }
@@ -839,11 +1141,92 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
         });
     }
 
+    out.stores = std::move(result.stores);
+    co_return out;
+}
+
+} // namespace
+
+asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& req) {
+    auto res = co_await build_discovery_query(req, presence_.get(), ledger_db_, ban_cache_.get());
+    if (!res.ok) {
+        co_return std::move(res.error_response);
+    }
     co_return make_json_response(
         http::status::ok,
         req,
         OnlineStoresResponse{
-            .stores = result.stores,
+            .stores = std::move(res.stores),
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_stores_discovery(const HttpRequest& req) {
+    auto res = co_await build_discovery_query(req, presence_.get(), ledger_db_, ban_cache_.get());
+    if (!res.ok) {
+        co_return std::move(res.error_response);
+    }
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        DiscoveryResponse{
+            .shelf = res.shelf_norm.empty() ? std::string("ALL") : res.shelf_norm,
+            .active_tags = std::move(res.active_tags),
+            .available_tags = std::move(res.available_tags),
+            .items = std::move(res.items),
+            .stores = std::move(res.stores),
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_buyer_owned(const HttpRequest& req) {
+    const std::string buyer_id = url_decode(extract_query_param(req.target(), "buyer_id"));
+    if (buyer_id.empty() || !is_valid_uuid(buyer_id)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "Missing or invalid buyer_id query parameter");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    auto result = co_await ledger_db_.get_buyer_owned_packs(buyer_id);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    std::vector<std::string> owned_ids;
+    owned_ids.reserve(result.owned_packs.size());
+    for (auto& rec : result.owned_packs) {
+        owned_ids.push_back(rec.pack_id);
+        if (presence_) {
+            if (const auto seeder = presence_->find_seeder(rec.pack_id, rec.seller_id)) {
+                rec.seeder_online = true;
+                rec.seeder_role = seeder->role;
+            }
+        }
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        BuyerOwnedResponse{
+            .buyer_id = buyer_id,
+            .owned_pack_ids = std::move(owned_ids),
+            .owned_packs = std::move(result.owned_packs),
         });
 }
 
@@ -856,20 +1239,6 @@ asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
             req,
             "invalid_json",
             "Malformed /buy JSON body");
-    }
-
-    if (ban_cache_) {
-        std::string reason;
-        if (ban_cache_->is_user_banned(payload.buyer_id, &reason)) {
-            co_return make_error_response(
-                http::status::forbidden, req, "user_banned",
-                reason.empty() ? "Buyer account is banned" : reason);
-        }
-        if (ban_cache_->is_user_banned(payload.seller_id, &reason)) {
-            co_return make_error_response(
-                http::status::forbidden, req, "user_banned",
-                reason.empty() ? "Seller account is banned" : reason);
-        }
     }
 
     if (ban_cache_) {
@@ -932,6 +1301,9 @@ asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
         case LedgerStatus::InsufficientFunds:
             co_return make_error_response(
                 http::status::payment_required, req, "insufficient_funds", result.error_message);
+        case LedgerStatus::Conflict:
+            co_return make_error_response(
+                http::status::conflict, req, "already_owned", result.error_message);
         default:
             co_return make_error_response(
                 http::status::internal_server_error, req, "ledger_error", result.error_message);
@@ -1220,13 +1592,16 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
         .cover_art_b64 = std::move(payload.cover_art_b64),
         .has_inline_trailer = payload.has_inline_trailer,
         .trailer_title = std::move(payload.trailer_title),
+        .tags = std::move(payload.tags),
     });
 
     if (result.status == LedgerStatus::InvalidInput) {
-        const std::string_view code =
-            (result.error_message.find("require a trailer") != std::string::npos)
-                ? "trailer_required"
-                : "invalid_input";
+        std::string_view code = "invalid_input";
+        if (result.error_message.find("require a trailer") != std::string::npos) {
+            code = "trailer_required";
+        } else if (result.error_message.find("tag") != std::string::npos) {
+            code = "tags_required";
+        }
         co_return make_error_response(
             http::status::bad_request, req, code, result.error_message);
     }
@@ -1244,6 +1619,7 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             .media_type = result.media_type,
             .is_trailer = result.is_trailer,
             .trailer_pack_id = result.trailer_pack_id,
+            .tags = result.tags,
         });
 }
 
@@ -1319,6 +1695,9 @@ asio::awaitable<HttpResponse> Router::handle_trailer_pull(const HttpRequest& req
         case LedgerStatus::InsufficientFunds:
             co_return make_error_response(
                 http::status::payment_required, req, "insufficient_funds", result.error_message);
+        case LedgerStatus::Conflict:
+            co_return make_error_response(
+                http::status::conflict, req, "already_owned", result.error_message);
         default:
             co_return make_error_response(
                 http::status::internal_server_error, req, "ledger_error", result.error_message);

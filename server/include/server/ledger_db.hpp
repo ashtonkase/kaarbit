@@ -6,14 +6,17 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace control_plane {
@@ -80,6 +83,7 @@ struct PublishPackInput {
     std::string cover_art_b64;
     bool has_inline_trailer{false};
     std::string trailer_title;
+    std::vector<std::string> tags;
 };
 
 struct PublishPackResult {
@@ -89,6 +93,7 @@ struct PublishPackResult {
     std::string media_type;
     bool is_trailer{false};
     std::string trailer_pack_id;
+    std::vector<std::string> tags;
 };
 
 struct TrailerPullResult {
@@ -276,6 +281,56 @@ struct DbTelemetryStats {
     std::string error_message;
 };
 
+struct OwnedPackRecord {
+    std::string pack_id;
+    std::string seller_id;
+    std::string pack_title;
+    std::int32_t download_count{1};
+    std::int32_t remaining_free_downloads{2};
+    std::int64_t next_redownload_fee_cents{0};
+    bool seeder_online{false};
+    std::string seeder_role;
+};
+
+struct BuyerOwnedQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<OwnedPackRecord> owned_packs;
+};
+
+struct PackDiscoveryMetrics {
+    std::string pack_id;
+    std::vector<std::string> tags;
+    std::int64_t created_at_unix{0};
+    std::int64_t created_at_us{0};
+    std::int32_t sales_7d{0};
+    std::int32_t total_sales{0};
+    double avg_rating{0.0};
+    std::int32_t rating_count{0};
+    double bayesian_rating{0.0};
+    double trending_score{0.0};
+};
+
+inline double compute_bayesian_rating(double avg_rating, std::int32_t rating_count) noexcept {
+    if (rating_count <= 0) {
+        return 0.0;
+    }
+    constexpr double kPriorMeanC = 3.5;
+    constexpr double kPriorWeightM = 5.0;
+    const double v = static_cast<double>(rating_count);
+    return ((v / (v + kPriorWeightM)) * avg_rating) +
+           ((kPriorWeightM / (v + kPriorWeightM)) * kPriorMeanC);
+}
+
+inline double compute_trending_score(
+    std::int32_t sales_7d,
+    double avg_rating,
+    std::int32_t rating_count) noexcept {
+    return (static_cast<double>(sales_7d) * 10.0) +
+           (avg_rating * 2.0) +
+           (std::log(1.0 + static_cast<double>(std::max<std::int32_t>(0, rating_count))) * 3.0);
+}
+
 inline std::string compute_reputation_tag(
     bool is_banned,
     std::int32_t open_report_count,
@@ -407,6 +462,11 @@ public:
     boost::asio::awaitable<UserMessagesQueryResult> get_user_messages(std::string user_id);
 
     boost::asio::awaitable<DbTelemetryStats> get_telemetry_stats();
+
+    boost::asio::awaitable<BuyerOwnedQueryResult> get_buyer_owned_packs(std::string buyer_user_id);
+
+    boost::asio::awaitable<std::unordered_map<std::string, PackDiscoveryMetrics>> get_pack_discovery_metrics(
+        std::vector<std::string> pack_ids);
 
     std::span<const std::uint8_t, 32> ed25519_public_key() const noexcept {
         return ed25519_public_key_;

@@ -53,6 +53,8 @@ public:
     bool is_muted() const;
     void set_playback_speed(float speed);
     float playback_speed() const;
+    void set_preview_cap_seconds(double cap_seconds);
+    double preview_cap_seconds() const;
 
     VideoPlaybackStatus status() const;
 

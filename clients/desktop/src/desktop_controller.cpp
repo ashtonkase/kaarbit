@@ -1,5 +1,6 @@
 #include "desktop/desktop_controller.hpp"
 #include "desktop/image_utils.hpp"
+#include "desktop/media_preview.hpp"
 
 #include <glaze/json.hpp>
 #include <sodium.h>
@@ -184,6 +185,54 @@ bool natural_less(std::string_view a, std::string_view b) noexcept {
         ++ib;
     }
     return a.size() < b.size();
+}
+
+std::string to_lower_str(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (const char c : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+bool clean_and_validate_tags_client(
+    const std::vector<std::string>& raw_tags,
+    std::vector<std::string>& out_clean,
+    std::string& out_error) {
+    out_clean.clear();
+    std::vector<std::string> seen_lower;
+    for (const auto& raw : raw_tags) {
+        std::string_view sv(raw);
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+            sv.remove_prefix(1);
+        }
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+            sv.remove_suffix(1);
+        }
+        if (sv.empty()) {
+            continue;
+        }
+        if (sv.size() > 32U) {
+            out_error = "Each tag must be at most 32 characters";
+            return false;
+        }
+        const std::string low = to_lower_str(sv);
+        if (std::find(seen_lower.begin(), seen_lower.end(), low) != seen_lower.end()) {
+            continue;
+        }
+        seen_lower.push_back(low);
+        out_clean.emplace_back(sv);
+        if (out_clean.size() > 5U) {
+            out_error = "At most 5 tags are allowed per pack";
+            return false;
+        }
+    }
+    if (out_clean.empty()) {
+        out_error = "At least 1 tag (max 5) is required to publish a pack";
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -457,6 +506,8 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         store_open_.store(false, std::memory_order_release);
         mounted_packs_.clear();
         online_stores_.clear();
+        owned_packs_ = BuyerOwnedApiResponse{};
+        owned_packs_.buyer_id = config_.user_id;
         duplicate_warnings_.clear();
         wallet_balance_ = WalletBalanceInfo{};
         wallet_balance_.user_id = config_.user_id;
@@ -516,6 +567,7 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
                 .trailer_file_path = saved_pack.trailer_file_path,
                 .cover_art_path = saved_pack.cover_art_path,
                 .cover_art_b64 = saved_pack.cover_art_b64,
+                .tags = saved_pack.tags,
             };
             if (seller_mount_pack_internal(
                     restore_req,
@@ -618,6 +670,7 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
 
     std::string init_err;
     (void)refresh_online_stores_now(init_err);
+    (void)refresh_owned_packs_now(init_err);
     (void)refresh_wallet_balance_now(init_err);
     (void)refresh_sales_and_invoices_now(init_err);
 
@@ -696,10 +749,12 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
                 .media_type = mp.media_type,
                 .trailer_pack_id = mp.trailer_pack_id,
                 .trailer_file_path = mp.trailer_file_path.string(),
+                .preview_file_path = mp.preview_file_path.string(),
                 .cover_art_path = mp.cover_art_path.string(),
                 .cover_art_b64 = mp.cover_art_b64,
                 .price_cents = mp.price_cents,
                 .description = mp.description,
+                .tags = mp.tags,
                 .folder_path = mp.folder_path.string(),
                 .media_files = mp.media_files,
             });
@@ -777,7 +832,7 @@ bool DesktopController::reset_profile(std::string& out_error) {
         std::filesystem::remove(next_cfg.state_file_path, ec);
     }
     if (!next_cfg.storage_dir.empty()) {
-        for (const char* sub : {"library", "downloads", "relay_cache", "seller_canonical", "seller_watermarked"}) {
+        for (const char* sub : {"library", "downloads", "relay_cache", "seller_canonical", "seller_watermarked", "seller_previews"}) {
             std::filesystem::remove_all(next_cfg.storage_dir / sub, ec);
         }
     }
@@ -785,6 +840,7 @@ bool DesktopController::reset_profile(std::string& out_error) {
     {
         std::lock_guard lock(state_mu_);
         mounted_packs_.clear();
+        owned_packs_ = BuyerOwnedApiResponse{};
         library_tracks_.clear();
         duplicate_warnings_.clear();
         toasts_.clear();
@@ -867,6 +923,7 @@ bool DesktopController::seller_mount_pack(
             .price_cents = price_cents,
             .description = description,
             .media_type = "MUSIC",
+            .tags = {"Electronic"},
         },
         out_error);
 }
@@ -951,7 +1008,18 @@ bool DesktopController::seller_mount_pack_internal(
         return false;
     }
 
+    std::vector<std::string> clean_tags;
+    if (publish_to_server) {
+        if (!clean_and_validate_tags_client(req.tags, clean_tags, out_error)) {
+            return false;
+        }
+    } else {
+        std::string ignored_tag_err;
+        (void)clean_and_validate_tags_client(req.tags, clean_tags, ignored_tag_err);
+    }
+
     std::string trailer_pack_id = req.trailer_pack_id;
+    std::filesystem::path preview_file_path;
     if (media_type == "MOVIE") {
         bool has_video = false;
         for (const auto& mf : media_files) {
@@ -971,6 +1039,10 @@ bool DesktopController::seller_mount_pack_internal(
             out_error = "MOVIE listings require both a Main Movie and a valid Trailer video file (.mp4, .mov, .mkv, .webm)";
             return false;
         }
+        if (trailer_pack_id.empty()) {
+            trailer_pack_id = generate_uuid_v4();
+        }
+    } else {
         if (trailer_pack_id.empty()) {
             trailer_pack_id = generate_uuid_v4();
         }
@@ -1006,6 +1078,62 @@ bool DesktopController::seller_mount_pack_internal(
     }
 
     const std::string effective_title = req.title.empty() ? pack_id : req.title;
+    const auto seller_previews_dir = storage_dir / "seller_previews";
+    std::filesystem::create_directories(seller_previews_dir, ec);
+
+    // Generate / cap preview asset BEFORE publishing & mounting:
+    // - MOVIE: cap trailer to <= 60s via libavformat stream-copy (+faststart)
+    // - MUSIC: generate <= 30s preview from Track 1 (or creator-selected track)
+    if (media_type == "MOVIE") {
+        std::string tr_ext = lowercase_ext(req.trailer_file_path);
+        if (tr_ext.empty()) {
+            tr_ext = ".mp4";
+        }
+        preview_file_path = seller_previews_dir / (trailer_pack_id + tr_ext);
+        if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
+            bool was_trimmed = false;
+            std::string trim_err;
+            if (!trim_movie_trailer_60s(req.trailer_file_path, preview_file_path, was_trimmed, trim_err)) {
+                out_error = "Failed to cap movie trailer to 60s: " + trim_err;
+                return false;
+            }
+        }
+    } else {
+        std::filesystem::path src_audio;
+        if (!req.preview_track_rel_path.empty()) {
+            const std::filesystem::path candidate = std::filesystem::is_directory(folder_path, ec)
+                ? (folder_path / req.preview_track_rel_path)
+                : folder_path;
+            if (std::filesystem::exists(candidate, ec) && std::filesystem::is_regular_file(candidate, ec)) {
+                src_audio = candidate;
+            }
+        }
+        if (src_audio.empty() && !media_files.empty()) {
+            src_audio = std::filesystem::is_directory(folder_path, ec)
+                ? (folder_path / media_files[0].relative_path)
+                : folder_path;
+        }
+        if (!src_audio.empty() && std::filesystem::exists(src_audio, ec)) {
+            const std::string src_ext = lowercase_ext(src_audio);
+            const std::string prev_ext = (src_ext == ".wav" || src_ext == ".mp3" || src_ext == ".flac" ||
+                                          src_ext == ".ogg" || src_ext == ".aac" || src_ext == ".m4a")
+                ? src_ext
+                : std::string(".wav");
+            preview_file_path = seller_previews_dir / (trailer_pack_id + prev_ext);
+            if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
+                std::string prev_err;
+                if (!generate_music_preview_30s(src_audio, preview_file_path, prev_err)) {
+                    // Fallback to .wav slice if stream-copy failed on non-wav container
+                    preview_file_path = seller_previews_dir / (trailer_pack_id + ".wav");
+                    if (!generate_music_preview_30s(src_audio, preview_file_path, prev_err)) {
+                        preview_file_path.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    const bool has_preview_asset = !preview_file_path.empty() && std::filesystem::exists(preview_file_path, ec);
 
     if (publish_to_server) {
         PublishPackApiResponse pub_res{};
@@ -1018,19 +1146,20 @@ bool DesktopController::seller_mount_pack_internal(
                 .artist = req.artist,
                 .media_type = media_type,
                 .is_trailer = false,
-                .trailer_pack_id = (media_type == "MOVIE") ? trailer_pack_id : std::string{},
+                .trailer_pack_id = (media_type == "MOVIE" || has_preview_asset) ? trailer_pack_id : std::string{},
                 .price_cents = req.price_cents,
                 .cover_art_b64 = cover_art_b64,
-                .has_inline_trailer = (media_type == "MOVIE"),
-                .trailer_title = (media_type == "MOVIE") ? (effective_title + " (Trailer)") : std::string{},
+                .has_inline_trailer = (media_type == "MOVIE" || has_preview_asset),
+                .trailer_title = (media_type == "MOVIE")
+                    ? (effective_title + " (Trailer)")
+                    : (has_preview_asset ? (effective_title + " (30s Preview)") : std::string{}),
+                .tags = clean_tags,
             },
             pub_res,
             pub_err);
-        if (!pub_ok && pub_err.find("trailer_required") != std::string::npos) {
-            out_error = pub_err;
-            return false;
-        }
-        if (!pub_ok && pub_err.find("invalid_input") != std::string::npos) {
+        if (!pub_ok && (pub_err.find("trailer_required") != std::string::npos ||
+                        pub_err.find("tags_required") != std::string::npos ||
+                        pub_err.find("invalid_input") != std::string::npos)) {
             out_error = pub_err;
             return false;
         }
@@ -1039,39 +1168,40 @@ bool DesktopController::seller_mount_pack_internal(
     const auto seller_manifests_dir = storage_dir / "seller_manifests";
     std::filesystem::create_directories(seller_manifests_dir, ec);
 
-    // For MOVIE packs, mount the Trailer pack FIRST so libcore announces it before the Main Movie.
-    if (media_type == "MOVIE") {
+    // Mount preview/trailer pack FIRST so libcore announces it before the main pack.
+    if (has_preview_asset) {
         const PackManifest trailer_manifest{
             .pack_id = trailer_pack_id,
-            .title = effective_title + " (Trailer)",
+            .title = effective_title + (media_type == "MOVIE" ? " (Trailer)" : " (30s Preview)"),
             .artist = req.artist,
-            .media_type = "MOVIE",
+            .media_type = media_type,
             .is_trailer = true,
             .trailer_pack_id = {},
             .cover_art_b64 = cover_art_b64,
             .store_name = store_name,
             .store_icon_b64 = store_icon,
             .price_cents = 0,
-            .description = "Trailer for " + effective_title,
+            .description = (media_type == "MOVIE" ? "Trailer for " : "30s Preview for ") + effective_title,
+            .tags = clean_tags,
             .files = {PackMediaFile{
-                .relative_path = req.trailer_file_path.filename().string(),
-                .size_bytes = std::filesystem::file_size(req.trailer_file_path, ec),
+                .relative_path = preview_file_path.filename().string(),
+                .size_bytes = std::filesystem::file_size(preview_file_path, ec),
             }},
         };
         std::string tr_json;
         (void)glz::write<glz::opts{.prettify = true}>(trailer_manifest, tr_json);
         std::ofstream tfs(seller_manifests_dir / (trailer_pack_id + ".json"), std::ios::binary | std::ios::trunc);
         if (!tfs) {
-            out_error = "Failed to write trailer manifest";
+            out_error = "Failed to write preview/trailer manifest";
             return false;
         }
         tfs.write(tr_json.data(), static_cast<std::streamsize>(tr_json.size()));
         tfs.close();
 
         const int tr_rc = core_seller_mount_folder(
-            node, trailer_pack_id.c_str(), req.trailer_file_path.string().c_str());
+            node, trailer_pack_id.c_str(), preview_file_path.string().c_str());
         if (tr_rc != 0) {
-            out_error = "core_seller_mount_folder(trailer) failed (code " + std::to_string(tr_rc) + ")";
+            out_error = "core_seller_mount_folder(preview/trailer) failed (code " + std::to_string(tr_rc) + ")";
             return false;
         }
     }
@@ -1084,12 +1214,13 @@ bool DesktopController::seller_mount_pack_internal(
         .artist = req.artist,
         .media_type = media_type,
         .is_trailer = false,
-        .trailer_pack_id = (media_type == "MOVIE") ? trailer_pack_id : std::string{},
+        .trailer_pack_id = (media_type == "MOVIE" || has_preview_asset) ? trailer_pack_id : std::string{},
         .cover_art_b64 = cover_art_b64,
         .store_name = store_name,
         .store_icon_b64 = store_icon,
         .price_cents = req.price_cents,
         .description = req.description,
+        .tags = clean_tags,
         .files = media_files,
     };
 
@@ -1125,12 +1256,14 @@ bool DesktopController::seller_mount_pack_internal(
             .title = manifest.title,
             .artist = manifest.artist,
             .media_type = media_type,
-            .trailer_pack_id = (media_type == "MOVIE") ? trailer_pack_id : std::string{},
+            .trailer_pack_id = (media_type == "MOVIE" || has_preview_asset) ? trailer_pack_id : std::string{},
             .trailer_file_path = req.trailer_file_path,
+            .preview_file_path = preview_file_path,
             .cover_art_path = req.cover_art_path,
             .cover_art_b64 = cover_art_b64,
             .price_cents = manifest.price_cents,
             .description = manifest.description,
+            .tags = clean_tags,
             .folder_path = folder_path,
             .media_files = std::move(media_files),
         });
@@ -1222,13 +1355,15 @@ void DesktopController::clear_duplicate_warnings() {
 
 bool DesktopController::refresh_online_stores_now(std::string& out_error) {
     ControlPlaneClient client;
+    std::string buyer_id;
     {
         std::lock_guard lock(state_mu_);
         client = api_client_;
+        buyer_id = config_.user_id;
     }
 
     std::vector<OnlineStoreEntry> stores;
-    if (!client.fetch_online_stores(stores, out_error)) {
+    if (!client.fetch_online_stores(stores, out_error, {}, {}, {}, false, buyer_id)) {
         server_connected_.store(false, std::memory_order_release);
         return false;
     }
@@ -1239,6 +1374,105 @@ bool DesktopController::refresh_online_stores_now(std::string& out_error) {
         online_stores_ = std::move(stores);
     }
     return true;
+}
+
+bool DesktopController::refresh_owned_packs_now(std::string& out_error) {
+    ControlPlaneClient client;
+    std::string buyer_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        buyer_id = config_.user_id;
+    }
+    if (buyer_id.empty()) {
+        return true;
+    }
+
+    BuyerOwnedApiResponse owned{};
+    if (!client.fetch_buyer_owned(buyer_id, owned, out_error)) {
+        return false;
+    }
+
+    std::lock_guard lock(state_mu_);
+    owned_packs_ = std::move(owned);
+    return true;
+}
+
+BuyerOwnedApiResponse DesktopController::owned_packs() const {
+    std::lock_guard lock(state_mu_);
+    return owned_packs_;
+}
+
+OwnedPackStatus DesktopController::get_pack_ownership_status(const std::string& pack_id) const {
+    OwnedPackStatus status{};
+    if (pack_id.empty()) {
+        return status;
+    }
+
+    std::vector<LibraryTrack> candidate_tracks;
+    {
+        std::lock_guard lock(state_mu_);
+        for (const auto& op : owned_packs_.owned_packs) {
+            if (op.pack_id == pack_id) {
+                status.is_owned = true;
+                status.download_count = op.download_count;
+                status.remaining_free_downloads = op.remaining_free_downloads;
+                status.next_redownload_fee_cents = op.next_redownload_fee_cents;
+                status.seeder_online = op.seeder_online;
+                status.seeder_role = op.seeder_role;
+                break;
+            }
+        }
+        if (!status.is_owned) {
+            for (const auto& inv : buyer_invoices_.invoices) {
+                if (inv.pack_id == pack_id && inv.event_type == "PACK_PURCHASE") {
+                    status.is_owned = true;
+                    status.download_count = inv.download_count;
+                    status.remaining_free_downloads = inv.remaining_free_downloads;
+                    status.next_redownload_fee_cents = (inv.remaining_free_downloads > 0)
+                        ? 0LL
+                        : std::max<std::int64_t>(10LL, (inv.amount_cents * 10LL) / 100LL);
+                    break;
+                }
+            }
+        }
+        for (const auto& st : online_stores_) {
+            for (const auto& pk : st.packs) {
+                if (pk.pack_id == pack_id) {
+                    if (pk.is_owned) {
+                        status.is_owned = true;
+                        if (status.remaining_free_downloads == 0 && pk.remaining_free_downloads > 0) {
+                            status.remaining_free_downloads = pk.remaining_free_downloads;
+                        }
+                        if (status.next_redownload_fee_cents == 0 && pk.next_redownload_fee_cents > 0) {
+                            status.next_redownload_fee_cents = pk.next_redownload_fee_cents;
+                        }
+                    }
+                    status.seeder_online = true;
+                    if (status.seeder_role.empty()) {
+                        status.seeder_role = "seller";
+                    }
+                    break;
+                }
+            }
+        }
+        for (const auto& tr : library_tracks_) {
+            if (tr.pack_id == pack_id) {
+                candidate_tracks.push_back(tr);
+            }
+        }
+    }
+
+    std::error_code ec;
+    for (auto& tr : candidate_tracks) {
+        if (!tr.full_path.empty() &&
+            std::filesystem::exists(tr.full_path, ec) &&
+            std::filesystem::is_regular_file(tr.full_path, ec)) {
+            status.local_tracks.push_back(std::move(tr));
+        }
+    }
+    status.local_copy_present = !status.local_tracks.empty();
+    return status;
 }
 
 bool DesktopController::refresh_wallet_balance_now(std::string& out_error) {
@@ -1601,6 +1835,7 @@ bool DesktopController::start_buy_and_pull(
             save_profile_state_best_effort();
             std::string bal_err;
             (void)refresh_wallet_balance_now(bal_err);
+            (void)refresh_owned_packs_now(bal_err);
             (void)refresh_sales_and_invoices_now(bal_err);
         }
 
@@ -1739,6 +1974,7 @@ bool DesktopController::start_redownload_and_pull(
             save_profile_state_best_effort();
             std::string bal_err;
             (void)refresh_wallet_balance_now(bal_err);
+            (void)refresh_owned_packs_now(bal_err);
             (void)refresh_sales_and_invoices_now(bal_err);
         }
 
@@ -1869,6 +2105,7 @@ bool DesktopController::start_trailer_pull(
             save_profile_state_best_effort();
             std::string bal_err;
             (void)refresh_wallet_balance_now(bal_err);
+            (void)refresh_owned_packs_now(bal_err);
             (void)refresh_sales_and_invoices_now(bal_err);
         }
 
@@ -2503,6 +2740,7 @@ void DesktopController::poller_loop() {
         const bool forced = force_refresh_ledger_.exchange(false, std::memory_order_acq_rel);
         if (forced || (tick % 2U) == 0U) {
             (void)refresh_wallet_balance_now(err);
+            (void)refresh_owned_packs_now(err);
         }
         if (forced || (tick % 4U) == 0U) {
             (void)refresh_sales_and_invoices_now(err);

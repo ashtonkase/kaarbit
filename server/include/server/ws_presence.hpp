@@ -39,7 +39,20 @@ struct OnlinePackInfo {
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
+    std::vector<std::string> tags;
     std::int64_t announced_at_unix{0};
+    bool is_owned{false};
+    bool seeder_online{true};
+    std::int32_t remaining_free_downloads{0};
+    std::int64_t next_redownload_fee_cents{0};
+    std::int64_t created_at_unix{0};
+    std::int64_t created_at_us{0};
+    std::int32_t sales_7d{0};
+    std::int32_t total_sales{0};
+    double pack_avg_rating{0.0};
+    std::int32_t pack_rating_count{0};
+    double bayesian_rating{0.0};
+    double trending_score{0.0};
 };
 
 struct OnlineStoreInfo {
@@ -54,6 +67,10 @@ struct OnlineStoreInfo {
     std::int32_t rating_count{0};
     std::int32_t verified_sales_count{0};
     std::int64_t newest_pack_unix{0};
+    double bayesian_rating{0.0};
+    double trending_score{0.0};
+    std::int32_t sales_7d{0};
+    std::int64_t newest_created_us{0};
     std::vector<OnlinePackInfo> packs;
 };
 
@@ -96,6 +113,7 @@ struct PackSeederInfo {
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
+    std::vector<std::string> tags;
     std::int64_t announced_at_unix{0};
 };
 

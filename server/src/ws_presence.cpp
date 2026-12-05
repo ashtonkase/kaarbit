@@ -68,6 +68,7 @@ struct WsInboundMessage {
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
+    std::vector<std::string> tags;
     SignedReceiptToken receipt_token{};
 };
 
@@ -565,6 +566,15 @@ private:
                     tracks.push_back(msg.track_names[idx]);
                 }
             }
+            std::vector<std::string> clean_tags;
+            if (!msg.tags.empty()) {
+                clean_tags.reserve(std::min<std::size_t>(msg.tags.size(), 5U));
+                for (const auto& t : msg.tags) {
+                    if (!t.empty() && clean_tags.size() < 5U) {
+                        clean_tags.push_back(t);
+                    }
+                }
+            }
             const OnlinePackInfo meta{
                 .pack_id = msg.pack_id,
                 .title = msg.title,
@@ -577,6 +587,7 @@ private:
                 .file_name = msg.file_name,
                 .file_count = msg.file_count > 0U ? msg.file_count : 1U,
                 .track_names = std::move(tracks),
+                .tags = std::move(clean_tags),
                 .announced_at_unix = unix_now_seconds(),
             };
             presence_->announce_pack(msg.pack_id, active_peer, role, meta);
@@ -925,7 +936,15 @@ void PresenceService::populate_store_packs_locked(
                 }
                 const std::string effective_title = entry.title.empty() ? pack_id : entry.title;
                 if (!search_query.empty()) {
+                    bool tag_hit = false;
+                    for (const auto& tg : entry.tags) {
+                        if (icontains(tg, search_query)) {
+                            tag_hit = true;
+                            break;
+                        }
+                    }
                     const bool match =
+                        tag_hit ||
                         icontains(effective_title, search_query) ||
                         icontains(entry.artist, search_query) ||
                         icontains(entry_media, search_query) ||
@@ -948,6 +967,7 @@ void PresenceService::populate_store_packs_locked(
                     .file_name = entry.file_name,
                     .file_count = entry.file_count > 0U ? entry.file_count : 1U,
                     .track_names = entry.track_names,
+                    .tags = entry.tags,
                     .announced_at_unix = entry.announced_at_unix,
                 });
                 break;
@@ -1398,6 +1418,9 @@ void PresenceService::announce_pack(
             if (!metadata.track_names.empty()) {
                 entry.track_names = metadata.track_names;
             }
+            if (!metadata.tags.empty()) {
+                entry.tags = metadata.tags;
+            }
             if (metadata.announced_at_unix > 0) {
                 entry.announced_at_unix = metadata.announced_at_unix;
             }
@@ -1419,6 +1442,7 @@ void PresenceService::announce_pack(
         .file_name = metadata.file_name,
         .file_count = metadata.file_count > 0U ? metadata.file_count : 1U,
         .track_names = metadata.track_names,
+        .tags = metadata.tags,
         .announced_at_unix = metadata.announced_at_unix > 0 ? metadata.announced_at_unix : unix_now_seconds(),
     });
 }

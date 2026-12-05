@@ -83,6 +83,7 @@ struct VideoPlayer::Impl {
     int height{0};
     double duration_seconds{0.0};
     double position_seconds{0.0};
+    double preview_cap_seconds{0.0};
     std::string current_file_name;
     std::filesystem::path current_path;
 
@@ -165,6 +166,7 @@ struct VideoPlayer::Impl {
         height = 0;
         duration_seconds = 0.0;
         position_seconds = 0.0;
+        preview_cap_seconds = 0.0;
         current_file_name.clear();
         current_path.clear();
         seek_requested = false;
@@ -429,13 +431,23 @@ struct VideoPlayer::Impl {
                         }
 
                         publish_rgba_frame(frame);
+                        double active_cap = 0.0;
                         {
                             std::lock_guard lock(mu);
-                            position_seconds = pts_sec;
+                            active_cap = preview_cap_seconds;
+                            if (active_cap > 0.0 && pts_sec >= active_cap) {
+                                position_seconds = active_cap;
+                                playing = false;
+                                paused = false;
+                                audio_playing.store(false, std::memory_order_release);
+                                eof_reached = true;
+                            } else {
+                                position_seconds = pts_sec;
+                            }
                         }
                         first_frame_shown = true;
 
-                        if (!is_playing) {
+                        if (eof_reached || !is_playing) {
                             break;
                         }
                     }
@@ -811,8 +823,12 @@ bool VideoPlayer::seek(double seconds) {
     if (!impl_->loaded) {
         return false;
     }
-    const double clamped = (impl_->duration_seconds > 0.0)
-        ? std::clamp(seconds, 0.0, impl_->duration_seconds)
+    double max_sec = impl_->duration_seconds;
+    if (impl_->preview_cap_seconds > 0.0) {
+        max_sec = (max_sec > 0.0) ? std::min(max_sec, impl_->preview_cap_seconds) : impl_->preview_cap_seconds;
+    }
+    const double clamped = (max_sec > 0.0)
+        ? std::clamp(seconds, 0.0, max_sec)
         : std::max(0.0, seconds);
     impl_->seek_requested = true;
     impl_->seek_target_sec = clamped;
@@ -841,8 +857,22 @@ float VideoPlayer::playback_speed() const {
     return impl_->playback_speed.load(std::memory_order_acquire);
 }
 
+void VideoPlayer::set_preview_cap_seconds(double cap_seconds) {
+    std::lock_guard lock(impl_->mu);
+    impl_->preview_cap_seconds = (cap_seconds > 0.0) ? cap_seconds : 0.0;
+}
+
+double VideoPlayer::preview_cap_seconds() const {
+    std::lock_guard lock(impl_->mu);
+    return impl_->preview_cap_seconds;
+}
+
 VideoPlaybackStatus VideoPlayer::status() const {
     std::lock_guard lock(impl_->mu);
+    double effective_dur = impl_->duration_seconds;
+    if (impl_->preview_cap_seconds > 0.0 && effective_dur > impl_->preview_cap_seconds) {
+        effective_dur = impl_->preview_cap_seconds;
+    }
     return VideoPlaybackStatus{
         .loaded = impl_->loaded,
         .playing = impl_->playing,
@@ -852,7 +882,7 @@ VideoPlaybackStatus VideoPlayer::status() const {
         .width = impl_->width,
         .height = impl_->height,
         .position_seconds = impl_->position_seconds,
-        .duration_seconds = impl_->duration_seconds,
+        .duration_seconds = effective_dur,
         .volume = impl_->volume.load(std::memory_order_acquire),
         .playback_speed = impl_->playback_speed.load(std::memory_order_acquire),
         .current_file_name = impl_->current_file_name,

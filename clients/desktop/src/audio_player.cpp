@@ -191,6 +191,7 @@ bool AudioPlayer::load_file(const std::filesystem::path& wav_path, std::string& 
     ma_sound_set_volume(&impl_->sound, muted_ ? 0.0F : volume_);
     sound_loaded_ = true;
     paused_ = false;
+    preview_cap_seconds_ = 0.0F;
     current_path_ = wav_path;
     current_file_name_ = wav_path.filename().string();
     return true;
@@ -243,7 +244,11 @@ bool AudioPlayer::seek(float seconds) {
         length_sec <= 0.0F || length_frames == 0ULL) {
         return false;
     }
-    const float clamped = std::clamp(seconds, 0.0F, length_sec);
+    float max_sec = length_sec;
+    if (preview_cap_seconds_ > 0.0F) {
+        max_sec = std::min(max_sec, preview_cap_seconds_);
+    }
+    const float clamped = std::clamp(seconds, 0.0F, max_sec);
     const double ratio = static_cast<double>(clamped) / static_cast<double>(length_sec);
     const auto target_frame = static_cast<ma_uint64>(ratio * static_cast<double>(length_frames));
     return ma_sound_seek_to_pcm_frame(&impl_->sound, target_frame) == MA_SUCCESS;
@@ -283,6 +288,16 @@ EqualizerSettings AudioPlayer::equalizer_settings() const {
     return eq_settings_;
 }
 
+void AudioPlayer::set_preview_cap_seconds(float cap_seconds) {
+    std::lock_guard lock(mu_);
+    preview_cap_seconds_ = (cap_seconds > 0.0F) ? cap_seconds : 0.0F;
+}
+
+float AudioPlayer::preview_cap_seconds() const {
+    std::lock_guard lock(mu_);
+    return preview_cap_seconds_;
+}
+
 PlaybackStatus AudioPlayer::status() const {
     std::lock_guard lock(mu_);
     PlaybackStatus st{};
@@ -299,6 +314,15 @@ PlaybackStatus AudioPlayer::status() const {
         st.at_end = (ma_sound_at_end(&impl_->sound) == MA_TRUE);
         (void)ma_sound_get_cursor_in_seconds(&impl_->sound, &st.cursor_seconds);
         (void)ma_sound_get_length_in_seconds(&impl_->sound, &st.length_seconds);
+        if (preview_cap_seconds_ > 0.0F) {
+            st.length_seconds = std::min(st.length_seconds, preview_cap_seconds_);
+            if (st.cursor_seconds >= preview_cap_seconds_) {
+                ma_sound_stop(&impl_->sound);
+                st.playing = false;
+                st.at_end = true;
+                st.cursor_seconds = preview_cap_seconds_;
+            }
+        }
     }
     return st;
 }

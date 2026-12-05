@@ -16,6 +16,7 @@ add_library(desktop_core STATIC
     src/subtitles.cpp
     src/audio_player.cpp
     src/video_player.cpp
+    src/media_preview.cpp
     src/control_plane_client.cpp
     src/desktop_controller.cpp
 )

@@ -47,6 +47,8 @@ public:
     bool is_muted() const;
     void set_equalizer_settings(const EqualizerSettings& settings);
     EqualizerSettings equalizer_settings() const;
+    void set_preview_cap_seconds(float cap_seconds);
+    float preview_cap_seconds() const;
 
     PlaybackStatus status() const;
 
@@ -67,6 +69,7 @@ private:
     bool paused_{false};
     bool muted_{false};
     float volume_{0.85F};
+    float preview_cap_seconds_{0.0F};
     EqualizerSettings eq_settings_{};
     std::string current_file_name_;
     std::filesystem::path current_path_;
