@@ -54,6 +54,26 @@ std::array<std::uint8_t, 32> compute_hmac_sha256(
     return mac;
 }
 
+std::array<std::uint8_t, 64> compute_hmac_sha512(
+    std::string_view secret,
+    std::string_view raw_body) noexcept {
+    crypto_auth_hmacsha512_state state{};
+    crypto_auth_hmacsha512_init(
+        &state,
+        reinterpret_cast<const unsigned char*>(secret.data()),
+        secret.size());
+    if (!raw_body.empty()) {
+        crypto_auth_hmacsha512_update(
+            &state,
+            reinterpret_cast<const unsigned char*>(raw_body.data()),
+            static_cast<unsigned long long>(raw_body.size()));
+    }
+
+    std::array<std::uint8_t, 64> mac{};
+    crypto_auth_hmacsha512_final(&state, mac.data());
+    return mac;
+}
+
 } // namespace
 
 void ensure_sodium_init() {
@@ -301,6 +321,44 @@ bool verify_paddle_signature(
     }
 
     return false;
+}
+
+std::string compute_paystack_signature(
+    std::string_view secret_key,
+    std::string_view raw_body) {
+    ensure_sodium_init();
+    const auto mac = compute_hmac_sha512(secret_key, raw_body);
+    return bytes_to_hex(mac);
+}
+
+bool verify_paystack_signature(
+    std::string_view signature_header,
+    std::string_view secret_key,
+    std::string_view raw_body) noexcept {
+    if (signature_header.empty() || secret_key.empty()) {
+        return false;
+    }
+
+    std::string_view trimmed = signature_header;
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) {
+        trimmed.remove_prefix(1);
+    }
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) {
+        trimmed.remove_suffix(1);
+    }
+
+    try {
+        ensure_sodium_init();
+    } catch (...) {
+        return false;
+    }
+
+    const auto expected_mac = compute_hmac_sha512(secret_key, raw_body);
+    const std::string expected_hex = bytes_to_hex(expected_mac);
+    if (trimmed.size() != expected_hex.size()) {
+        return false;
+    }
+    return sodium_memcmp(trimmed.data(), expected_hex.data(), expected_hex.size()) == 0;
 }
 
 } // namespace control_plane

@@ -180,4 +180,17 @@ bool open_folder_in_explorer(HWND owner, const std::filesystem::path& folder_pat
     return true;
 }
 
+bool open_url_in_browser(HWND owner, const std::string& url, std::string& out_error) {
+    if (!url.starts_with("http://") && !url.starts_with("https://")) {
+        out_error = "Checkout URL must start with http:// or https://";
+        return false;
+    }
+    const HINSTANCE res = ShellExecuteA(owner, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(res) <= 32) {
+        out_error = "Failed to open browser (code " + std::to_string(reinterpret_cast<INT_PTR>(res)) + ")";
+        return false;
+    }
+    return true;
+}
+
 } // namespace desktop::ui

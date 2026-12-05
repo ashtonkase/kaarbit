@@ -15,6 +15,8 @@ struct ServerConfig {
     std::string redis_port{"6379"};
     std::chrono::milliseconds redis_timeout{1000};
     std::string paddle_webhook_secret{"dev_paddle_webhook_secret"};
+    std::string paystack_secret_key;
+    std::string paystack_public_key;
     // Stored as exact decimal text for PostgreSQL NUMERIC(12,4); no floating-point math.
     std::string default_fx_rate_ngn{"1600.0000"};
     std::array<std::uint8_t, 32> ed25519_public_key{};

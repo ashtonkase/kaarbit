@@ -29,6 +29,7 @@ struct DesktopConfig {
     std::string profile_name{"default"};
     std::filesystem::path state_file_path;
     std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
+    std::string paystack_email;
 };
 
 struct SellerMountPackRequest {
@@ -112,6 +113,10 @@ public:
         const std::string& webhook_secret,
         std::int64_t amount_cents,
         std::string& out_error);
+    bool set_paystack_email(const std::string& email, std::string& out_error);
+    std::string build_paystack_checkout_url(
+        int tier_usd,
+        const std::string& email_override = {}) const;
 
     bool start_buy_and_pull(
         const std::string& seller_id,

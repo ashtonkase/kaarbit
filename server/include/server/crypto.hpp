@@ -69,4 +69,14 @@ bool verify_paddle_signature(
     std::string_view webhook_secret,
     std::string_view raw_body) noexcept;
 
+// Paystack webhook HMAC-SHA512 verification (lowercase hex over raw body)
+std::string compute_paystack_signature(
+    std::string_view secret_key,
+    std::string_view raw_body);
+
+bool verify_paystack_signature(
+    std::string_view signature_header,
+    std::string_view secret_key,
+    std::string_view raw_body) noexcept;
+
 } // namespace control_plane

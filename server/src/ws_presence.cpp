@@ -140,6 +140,17 @@ struct WsAdminMessageEvent {
     std::string created_at_utc;
 };
 
+struct WsWalletCreditedEvent {
+    std::string type{"wallet_credited"};
+    std::string buyer_id;
+    std::string provider;
+    std::string reference;
+    std::int64_t credited_cents{0};
+    std::int64_t balance_cents{0};
+    std::string currency;
+    std::int64_t original_amount_minor{0};
+};
+
 } // namespace detail
 
 namespace {
@@ -155,6 +166,7 @@ using detail::WsPurchaseConfirmedEvent;
 using detail::WsRelayEnvelope;
 using detail::WsRelayKeyRespMessage;
 using detail::WsSeederInfoMessage;
+using detail::WsWalletCreditedEvent;
 
 std::int64_t unix_now_seconds() noexcept {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -1604,6 +1616,51 @@ void PresenceService::notify_download_completed(
     if (!seller_id.empty() && seller_id != buyer_id) {
         (void)relay_signal_to_peer(seller_id, json_payload);
     }
+}
+
+std::size_t PresenceService::notify_wallet_credited(
+    const std::string& buyer_id,
+    const std::string& provider,
+    const std::string& reference,
+    std::int64_t credited_cents,
+    std::int64_t balance_cents,
+    const std::string& currency,
+    std::int64_t original_amount_minor) {
+    if (buyer_id.empty()) {
+        return 0U;
+    }
+
+    const std::string json_payload = to_json_string(WsWalletCreditedEvent{
+        .type = "wallet_credited",
+        .buyer_id = buyer_id,
+        .provider = provider,
+        .reference = reference,
+        .credited_cents = credited_cents,
+        .balance_cents = balance_cents,
+        .currency = currency,
+        .original_amount_minor = original_amount_minor,
+    });
+
+    std::vector<std::shared_ptr<WsSession>> targets;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (locked->peer_id_copy() == buyer_id || locked->seller_id_copy() == buyer_id) {
+                targets.push_back(std::move(locked));
+            }
+            ++it;
+        }
+    }
+
+    for (const auto& s : targets) {
+        s->enqueue_text(json_payload);
+    }
+    return targets.size();
 }
 
 } // namespace control_plane

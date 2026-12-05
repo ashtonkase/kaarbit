@@ -208,6 +208,15 @@ public:
         const std::string& pack_title,
         const std::string& file_name);
 
+    std::size_t notify_wallet_credited(
+        const std::string& buyer_id,
+        const std::string& provider,
+        const std::string& reference,
+        std::int64_t credited_cents,
+        std::int64_t balance_cents,
+        const std::string& currency,
+        std::int64_t original_amount_minor);
+
 private:
     struct RelayKeyEntry {
         std::string seller_id;

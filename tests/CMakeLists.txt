@@ -162,6 +162,26 @@ if(WIN32)
     add_test(NAME e2e_pass4b_pro_media COMMAND e2e_pass4b_pro_media)
 endif()
 
+add_executable(e2e_paystack_webhook
+    e2e_paystack_webhook.cpp
+)
+
+target_link_libraries(e2e_paystack_webhook
+    PRIVATE
+        server_core
+        PostgreSQL::PostgreSQL
+        project_options
+)
+if(WIN32)
+    target_link_libraries(e2e_paystack_webhook
+        PRIVATE
+            desktop_core
+            libcore
+    )
+endif()
+
+add_test(NAME e2e_paystack_webhook COMMAND e2e_paystack_webhook)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -172,6 +192,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_pass1_hardening
         e2e_pass2_media
         e2e_pass3_moderation
+        e2e_paystack_webhook
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

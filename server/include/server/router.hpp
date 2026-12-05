@@ -45,6 +45,39 @@ struct PaddleWebhookResponse {
     bool idempotent_replay{false};
 };
 
+struct PaystackEventEnvelope {
+    std::string event;
+};
+
+struct PaystackWebhookMetadata {
+    std::string buyer_id;
+};
+
+struct PaystackWebhookData {
+    std::string reference;
+    std::int64_t amount{0};
+    std::string currency;
+    PaystackWebhookMetadata metadata{};
+};
+
+struct PaystackChargeSuccessRequest {
+    std::string event;
+    PaystackWebhookData data{};
+};
+
+struct PaystackWebhookResponse {
+    std::string status;
+    std::string event;
+    std::string reference;
+    std::string journal_entry_id;
+    std::string buyer_id;
+    std::int64_t credited_cents{0};
+    std::int64_t balance_cents{0};
+    std::string currency;
+    std::string fx_rate_ngn;
+    bool idempotent_replay{false};
+};
+
 struct OnlineStoresResponse {
     std::vector<OnlineStoreInfo> stores;
 };
@@ -285,6 +318,8 @@ public:
 private:
     bool verify_admin_key(const HttpRequest& req) const noexcept;
     boost::asio::awaitable<HttpResponse> handle_paddle_webhook(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_paystack_webhook(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_paystack_checkout(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_online(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buy(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_redownload(const HttpRequest& req);

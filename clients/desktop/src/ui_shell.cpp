@@ -245,6 +245,7 @@ void sync_ui_buffers_from_controller(UiState& state, const DesktopController& co
     copy_to_buf(state.storage_dir_buf.data(), state.storage_dir_buf.size(), cfg.storage_dir.string());
     copy_to_buf(state.download_dir_buf.data(), state.download_dir_buf.size(), cfg.download_dir.string());
     copy_to_buf(state.dev_paddle_secret_buf.data(), state.dev_paddle_secret_buf.size(), cfg.dev_paddle_secret);
+    copy_to_buf(state.paystack_email_buf.data(), state.paystack_email_buf.size(), cfg.paystack_email);
     state.relay_enabled = rs.enabled;
     state.relay_max_kbps = static_cast<int>(rs.max_upload_kbps > 0U ? rs.max_upload_kbps : 2000U);
     state.relay_max_cache_gb = static_cast<int>(rs.max_cache_gb > 0U ? rs.max_cache_gb : 5U);
@@ -826,6 +827,50 @@ void render_config_modal(HWND hwnd, DesktopController& controller, UiState& stat
             kVecGreen,
             "Wallet Balance: %s",
             format_usd_cents(bal.wallet_balance_cents).c_str());
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Top Up via Paystack (Bank Transfer / USSD / Card)");
+        {
+            static constexpr std::array<int, 4> kTiersUsd = {5, 10, 25, 50};
+            static constexpr const char* kTierLabels[] = {
+                "$5.00 (~NGN 8,000)",
+                "$10.00 (~NGN 16,000)",
+                "$25.00 (~NGN 40,000)",
+                "$50.00 (~NGN 80,000)",
+            };
+            if (state.paystack_tier_idx < 0 || state.paystack_tier_idx >= 4) {
+                state.paystack_tier_idx = 1;
+            }
+            ImGui::SetNextItemWidth(250.0F);
+            ImGui::Combo("##paystack_tier", &state.paystack_tier_idx, kTierLabels, 4);
+            ImGui::SameLine();
+            if (ImGui::Button("Pay with Paystack", ImVec2(180.0F, 0.0F))) {
+                std::string save_err;
+                (void)controller.set_paystack_email(state.paystack_email_buf.data(), save_err);
+                const int chosen_tier = kTiersUsd[static_cast<std::size_t>(state.paystack_tier_idx)];
+                const std::string checkout_url =
+                    controller.build_paystack_checkout_url(chosen_tier, state.paystack_email_buf.data());
+                std::string browser_err;
+                if (open_url_in_browser(hwnd, checkout_url, browser_err)) {
+                    state.settings_feedback_error = false;
+                    state.settings_feedback =
+                        "Opened Paystack checkout in browser ($" + std::to_string(chosen_tier) +
+                        ".00). Wallet will refresh automatically on payment.";
+                } else {
+                    state.settings_feedback_error = true;
+                    state.settings_feedback = browser_err.empty() ? "Failed to open Paystack checkout." : browser_err;
+                }
+            }
+            ImGui::SetNextItemWidth(440.0F);
+            ImGui::InputTextWithHint(
+                "##paystack_email",
+                "Receipt email (optional, e.g. you@example.com)",
+                state.paystack_email_buf.data(),
+                state.paystack_email_buf.size());
+        }
+
+        ImGui::Spacing();
+        ImGui::TextColored(kVecMuted, "Local Dev Top-Up (Offline / Testing)");
         ImGui::SetNextItemWidth(440.0F);
         ImGui::InputText("Dev Paddle Secret", state.dev_paddle_secret_buf.data(), state.dev_paddle_secret_buf.size());
         if (ImGui::Button("Dev Top-Up +$20.00", ImVec2(170.0F, 30.0F))) {
@@ -857,6 +902,7 @@ void render_config_modal(HWND hwnd, DesktopController& controller, UiState& stat
             next_cfg.storage_dir = state.storage_dir_buf.data();
             next_cfg.download_dir = state.download_dir_buf.data();
             next_cfg.dev_paddle_secret = state.dev_paddle_secret_buf.data();
+            next_cfg.paystack_email = state.paystack_email_buf.data();
             std::string err;
             if (controller.connect(next_cfg, err)) {
                 sync_ui_buffers_from_controller(state, controller);
@@ -3431,7 +3477,7 @@ void render_toasts(DesktopController& controller) {
 
         const bool is_error = (toast.event_type == "error");
         const bool is_admin_msg = (toast.event_type == "admin_message");
-        const bool is_purchase = (toast.event_type == "purchase_confirmed");
+        const bool is_purchase = (toast.event_type == "purchase_confirmed" || toast.event_type == "wallet_credited");
         const ImVec4 accent = is_error
             ? ImVec4(0.937F, 0.267F, 0.267F, alpha)
             : (is_admin_msg

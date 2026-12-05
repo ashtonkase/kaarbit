@@ -231,7 +231,9 @@ int main(int argc, char** argv) {
             parity.total_credit_ngn_kobo += credit_kobo;
 
             // P&L & IFRS-for-SMEs classification.
-            if (ref_type == "WALLET_TOPUP" && acct_code == "SYS_PADDLE_CASH" && amount_cents > 0LL) {
+            if (ref_type == "WALLET_TOPUP" &&
+                (acct_code == "SYS_PADDLE_CASH" || acct_code == "SYS_PAYSTACK_CASH") &&
+                amount_cents > 0LL) {
                 pnl.mor_cash_settlements_usd_cents += amount_cents;
                 pnl.mor_cash_settlements_ngn_kobo += debit_kobo;
                 if (in_12m) {

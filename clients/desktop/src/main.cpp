@@ -227,6 +227,9 @@ desktop::DesktopConfig parse_cli_config() {
         if (!saved.dev_paddle_secret.empty()) {
             cfg.dev_paddle_secret = saved.dev_paddle_secret;
         }
+        if (!saved.paystack_email.empty()) {
+            cfg.paystack_email = saved.paystack_email;
+        }
         if (!saved.download_dir.empty()) {
             cfg.download_dir = std::filesystem::path(saved.download_dir);
         }

@@ -49,6 +49,17 @@ struct WsAdminMessagePayload {
     std::string created_at_utc;
 };
 
+struct WsWalletCreditedPayload {
+    std::string type;
+    std::string buyer_id;
+    std::string provider;
+    std::string reference;
+    std::int64_t credited_cents{0};
+    std::int64_t balance_cents{0};
+    std::string currency;
+    std::int64_t original_amount_minor{0};
+};
+
 } // namespace ws_event_detail
 
 namespace {
@@ -417,6 +428,9 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
             normalized.download_dir = normalized.storage_dir / "downloads";
         }
     }
+    if (normalized.paystack_email.empty() && has_loaded_state && !loaded_state.paystack_email.empty()) {
+        normalized.paystack_email = loaded_state.paystack_email;
+    }
 
     std::string dl_dir_err;
     const bool dl_dir_writable = ensure_directory_writable(normalized.download_dir, dl_dir_err);
@@ -659,6 +673,7 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
         snapshot.user_id = config_.user_id;
         snapshot.user_handle = config_.user_handle;
         snapshot.dev_paddle_secret = config_.dev_paddle_secret;
+        snapshot.paystack_email = config_.paystack_email;
         snapshot.download_dir = config_.download_dir.string();
         snapshot.store_icon_path = store_icon_path_.string();
         snapshot.store_icon_b64 = store_icon_b64_;
@@ -1393,6 +1408,75 @@ bool DesktopController::simulate_topup(
     return true;
 }
 
+bool DesktopController::set_paystack_email(const std::string& email, std::string& out_error) {
+    std::string trimmed = email;
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t' || trimmed.front() == '\r' || trimmed.front() == '\n')) {
+        trimmed.erase(trimmed.begin());
+    }
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' || trimmed.back() == '\r' || trimmed.back() == '\n')) {
+        trimmed.pop_back();
+    }
+    {
+        std::lock_guard lock(state_mu_);
+        config_.paystack_email = std::move(trimmed);
+    }
+    return save_profile_state(out_error);
+}
+
+std::string DesktopController::build_paystack_checkout_url(
+    int tier_usd,
+    const std::string& email_override) const {
+    const int valid_tier =
+        (tier_usd == 5 || tier_usd == 10 || tier_usd == 25 || tier_usd == 50) ? tier_usd : 10;
+
+    std::string base_url;
+    std::string user_id;
+    std::string saved_email;
+    {
+        std::lock_guard lock(state_mu_);
+        base_url = config_.server_http_url;
+        user_id = config_.user_id;
+        saved_email = config_.paystack_email;
+    }
+
+    while (!base_url.empty() && base_url.back() == '/') {
+        base_url.pop_back();
+    }
+
+    std::string email = email_override.empty() ? saved_email : email_override;
+    while (!email.empty() && (email.front() == ' ' || email.front() == '\t' || email.front() == '\r' || email.front() == '\n')) {
+        email.erase(email.begin());
+    }
+    while (!email.empty() && (email.back() == ' ' || email.back() == '\t' || email.back() == '\r' || email.back() == '\n')) {
+        email.pop_back();
+    }
+    if (email.empty()) {
+        email = "buyer@kaarbit.local";
+    }
+
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string encoded_email;
+    encoded_email.reserve(email.size() * 3U);
+    for (const unsigned char uc : email) {
+        const bool unreserved =
+            (uc >= 'A' && uc <= 'Z') ||
+            (uc >= 'a' && uc <= 'z') ||
+            (uc >= '0' && uc <= '9') ||
+            uc == '-' || uc == '.' || uc == '_' || uc == '~';
+        if (unreserved) {
+            encoded_email.push_back(static_cast<char>(uc));
+        } else {
+            encoded_email.push_back('%');
+            encoded_email.push_back(kHex[(uc >> 4U) & 0x0FU]);
+            encoded_email.push_back(kHex[uc & 0x0FU]);
+        }
+    }
+
+    return base_url + "/checkout/paystack?buyer_id=" + user_id +
+           "&tier=" + std::to_string(valid_tier) +
+           "&email=" + encoded_email;
+}
+
 bool DesktopController::start_buy_and_pull(
     const std::string& seller_id,
     const std::string& pack_id,
@@ -1948,6 +2032,29 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
                 const std::string toast_title =
                     std::string(ev.is_broadcast ? "[ADMIN BROADCAST] " : "[ADMIN NOTICE] ") + ev.title;
                 self->push_toast("admin_message", toast_title, ev.body, 12.0F);
+            }
+        }
+        return;
+    }
+
+    if (type_sv == "wallet_credited") {
+        ws_event_detail::WsWalletCreditedPayload ev{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, json_sv)) {
+            if (ev.buyer_id.empty() || ev.buyer_id == my_user_id) {
+                if (ev.balance_cents >= 0) {
+                    std::lock_guard lock(self->state_mu_);
+                    self->wallet_balance_.wallet_balance_cents = ev.balance_cents;
+                }
+                const std::string provider_label =
+                    (ev.provider == "paystack") ? "Paystack" : (ev.provider.empty() ? "Wallet" : ev.provider);
+                const std::string title = "Wallet Credited (" + provider_label + ")";
+                const std::string body =
+                    "+" + format_usd_cents(ev.credited_cents) +
+                    " added | Balance: " + format_usd_cents(ev.balance_cents);
+                self->push_toast("wallet_credited", title, body, 8.0F);
+                self->set_status_banner("Wallet credited +" + format_usd_cents(ev.credited_cents));
+                self->force_refresh_ledger_.store(true, std::memory_order_release);
+                self->poller_cv_.notify_all();
             }
         }
     }

@@ -11,9 +11,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -146,6 +149,140 @@ std::string to_upper_ascii(std::string_view sv) {
     return out;
 }
 
+std::string_view trim_ascii(std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+std::optional<std::int64_t> parse_fx_rate_scaled_1e4(std::string_view text) noexcept {
+    const std::string_view s = trim_ascii(text);
+    if (s.empty() || s.size() > 24U) {
+        return std::nullopt;
+    }
+
+    std::int64_t int_part = 0;
+    std::int64_t frac_part = 0;
+    int frac_digits = 0;
+    bool seen_dot = false;
+    bool seen_digit = false;
+
+    for (const char c : s) {
+        if (c >= '0' && c <= '9') {
+            seen_digit = true;
+            const std::int64_t digit = static_cast<std::int64_t>(c - '0');
+            if (!seen_dot) {
+                if (int_part > (std::numeric_limits<std::int64_t>::max() / 100000LL)) {
+                    return std::nullopt;
+                }
+                int_part = (int_part * 10LL) + digit;
+            } else if (frac_digits < 4) {
+                frac_part = (frac_part * 10LL) + digit;
+                ++frac_digits;
+            }
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = true;
+        } else {
+            return std::nullopt;
+        }
+    }
+
+    if (!seen_digit) {
+        return std::nullopt;
+    }
+    while (frac_digits < 4) {
+        frac_part *= 10LL;
+        ++frac_digits;
+    }
+    const std::int64_t scaled = (int_part * 10000LL) + frac_part;
+    return (scaled > 0LL) ? std::optional<std::int64_t>{scaled} : std::nullopt;
+}
+
+std::int64_t usd_cents_to_ngn_kobo(std::int64_t usd_cents, std::int64_t fx_scaled_1e4) noexcept {
+    const std::int64_t q = usd_cents / 10000LL;
+    const std::int64_t r = usd_cents % 10000LL;
+    const std::int64_t rem_prod = r * fx_scaled_1e4;
+    const std::int64_t rem_kobo =
+        (rem_prod >= 0LL) ? ((rem_prod + 5000LL) / 10000LL) : ((rem_prod - 5000LL) / 10000LL);
+    return (q * fx_scaled_1e4) + rem_kobo;
+}
+
+std::int64_t ngn_kobo_to_usd_cents(std::int64_t ngn_kobo, std::int64_t fx_scaled_1e4) noexcept {
+    if (ngn_kobo <= 0LL || fx_scaled_1e4 <= 0LL) {
+        return 0LL;
+    }
+    const std::int64_t q = ngn_kobo / fx_scaled_1e4;
+    const std::int64_t r = ngn_kobo % fx_scaled_1e4;
+    const std::int64_t rem_cents = ((r * 10000LL) + (fx_scaled_1e4 / 2LL)) / fx_scaled_1e4;
+    return (q * 10000LL) + rem_cents;
+}
+
+std::string format_minor_commas(std::int64_t minor_units) {
+    const bool neg = minor_units < 0LL;
+    const std::uint64_t abs_val = neg
+        ? (static_cast<std::uint64_t>(-(minor_units + 1LL)) + 1ULL)
+        : static_cast<std::uint64_t>(minor_units);
+    const std::string major = std::to_string(abs_val / 100ULL);
+    const std::uint64_t minor = abs_val % 100ULL;
+
+    std::string out;
+    out.reserve(major.size() + 8U);
+    if (neg) {
+        out.push_back('-');
+    }
+    for (std::size_t i = 0; i < major.size(); ++i) {
+        if (i > 0U && ((major.size() - i) % 3U) == 0U) {
+            out.push_back(',');
+        }
+        out.push_back(major[i]);
+    }
+    out.push_back('.');
+    if (minor < 10ULL) {
+        out.push_back('0');
+    }
+    out.append(std::to_string(minor));
+    return out;
+}
+
+std::string html_escape(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size() + 8U);
+    for (const char c : sv) {
+        switch (c) {
+            case '&': out.append("&amp;"); break;
+            case '<': out.append("&lt;"); break;
+            case '>': out.append("&gt;"); break;
+            case '"': out.append("&quot;"); break;
+            case '\'': out.append("&#39;"); break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::string js_string_escape(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size() + 8U);
+    for (const char c : sv) {
+        switch (c) {
+            case '\\': out.append("\\\\"); break;
+            case '\'': out.append("\\'"); break;
+            case '"': out.append("\\\""); break;
+            case '<': out.append("\\u003c"); break;
+            case '>': out.append("\\u003e"); break;
+            case '&': out.append("\\u0026"); break;
+            case '\n': out.append("\\n"); break;
+            case '\r': out.append("\\r"); break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 Router::Router(
@@ -184,8 +321,10 @@ asio::awaitable<HttpResponse> Router::dispatch(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 22> kRoutes = {{
+    static constexpr std::array<RouteEntry, 24> kRoutes = {{
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
+        {http::verb::post, "/webhook/paystack", &Router::handle_paystack_webhook},
+        {http::verb::get, "/checkout/paystack", &Router::handle_paystack_checkout},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
         {http::verb::post, "/buy", &Router::handle_buy},
         {http::verb::post, "/redownload", &Router::handle_redownload},
@@ -329,6 +468,252 @@ asio::awaitable<HttpResponse> Router::handle_paddle_webhook(const HttpRequest& r
             .balance_cents = result.balance_cents,
             .idempotent_replay = result.idempotent_replay,
         });
+}
+
+asio::awaitable<HttpResponse> Router::handle_paystack_webhook(const HttpRequest& req) {
+    const std::string_view sig_header = find_header_value(req, "x-paystack-signature");
+    if (!verify_paystack_signature(sig_header, config_.paystack_secret_key, req.body())) {
+        co_return make_error_response(
+            http::status::unauthorized,
+            req,
+            "invalid_signature",
+            "x-paystack-signature HMAC-SHA512 verification failed");
+    }
+
+    PaystackEventEnvelope envelope{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(envelope, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_json",
+            "Malformed Paystack webhook JSON body");
+    }
+
+    if (envelope.event != "charge.success") {
+        co_return make_json_response(
+            http::status::ok,
+            req,
+            PaystackWebhookResponse{
+                .status = "ignored",
+                .event = envelope.event,
+            });
+    }
+
+    PaystackChargeSuccessRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_json",
+            "Malformed Paystack charge.success payload");
+    }
+
+    if (payload.data.reference.empty() || payload.data.reference.size() > 100U ||
+        !is_valid_uuid(payload.data.metadata.buyer_id) || payload.data.amount <= 0LL) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "Paystack charge.success requires valid reference, metadata.buyer_id UUID, and positive amount");
+    }
+
+    std::string fx_rate = config_.default_fx_rate_ngn;
+    auto fx_scaled = parse_fx_rate_scaled_1e4(fx_rate);
+    if (!fx_scaled) {
+        fx_rate = "1600.0000";
+        fx_scaled = parse_fx_rate_scaled_1e4(fx_rate);
+    }
+
+    const std::string currency = to_upper_ascii(payload.data.currency);
+    std::int64_t usd_cents = 0LL;
+    if (currency == "NGN") {
+        usd_cents = ngn_kobo_to_usd_cents(payload.data.amount, *fx_scaled);
+        if (usd_cents <= 0LL) {
+            co_return make_error_response(
+                http::status::bad_request,
+                req,
+                "invalid_input",
+                "NGN kobo amount converts to 0 USD cents");
+        }
+    } else if (currency == "USD") {
+        usd_cents = payload.data.amount;
+    } else {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "unsupported_currency",
+            "Paystack currency must be NGN or USD");
+    }
+
+    const auto result = co_await ledger_db_.credit_wallet_from_paystack(
+        payload.data.reference,
+        payload.data.metadata.buyer_id,
+        usd_cents,
+        fx_rate);
+
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    if (!result.idempotent_replay && presence_) {
+        (void)presence_->notify_wallet_credited(
+            payload.data.metadata.buyer_id,
+            "paystack",
+            payload.data.reference,
+            usd_cents,
+            result.balance_cents,
+            currency,
+            payload.data.amount);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        PaystackWebhookResponse{
+            .status = "credited",
+            .event = payload.event,
+            .reference = payload.data.reference,
+            .journal_entry_id = result.journal_entry_id,
+            .buyer_id = payload.data.metadata.buyer_id,
+            .credited_cents = usd_cents,
+            .balance_cents = result.balance_cents,
+            .currency = currency,
+            .fx_rate_ngn = fx_rate,
+            .idempotent_replay = result.idempotent_replay,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_paystack_checkout(const HttpRequest& req) {
+    const std::string buyer_id = url_decode(extract_query_param(req.target(), "buyer_id"));
+    if (!is_valid_uuid(buyer_id)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "buyer_id query parameter must be a valid UUID");
+    }
+
+    const std::string tier_raw = url_decode(extract_query_param(req.target(), "tier"));
+    int tier_usd = 0;
+    {
+        const auto [ptr, ec] = std::from_chars(
+            tier_raw.data(), tier_raw.data() + tier_raw.size(), tier_usd);
+        if (ec != std::errc{} || ptr != tier_raw.data() + tier_raw.size() ||
+            (tier_usd != 5 && tier_usd != 10 && tier_usd != 25 && tier_usd != 50)) {
+            co_return make_error_response(
+                http::status::bad_request,
+                req,
+                "invalid_input",
+                "tier query parameter must be 5, 10, 25, or 50");
+        }
+    }
+
+    if (config_.paystack_public_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable,
+            req,
+            "paystack_not_configured",
+            "KAARBIT_PAYSTACK_PUBLIC_KEY is not configured on the server");
+    }
+
+    std::string email = std::string(trim_ascii(url_decode(extract_query_param(req.target(), "email"))));
+    if (email.empty() || email.find('@') == std::string::npos || email.size() > 120U) {
+        email = "buyer@kaarbit.local";
+    }
+
+    std::string fx_rate = config_.default_fx_rate_ngn;
+    auto fx_scaled = parse_fx_rate_scaled_1e4(fx_rate);
+    if (!fx_scaled) {
+        fx_rate = "1600.0000";
+        fx_scaled = parse_fx_rate_scaled_1e4(fx_rate);
+    }
+
+    const std::int64_t usd_cents = static_cast<std::int64_t>(tier_usd) * 100LL;
+    const std::int64_t amount_kobo = usd_cents_to_ngn_kobo(usd_cents, *fx_scaled);
+    const std::string ngn_display = format_minor_commas(amount_kobo);
+    const std::string tier_str = std::to_string(tier_usd);
+    const std::string kobo_str = std::to_string(amount_kobo);
+
+    const std::string html =
+        "<!DOCTYPE html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+        "<title>KAARBIT Wallet Top-Up (Paystack)</title>\n"
+        "<style>\n"
+        "body{margin:0;background:#0d1117;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;}\n"
+        ".card{background:#161b22;border:1px solid #30363d;border-radius:12px;max-width:440px;width:100%;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,0.45);}\n"
+        "h1{margin:0 0 6px;font-size:20px;color:#fff;}\n"
+        ".sub{margin:0 0 20px;font-size:13px;color:#8b949e;}\n"
+        ".row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #21262d;font-size:14px;}\n"
+        ".row strong{color:#fff;}\n"
+        ".mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#79c0ff;word-break:break-all;}\n"
+        ".btn{margin-top:20px;width:100%;padding:12px 16px;border:0;border-radius:8px;background:#238636;color:#fff;font-size:15px;font-weight:600;cursor:pointer;}\n"
+        ".btn:hover{background:#2ea043;}\n"
+        ".status{margin-top:14px;font-size:13px;color:#8b949e;min-height:20px;}\n"
+        ".ok{color:#3fb950;}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        "<div class=\"card\">\n"
+        "<h1>KAARBIT Wallet Top-Up</h1>\n"
+        "<p class=\"sub\">Secured by Paystack (Bank Transfer, USSD, Verve, Visa/Mastercard)</p>\n"
+        "<div class=\"row\"><span>Credit Tier</span><strong>$" + tier_str + ".00 USD</strong></div>\n"
+        "<div class=\"row\"><span>Amount Due</span><strong>&#8358;" + ngn_display + " NGN</strong></div>\n"
+        "<div class=\"row\"><span>FX Rate</span><span>1 USD = &#8358;" + html_escape(fx_rate) + "</span></div>\n"
+        "<div class=\"row\"><span>Email</span><span>" + html_escape(email) + "</span></div>\n"
+        "<div class=\"row\"><span>Buyer ID</span><span class=\"mono\">" + html_escape(buyer_id) + "</span></div>\n"
+        "<button id=\"payBtn\" class=\"btn\" type=\"button\">Pay &#8358;" + ngn_display + " with Paystack</button>\n"
+        "<div id=\"status\" class=\"status\">Initializing Paystack checkout...</div>\n"
+        "</div>\n"
+        "<script src=\"https://js.paystack.co/v1/inline.js\"></script>\n"
+        "<script>\n"
+        "(function(){\n"
+        "  var statusEl = document.getElementById('status');\n"
+        "  function openPaystack(){\n"
+        "    if (typeof PaystackPop === 'undefined') {\n"
+        "      statusEl.textContent = 'Failed to load Paystack Inline script. Check internet access.';\n"
+        "      return;\n"
+        "    }\n"
+        "    statusEl.textContent = 'Opening Paystack payment modal...';\n"
+        "    var handler = PaystackPop.setup({\n"
+        "      key: '" + js_string_escape(config_.paystack_public_key) + "',\n"
+        "      email: '" + js_string_escape(email) + "',\n"
+        "      amount: " + kobo_str + ",\n"
+        "      currency: 'NGN',\n"
+        "      channels: ['card', 'bank', 'ussd', 'bank_transfer'],\n"
+        "      metadata: { buyer_id: '" + js_string_escape(buyer_id) + "' },\n"
+        "      callback: function(response){\n"
+        "        statusEl.className = 'status ok';\n"
+        "        statusEl.textContent = 'Payment complete (ref: ' + response.reference + '). Your desktop wallet will update automatically.';\n"
+        "      },\n"
+        "      onClose: function(){\n"
+        "        statusEl.textContent = 'Checkout closed. Click the button above to reopen Paystack.';\n"
+        "      }\n"
+        "    });\n"
+        "    handler.openIframe();\n"
+        "  }\n"
+        "  document.getElementById('payBtn').addEventListener('click', openPaystack);\n"
+        "  window.addEventListener('load', openPaystack);\n"
+        "})();\n"
+        "</script>\n"
+        "</body>\n"
+        "</html>\n";
+
+    HttpResponse res{http::status::ok, req.version()};
+    res.set(http::field::server, "kaarbit-control-plane/0.1");
+    res.set(http::field::content_type, "text/html; charset=utf-8");
+    res.set(http::field::cache_control, "no-store");
+    res.keep_alive(req.keep_alive());
+    res.body() = std::move(html);
+    res.prepare_payload();
+    co_return res;
 }
 
 asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& req) {

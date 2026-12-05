@@ -64,6 +64,8 @@ int main() {
             "KAARBIT_PADDLE_SECRET",
             "dev_paddle_webhook_secret");
         config.default_fx_rate_ngn = get_env_or("KAARBIT_FX_RATE_NGN", "1600.0000");
+        config.paystack_secret_key = get_env_or("KAARBIT_PAYSTACK_SECRET_KEY", "");
+        config.paystack_public_key = get_env_or("KAARBIT_PAYSTACK_PUBLIC_KEY", "");
         config.admin_key = get_env_or("KAARBIT_ADMIN_KEY", "");
         config.geoip_db_path = get_env_or("KAARBIT_GEOIP_DB", "");
         config.admin_web_html_path = get_env_or("KAARBIT_ADMIN_WEB_PATH", "");

@@ -314,6 +314,12 @@ public:
         std::int64_t amount_cents,
         std::string fx_rate_ngn);
 
+    boost::asio::awaitable<TopupResult> credit_wallet_from_paystack(
+        std::string paystack_reference,
+        std::string buyer_user_id,
+        std::int64_t amount_cents,
+        std::string fx_rate_ngn);
+
     boost::asio::awaitable<PurchaseResult> purchase_pack(
         std::string buyer_user_id,
         std::string seller_user_id,
@@ -411,6 +417,14 @@ public:
     }
 
 private:
+    boost::asio::awaitable<TopupResult> credit_wallet_topup(
+        std::string clearing_account_code,
+        std::string reference_id,
+        std::string description,
+        std::string buyer_user_id,
+        std::int64_t amount_cents,
+        std::string fx_rate_ngn);
+
     boost::asio::awaitable<std::unique_ptr<AsyncPgConnection>> acquire_connection();
     void release_connection(std::unique_ptr<AsyncPgConnection> conn) noexcept;
 

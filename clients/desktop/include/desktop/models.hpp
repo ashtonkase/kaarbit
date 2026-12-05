@@ -321,6 +321,7 @@ struct PersistedProfileState {
     std::string user_id;
     std::string user_handle{"Creator"};
     std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
+    std::string paystack_email;
     std::string download_dir;
     std::string store_icon_path;
     std::string store_icon_b64;

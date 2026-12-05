@@ -59,6 +59,8 @@ struct UiState {
     std::array<char, 512> storage_dir_buf{};
     std::array<char, 512> download_dir_buf{};
     std::array<char, 128> dev_paddle_secret_buf{};
+    std::array<char, 128> paystack_email_buf{};
+    int paystack_tier_idx{1};
     bool show_settings_popup{false};
     bool open_config_modal{false};
     std::string settings_feedback;

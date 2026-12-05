@@ -481,20 +481,14 @@ void LedgerDb::release_connection(std::unique_ptr<AsyncPgConnection> conn) noexc
     }
 }
 
-asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
-    std::string event_id,
+asio::awaitable<TopupResult> LedgerDb::credit_wallet_topup(
+    std::string clearing_account_code,
+    std::string reference_id,
+    std::string description,
     std::string buyer_user_id,
     std::int64_t amount_cents,
     std::string fx_rate_ngn) {
     TopupResult out{};
-    if (event_id.empty() || event_id.size() > 100 || !is_valid_uuid(buyer_user_id) ||
-        amount_cents <= 0 || !is_valid_decimal_rate(fx_rate_ngn)) {
-        out.status = LedgerStatus::InvalidInput;
-        out.error_message = "Invalid Paddle top-up parameters";
-        co_return out;
-    }
-
-    const std::string reference_id = "paddle:" + event_id;
     const std::string wallet_code = "USER_WALLET_" + buyer_user_id;
 
     for (int attempt = 0; attempt < kMaxSerializableRetries; ++attempt) {
@@ -535,7 +529,7 @@ asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
 
         std::string helper_err;
         const auto sys_cash_id = co_await ensure_account_id(
-            *conn, std::nullopt, "SYS_PADDLE_CASH", "ASSET", helper_err, sqlstate);
+            *conn, std::nullopt, clearing_account_code, "ASSET", helper_err, sqlstate);
         if (!sys_cash_id) {
             if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
                 continue;
@@ -560,7 +554,7 @@ asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
             {
                 PgParam::text(reference_id),
                 PgParam::text(fx_rate_ngn),
-                PgParam::text("Paddle wallet top-up for buyer " + buyer_user_id),
+                PgParam::text(description),
             });
         if (!je_ins.ok) {
             if (co_await rollback_and_check_retry(je_ins.error, je_ins.sqlstate)) {
@@ -611,8 +605,8 @@ asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
         const std::string journal_entry_id = PQgetvalue(je_ins.result.get(), 0, 0);
 
         // Double-entry lines:
-        //   Debit  SYS_PADDLE_CASH      (+amount_cents)
-        //   Credit USER_WALLET_<buyer>  (-amount_cents)
+        //   Debit  <clearing_account_code> (+amount_cents)
+        //   Credit USER_WALLET_<buyer>     (-amount_cents)
         auto lines_ins = co_await conn->async_exec_params(
             "INSERT INTO ledger_lines (journal_entry_id, account_id, amount_cents) VALUES "
             "($1::uuid, $2::bigint, $3::bigint), "
@@ -658,6 +652,55 @@ asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
     out.status = LedgerStatus::DatabaseError;
     out.error_message = "Exceeded SERIALIZABLE retry limit";
     co_return out;
+}
+
+asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paddle(
+    std::string event_id,
+    std::string buyer_user_id,
+    std::int64_t amount_cents,
+    std::string fx_rate_ngn) {
+    if (event_id.empty() || event_id.size() > 100 || !is_valid_uuid(buyer_user_id) ||
+        amount_cents <= 0 || !is_valid_decimal_rate(fx_rate_ngn)) {
+        TopupResult out{};
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid Paddle top-up parameters";
+        co_return out;
+    }
+
+    const std::string reference_id = "paddle:" + event_id;
+    const std::string description = "Paddle wallet top-up for buyer " + buyer_user_id;
+    co_return co_await credit_wallet_topup(
+        "SYS_PADDLE_CASH",
+        reference_id,
+        description,
+        std::move(buyer_user_id),
+        amount_cents,
+        std::move(fx_rate_ngn));
+}
+
+asio::awaitable<TopupResult> LedgerDb::credit_wallet_from_paystack(
+    std::string paystack_reference,
+    std::string buyer_user_id,
+    std::int64_t amount_cents,
+    std::string fx_rate_ngn) {
+    if (paystack_reference.empty() || paystack_reference.size() > 100 ||
+        !is_valid_uuid(buyer_user_id) || amount_cents <= 0 ||
+        !is_valid_decimal_rate(fx_rate_ngn)) {
+        TopupResult out{};
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid Paystack top-up parameters";
+        co_return out;
+    }
+
+    const std::string reference_id = "paystack:" + paystack_reference;
+    const std::string description = "Paystack wallet top-up for buyer " + buyer_user_id;
+    co_return co_await credit_wallet_topup(
+        "SYS_PAYSTACK_CASH",
+        reference_id,
+        description,
+        std::move(buyer_user_id),
+        amount_cents,
+        std::move(fx_rate_ngn));
 }
 
 asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
