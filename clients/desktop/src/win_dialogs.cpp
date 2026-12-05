@@ -75,4 +75,48 @@ bool pick_wav_file_dialog(HWND owner, std::filesystem::path& out_path) {
         out_path);
 }
 
+bool pick_save_csv_dialog(HWND owner, std::filesystem::path& out_path) {
+    IFileSaveDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(
+        CLSID_FileSaveDialog,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dialog));
+    if (FAILED(hr) || !dialog) {
+        return false;
+    }
+
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"CSV Ledger (*.csv)", L"*.csv"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    (void)dialog->SetFileTypes(2U, kFilters);
+    (void)dialog->SetFileTypeIndex(1U);
+    (void)dialog->SetDefaultExtension(L"csv");
+    (void)dialog->SetFileName(L"kaarbit_sales_invoices.csv");
+
+    DWORD cur_options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&cur_options))) {
+        (void)dialog->SetOptions(cur_options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+    }
+
+    bool ok = false;
+    hr = dialog->Show(owner);
+    if (SUCCEEDED(hr)) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR psz_path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz_path)) && psz_path) {
+                out_path = std::filesystem::path(psz_path);
+                CoTaskMemFree(psz_path);
+                ok = true;
+            }
+            item->Release();
+        }
+    }
+
+    dialog->Release();
+    return ok;
+}
+
 } // namespace desktop::ui

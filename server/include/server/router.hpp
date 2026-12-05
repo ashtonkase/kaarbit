@@ -51,6 +51,7 @@ struct BuyRequest {
     std::string pack_id;
     std::int64_t amount_cents{0};
     std::string fx_rate_ngn;
+    std::string pack_title;
 };
 
 struct BuyResponse {
@@ -58,6 +59,35 @@ struct BuyResponse {
     std::int64_t buyer_balance_cents{0};
     std::int64_t seller_payable_cents{0};
     std::int64_t platform_fee_cents{0};
+};
+
+struct RedownloadRequest {
+    std::string buyer_id;
+    std::string pack_id;
+    std::string fx_rate_ngn;
+};
+
+struct RedownloadResponse {
+    SignedReceiptToken receipt_token;
+    std::int32_t download_count{0};
+    std::int32_t remaining_free_downloads{0};
+    std::int64_t fee_cents{0};
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
+struct SellerSalesResponse {
+    std::string seller_id;
+    std::int64_t total_gross_cents{0};
+    std::int64_t total_seller_payable_cents{0};
+    std::vector<SellerSaleRecord> sales;
+};
+
+struct BuyerInvoicesResponse {
+    std::string buyer_id;
+    std::int64_t total_spent_cents{0};
+    std::vector<BuyerInvoiceRecord> invoices;
 };
 
 struct RelayClaimRequest {
@@ -94,8 +124,11 @@ private:
     boost::asio::awaitable<HttpResponse> handle_paddle_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_online(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buy(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_redownload(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_relay_claim(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_wallet_balance(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_seller_sales(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_buyer_invoices(const HttpRequest& req);
 
     const ServerConfig& config_;
     LedgerDb& ledger_db_;

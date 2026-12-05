@@ -53,6 +53,59 @@ struct RelayClaimResult {
     bool idempotent_replay{false};
 };
 
+struct RedownloadResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    SignedReceiptToken receipt;
+    std::string pack_title;
+    std::int32_t download_count{0};
+    std::int32_t remaining_free_downloads{0};
+    std::int64_t fee_cents{0};
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
+struct SellerSaleRecord {
+    std::string receipt_id;
+    std::string event_type;
+    std::string buyer_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::int64_t gross_amount_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+    std::int32_t download_count{1};
+    std::string created_at_utc;
+};
+
+struct SellerSalesQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::int64_t total_gross_cents{0};
+    std::int64_t total_seller_payable_cents{0};
+    std::vector<SellerSaleRecord> sales;
+};
+
+struct BuyerInvoiceRecord {
+    std::string receipt_id;
+    std::string event_type;
+    std::string seller_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::int64_t amount_cents{0};
+    std::int32_t download_count{1};
+    std::int32_t remaining_free_downloads{2};
+    std::string created_at_utc;
+};
+
+struct BuyerInvoicesQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::int64_t total_spent_cents{0};
+    std::vector<BuyerInvoiceRecord> invoices;
+};
+
 struct LedgerAuditSummary {
     bool ok{false};
     std::string error_message;
@@ -97,7 +150,17 @@ public:
         std::string seller_user_id,
         std::string pack_id,
         std::int64_t amount_cents,
+        std::string fx_rate_ngn,
+        std::string pack_title = {});
+
+    boost::asio::awaitable<RedownloadResult> redownload_pack(
+        std::string buyer_user_id,
+        std::string pack_id,
         std::string fx_rate_ngn);
+
+    boost::asio::awaitable<SellerSalesQueryResult> get_seller_sales(std::string seller_user_id);
+
+    boost::asio::awaitable<BuyerInvoicesQueryResult> get_buyer_invoices(std::string buyer_user_id);
 
     boost::asio::awaitable<RelayClaimResult> claim_relay_reward(
         std::string receipt_id,

@@ -45,6 +45,27 @@ void core_destroy(CoreNode* node) {
     delete node;
 }
 
+void core_set_event_callback(CoreNode* node, CoreEventCb cb, void* user_data) {
+    if (!node || !node->engine) {
+        return;
+    }
+    try {
+        node->engine->set_event_callback(cb, user_data);
+    } catch (...) {
+    }
+}
+
+int core_connect_presence(CoreNode* node) {
+    if (!node || !node->engine) {
+        return -1;
+    }
+    try {
+        return node->engine->connect_presence();
+    } catch (...) {
+        return -99;
+    }
+}
+
 int core_seller_mount_folder(CoreNode* node, const char* pack_id, const char* folder_path) {
     if (!node || !node->engine || !pack_id || !folder_path) {
         return -1;

@@ -30,6 +30,7 @@ struct OnlinePackInfo {
     std::string artist;
     std::int64_t price_cents{1000};
     std::string file_name;
+    std::uint32_t file_count{1};
 };
 
 struct OnlineStoreInfo {
@@ -53,6 +54,7 @@ struct PackSeederInfo {
     std::string artist;
     std::int64_t price_cents{1000};
     std::string file_name;
+    std::uint32_t file_count{1};
 };
 
 class WsSession;
@@ -115,6 +117,25 @@ public:
 
     bool publish_relay_key(const std::string& pack_id, const std::string& seller_id, const std::string& canonical_key_hex);
     std::optional<std::string> get_relay_key(const std::string& pack_id);
+    std::optional<std::string> lookup_pack_title(const std::string& pack_id);
+
+    void notify_purchase_confirmed(
+        const std::string& event_kind,
+        const std::string& receipt_id,
+        const std::string& buyer_id,
+        const std::string& seller_id,
+        const std::string& pack_id,
+        const std::string& pack_title,
+        std::int64_t amount_cents,
+        std::int32_t download_count);
+
+    void notify_download_completed(
+        const std::string& receipt_id,
+        const std::string& buyer_id,
+        const std::string& seller_id,
+        const std::string& pack_id,
+        const std::string& pack_title,
+        const std::string& file_name);
 
 private:
     struct RelayKeyEntry {

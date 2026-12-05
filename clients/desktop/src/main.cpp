@@ -152,37 +152,97 @@ std::string wide_to_utf8(std::wstring_view ws) {
     return out;
 }
 
+std::wstring utf8_to_wide(std::string_view s) {
+    if (s.empty()) {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    (void)MultiByteToWideChar(
+        CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
 desktop::DesktopConfig parse_cli_config() {
-    desktop::DesktopConfig cfg{};
-    cfg.server_http_url = "http://127.0.0.1:8080";
-    cfg.user_id = desktop::DesktopController::generate_uuid_v4();
-    cfg.user_handle = "Creator";
-    cfg.storage_dir = desktop::DesktopController::default_storage_dir();
+    std::string profile_name = "default";
+    std::string cli_server;
+    std::string cli_user;
+    std::string cli_handle;
+    std::filesystem::path cli_storage;
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!argv) {
-        return cfg;
+    if (argv) {
+        for (int i = 1; i + 1 < argc; ++i) {
+            const std::wstring_view flag(argv[i]);
+            const std::string val = wide_to_utf8(argv[i + 1]);
+            if (flag == L"--profile") {
+                profile_name = desktop::DesktopController::sanitize_profile_name(val);
+                ++i;
+            } else if (flag == L"--server") {
+                cli_server = val;
+                ++i;
+            } else if (flag == L"--user") {
+                cli_user = val;
+                ++i;
+            } else if (flag == L"--handle") {
+                cli_handle = val;
+                ++i;
+            } else if (flag == L"--storage") {
+                cli_storage = std::filesystem::path(argv[i + 1]);
+                ++i;
+            }
+        }
+        LocalFree(argv);
     }
 
-    for (int i = 1; i + 1 < argc; ++i) {
-        const std::wstring_view flag(argv[i]);
-        const std::string val = wide_to_utf8(argv[i + 1]);
-        if (flag == L"--server") {
-            cfg.server_http_url = val;
-            ++i;
-        } else if (flag == L"--user") {
-            cfg.user_id = val;
-            ++i;
-        } else if (flag == L"--handle") {
-            cfg.user_handle = val;
-            ++i;
-        } else if (flag == L"--storage") {
-            cfg.storage_dir = std::filesystem::path(argv[i + 1]);
-            ++i;
+    desktop::DesktopConfig cfg{};
+    cfg.profile_name = profile_name;
+    cfg.server_http_url = "http://127.0.0.1:8080";
+    cfg.user_handle = (profile_name == "default") ? "Creator" : profile_name;
+    cfg.storage_dir = cli_storage.empty()
+        ? desktop::DesktopController::profile_dir_for(profile_name)
+        : cli_storage;
+    cfg.state_file_path = cli_storage.empty()
+        ? desktop::DesktopController::profile_state_path(profile_name)
+        : (cli_storage / "state.json");
+
+    // Load persisted profile state (user_id, server URL, handle, paddle secret).
+    desktop::PersistedProfileState saved{};
+    std::string load_err;
+    if (desktop::DesktopController::load_profile_state(cfg.state_file_path, saved, load_err)) {
+        if (!saved.server_http_url.empty()) {
+            cfg.server_http_url = saved.server_http_url;
+        }
+        if (!saved.user_id.empty()) {
+            cfg.user_id = saved.user_id;
+        }
+        if (!saved.user_handle.empty()) {
+            cfg.user_handle = saved.user_handle;
+        }
+        if (!saved.dev_paddle_secret.empty()) {
+            cfg.dev_paddle_secret = saved.dev_paddle_secret;
         }
     }
-    LocalFree(argv);
+
+    // Explicit CLI flags override persisted profile settings.
+    if (!cli_server.empty()) {
+        cfg.server_http_url = cli_server;
+    }
+    if (!cli_user.empty()) {
+        cfg.user_id = cli_user;
+    }
+    if (!cli_handle.empty()) {
+        cfg.user_handle = cli_handle;
+    }
+    if (cfg.user_id.empty()) {
+        cfg.user_id = desktop::DesktopController::generate_uuid_v4();
+    }
+
     return cfg;
 }
 
@@ -236,11 +296,14 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
 
     desktop::DesktopController controller;
     const desktop::DesktopConfig initial_cfg = parse_cli_config();
+    const std::wstring win_title = L"KAARBIT Desktop [" + utf8_to_wide(initial_cfg.profile_name) + L"]";
+    SetWindowTextW(hwnd, win_title.c_str());
+
     std::string connect_err;
     (void)controller.connect(initial_cfg, connect_err);
 
     desktop::ui::UiState ui_state{};
-    desktop::ui::init_ui_state(ui_state, controller.config());
+    desktop::ui::init_ui_state(ui_state, controller);
 
     bool done = false;
     while (!done) {

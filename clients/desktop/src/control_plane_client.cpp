@@ -263,6 +263,96 @@ bool ControlPlaneClient::buy_pack(
     return true;
 }
 
+bool ControlPlaneClient::redownload_pack(
+    const RedownloadApiRequest& req,
+    RedownloadApiResponse& out_response,
+    std::string& out_receipt_json,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/redownload", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.error + ": " + err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /redownload";
+        }
+        return false;
+    }
+
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /redownload response JSON";
+        return false;
+    }
+    out_receipt_json.clear();
+    (void)glz::write_json(out_response.receipt_token, out_receipt_json);
+    return true;
+}
+
+bool ControlPlaneClient::fetch_seller_sales(
+    const std::string& seller_id,
+    SellerSalesApiResponse& out_sales,
+    std::string& out_error) const {
+    if (seller_id.empty()) {
+        out_error = "Missing seller_id";
+        return false;
+    }
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", "/seller/sales?seller_id=" + seller_id, {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /seller/sales";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_sales, body)) {
+        out_error = "Failed to parse /seller/sales JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::fetch_buyer_invoices(
+    const std::string& buyer_id,
+    BuyerInvoicesApiResponse& out_invoices,
+    std::string& out_error) const {
+    if (buyer_id.empty()) {
+        out_error = "Missing buyer_id";
+        return false;
+    }
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", "/buyer/invoices?buyer_id=" + buyer_id, {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /buyer/invoices";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_invoices, body)) {
+        out_error = "Failed to parse /buyer/invoices JSON";
+        return false;
+    }
+    return true;
+}
+
 bool ControlPlaneClient::simulate_paddle_topup(
     const std::string& webhook_secret,
     const std::string& event_id,

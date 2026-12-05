@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -7,12 +8,18 @@
 
 namespace desktop {
 
+struct PackMediaFile {
+    std::string relative_path;
+    std::uint64_t size_bytes{0};
+};
+
 struct PackManifest {
     std::string pack_id;
     std::string title;
     std::string artist;
     std::int64_t price_cents{1000};
     std::string description;
+    std::vector<PackMediaFile> files;
 };
 
 struct OnlinePackEntry {
@@ -21,6 +28,7 @@ struct OnlinePackEntry {
     std::string artist;
     std::int64_t price_cents{1000};
     std::string file_name;
+    std::uint32_t file_count{1};
 };
 
 struct OnlineStoreEntry {
@@ -59,6 +67,7 @@ struct BuyApiRequest {
     std::string pack_id;
     std::int64_t amount_cents{0};
     std::string fx_rate_ngn{"1600.0000"};
+    std::string pack_title;
 };
 
 struct BuyApiResponse {
@@ -66,6 +75,60 @@ struct BuyApiResponse {
     std::int64_t buyer_balance_cents{0};
     std::int64_t seller_payable_cents{0};
     std::int64_t platform_fee_cents{0};
+};
+
+struct RedownloadApiRequest {
+    std::string buyer_id;
+    std::string pack_id;
+    std::string fx_rate_ngn{"1600.0000"};
+};
+
+struct RedownloadApiResponse {
+    ReceiptTokenDto receipt_token;
+    std::int32_t download_count{0};
+    std::int32_t remaining_free_downloads{0};
+    std::int64_t fee_cents{0};
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
+struct SellerSaleEntry {
+    std::string receipt_id;
+    std::string event_type;
+    std::string buyer_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::int64_t gross_amount_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+    std::int32_t download_count{1};
+    std::string created_at_utc;
+};
+
+struct SellerSalesApiResponse {
+    std::string seller_id;
+    std::int64_t total_gross_cents{0};
+    std::int64_t total_seller_payable_cents{0};
+    std::vector<SellerSaleEntry> sales;
+};
+
+struct BuyerInvoiceEntry {
+    std::string receipt_id;
+    std::string event_type;
+    std::string seller_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::int64_t amount_cents{0};
+    std::int32_t download_count{1};
+    std::int32_t remaining_free_downloads{2};
+    std::string created_at_utc;
+};
+
+struct BuyerInvoicesApiResponse {
+    std::string buyer_id;
+    std::int64_t total_spent_cents{0};
+    std::vector<BuyerInvoiceEntry> invoices;
 };
 
 struct PaddleTopupApiRequest {
@@ -94,7 +157,59 @@ struct MountedPackView {
     std::string title;
     std::string artist;
     std::int64_t price_cents{1000};
+    std::string description;
     std::filesystem::path folder_path;
+    std::vector<PackMediaFile> media_files;
+};
+
+struct PersistedMountedPack {
+    std::string pack_id;
+    std::string title;
+    std::string artist;
+    std::int64_t price_cents{1000};
+    std::string description;
+    std::string folder_path;
+    std::vector<PackMediaFile> media_files;
+};
+
+struct PersistedRelayConfig {
+    bool enabled{false};
+    std::uint32_t max_upload_kbps{2000};
+    std::uint32_t max_cache_gb{5};
+};
+
+struct PersistedLibraryEntry {
+    std::string pack_id;
+    std::string file_name;
+    std::string full_path;
+    std::uint64_t size_bytes{0};
+};
+
+struct PersistedProfileState {
+    std::string profile_name{"default"};
+    std::string server_http_url{"http://127.0.0.1:8080"};
+    std::string user_id;
+    std::string user_handle{"Creator"};
+    std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
+    PersistedRelayConfig relay{};
+    std::vector<PersistedMountedPack> mounted_packs;
+    std::vector<PersistedLibraryEntry> local_library;
+};
+
+struct DuplicatePackWarning {
+    std::string pack_id;
+    std::string existing_folder;
+    std::string duplicate_folder;
+    std::string detail;
+};
+
+struct ToastNotification {
+    std::uint64_t id{0};
+    std::string event_type;
+    std::string title;
+    std::string message;
+    std::chrono::steady_clock::time_point created_at{};
+    float duration_seconds{6.0F};
 };
 
 struct PullProgressState {

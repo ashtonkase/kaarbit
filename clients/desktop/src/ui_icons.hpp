@@ -109,4 +109,31 @@ inline void draw_stop_square(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 co
         1.5F);
 }
 
+inline void draw_ledger_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    const float w = size;
+    const float h = size;
+    dl->AddRect(
+        ImVec2(min_pt.x + w * 0.16F, min_pt.y + h * 0.12F),
+        ImVec2(min_pt.x + w * 0.84F, min_pt.y + h * 0.88F),
+        color,
+        2.0F,
+        0,
+        1.6F);
+    dl->AddLine(
+        ImVec2(min_pt.x + w * 0.28F, min_pt.y + h * 0.34F),
+        ImVec2(min_pt.x + w * 0.72F, min_pt.y + h * 0.34F),
+        color,
+        1.5F);
+    dl->AddLine(
+        ImVec2(min_pt.x + w * 0.28F, min_pt.y + h * 0.52F),
+        ImVec2(min_pt.x + w * 0.72F, min_pt.y + h * 0.52F),
+        color,
+        1.5F);
+    dl->AddLine(
+        ImVec2(min_pt.x + w * 0.28F, min_pt.y + h * 0.70F),
+        ImVec2(min_pt.x + w * 0.58F, min_pt.y + h * 0.70F),
+        color,
+        1.5F);
+}
+
 } // namespace desktop::ui::icons

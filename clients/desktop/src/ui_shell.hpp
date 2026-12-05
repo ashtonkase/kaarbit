@@ -11,8 +11,9 @@ namespace desktop::ui {
 enum class ActiveTab {
     Seller = 0,
     Buyer = 1,
-    Relay = 2,
-    Inspector = 3
+    SalesInvoices = 2,
+    Relay = 3,
+    Inspector = 4
 };
 
 struct UiState {
@@ -25,6 +26,7 @@ struct UiState {
     std::array<char, 512> storage_dir_buf{};
     std::array<char, 128> dev_paddle_secret_buf{};
     bool show_settings_popup{false};
+    float copy_id_feedback_timer{0.0F};
 
     // Seller form buffers
     std::array<char, 64> pack_id_buf{};
@@ -33,12 +35,17 @@ struct UiState {
     std::array<char, 128> artist_buf{};
     float price_usd{10.00F};
     std::array<char, 256> desc_buf{};
+    std::vector<PackMediaFile> scanned_folder_preview;
     std::string seller_feedback;
     bool seller_feedback_error{false};
 
     // Buyer feedback
     std::string buyer_feedback;
     bool buyer_feedback_error{false};
+
+    // Sales & Invoices feedback
+    std::string ledger_feedback;
+    bool ledger_feedback_error{false};
 
     // Relay controls
     bool relay_enabled{false};
@@ -53,7 +60,7 @@ struct UiState {
 };
 
 void apply_kaarbit_dark_theme();
-void init_ui_state(UiState& state, const DesktopConfig& cfg);
+void init_ui_state(UiState& state, const DesktopController& controller);
 void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state);
 
 } // namespace desktop::ui

@@ -36,6 +36,22 @@ public:
         std::string& out_receipt_json,
         std::string& out_error) const;
 
+    bool redownload_pack(
+        const RedownloadApiRequest& req,
+        RedownloadApiResponse& out_response,
+        std::string& out_receipt_json,
+        std::string& out_error) const;
+
+    bool fetch_seller_sales(
+        const std::string& seller_id,
+        SellerSalesApiResponse& out_sales,
+        std::string& out_error) const;
+
+    bool fetch_buyer_invoices(
+        const std::string& buyer_id,
+        BuyerInvoicesApiResponse& out_invoices,
+        std::string& out_error) const;
+
     bool simulate_paddle_topup(
         const std::string& webhook_secret,
         const std::string& event_id,

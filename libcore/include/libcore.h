@@ -16,9 +16,12 @@ typedef enum {
 
 typedef void (*CoreProgressCb)(const char* pack_id, uint32_t chunks_done, uint32_t chunks_total, void* user_data);
 typedef void (*CoreStatusCb)(int status_code, const char* message, void* user_data);
+typedef void (*CoreEventCb)(const char* event_type, const char* json_payload, void* user_data);
 
 CoreNode* core_create(const char* control_plane_ws_url, const char* auth_jwt, const char* storage_dir);
 void      core_destroy(CoreNode* node);
+void      core_set_event_callback(CoreNode* node, CoreEventCb cb, void* user_data);
+int       core_connect_presence(CoreNode* node);
 
 // Seller Mode (PC Only)
 int core_seller_mount_folder(CoreNode* node, const char* pack_id, const char* folder_path);

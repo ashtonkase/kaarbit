@@ -22,6 +22,9 @@ struct DesktopConfig {
     std::string user_id;
     std::string user_handle{"Creator"};
     std::filesystem::path storage_dir;
+    std::string profile_name{"default"};
+    std::filesystem::path state_file_path;
+    std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
 };
 
 class DesktopController {
@@ -34,9 +37,20 @@ public:
 
     static std::string generate_uuid_v4();
     static std::filesystem::path default_storage_dir();
+    static std::string sanitize_profile_name(std::string_view profile_name);
+    static std::filesystem::path profile_dir_for(std::string_view profile_name);
+    static std::filesystem::path profile_state_path(std::string_view profile_name);
+    static bool load_profile_state(
+        const std::filesystem::path& state_path,
+        PersistedProfileState& out_state,
+        std::string& out_error);
+    static std::vector<PackMediaFile> scan_supported_media_files(const std::filesystem::path& folder_path);
+    static bool read_pack_manifest(const std::filesystem::path& folder_path, PackManifest& out_manifest);
 
     bool connect(const DesktopConfig& config, std::string& out_error);
     void disconnect();
+    bool save_profile_state(std::string& out_error) const;
+    bool reset_profile(std::string& out_error);
 
     DesktopConfig config() const;
     bool is_server_connected() const noexcept {
@@ -57,6 +71,13 @@ public:
         return store_open_.load(std::memory_order_acquire);
     }
     std::vector<MountedPackView> mounted_packs() const;
+    bool has_mounted_pack_id(const std::string& pack_id) const;
+    bool check_folder_duplicate_uid(
+        const std::filesystem::path& folder_path,
+        DuplicatePackWarning& out_warning) const;
+    std::vector<DuplicatePackWarning> duplicate_warnings() const;
+    void record_duplicate_warning(DuplicatePackWarning warning);
+    void clear_duplicate_warnings();
 
     // Buyer Mode
     bool refresh_online_stores_now(std::string& out_error);
@@ -70,8 +91,22 @@ public:
         const std::string& seller_id,
         const std::string& pack_id,
         std::int64_t amount_cents,
+        std::string& out_error,
+        const std::string& pack_title = {});
+    bool start_redownload_and_pull(
+        const std::string& pack_id,
         std::string& out_error);
     bool wait_for_pull_completion(std::chrono::milliseconds timeout);
+
+    bool refresh_sales_and_invoices_now(std::string& out_error);
+    SellerSalesApiResponse seller_sales() const;
+    BuyerInvoicesApiResponse buyer_invoices() const;
+    bool export_ledger_csv(const std::filesystem::path& output_path, std::string& out_error) const;
+
+    // Live Toast Notifications
+    void push_toast(std::string event_type, std::string title, std::string message, float duration_seconds = 6.0F);
+    std::vector<ToastNotification> active_toasts() const;
+    void dismiss_toast(std::uint64_t toast_id);
 
     std::vector<OnlineStoreEntry> online_stores() const;
     WalletBalanceInfo wallet_balance() const;
@@ -105,9 +140,21 @@ private:
         uint32_t chunks_total,
         void* user_data);
     static void on_core_status(int status_code, const char* message, void* user_data);
+    static void on_core_event(const char* event_type, const char* json_payload, void* user_data);
 
     void poller_loop();
     void set_status_banner(std::string msg);
+    void save_profile_state_best_effort() const;
+    bool seller_mount_pack_internal(
+        const std::string& pack_id,
+        const std::filesystem::path& folder_path,
+        const std::string& title,
+        const std::string& artist,
+        std::int64_t price_cents,
+        const std::string& description,
+        bool write_manifest,
+        bool persist_after,
+        std::string& out_error);
 
     mutable std::mutex state_mu_;
     DesktopConfig config_;
@@ -121,9 +168,15 @@ private:
     std::vector<MountedPackView> mounted_packs_;
     std::vector<OnlineStoreEntry> online_stores_;
     WalletBalanceInfo wallet_balance_{};
+    SellerSalesApiResponse seller_sales_{};
+    BuyerInvoicesApiResponse buyer_invoices_{};
     std::vector<LibraryTrack> library_tracks_;
     RelayStats relay_stats_{};
     std::string last_status_banner_;
+    std::vector<DuplicatePackWarning> duplicate_warnings_;
+    std::vector<ToastNotification> toasts_;
+    std::uint64_t next_toast_id_{1};
+    std::atomic<bool> force_refresh_ledger_{false};
 
     mutable std::mutex pull_mu_;
     std::condition_variable pull_cv_;

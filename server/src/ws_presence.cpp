@@ -44,6 +44,7 @@ struct WsInboundMessage {
     std::string role;
     std::string store_id;
     std::string seller_id;
+    std::string buyer_id;
     std::string target_peer_id;
     std::string sdp;
     std::string candidate;
@@ -56,6 +57,7 @@ struct WsInboundMessage {
     std::string artist;
     std::int64_t price_cents{1000};
     std::string file_name;
+    std::uint32_t file_count{1};
     SignedReceiptToken receipt_token{};
 };
 
@@ -96,6 +98,28 @@ struct WsRelayEnvelope {
     std::string receipt_id;
 };
 
+struct WsPurchaseConfirmedEvent {
+    std::string type{"purchase_confirmed"};
+    std::string event_kind;
+    std::string receipt_id;
+    std::string buyer_id;
+    std::string seller_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::int64_t amount_cents{0};
+    std::int32_t download_count{1};
+};
+
+struct WsDownloadCompletedEvent {
+    std::string type{"download_completed"};
+    std::string receipt_id;
+    std::string buyer_id;
+    std::string seller_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::string file_name;
+};
+
 } // namespace detail
 
 namespace {
@@ -104,7 +128,9 @@ constexpr std::string_view kStoreKeyPrefix = "store:";
 constexpr std::string_view kStoreKeySuffix = ":online";
 
 using detail::WsAckMessage;
+using detail::WsDownloadCompletedEvent;
 using detail::WsInboundMessage;
+using detail::WsPurchaseConfirmedEvent;
 using detail::WsRelayEnvelope;
 using detail::WsRelayKeyRespMessage;
 using detail::WsSeederInfoMessage;
@@ -345,6 +371,7 @@ private:
                 .artist = msg.artist,
                 .price_cents = msg.price_cents > 0 ? msg.price_cents : 1000,
                 .file_name = msg.file_name,
+                .file_count = msg.file_count > 0U ? msg.file_count : 1U,
             };
             presence_->announce_pack(msg.pack_id, active_peer, role, meta);
             enqueue_text(to_json_string(WsAckMessage{
@@ -501,6 +528,26 @@ private:
             co_return;
         }
 
+        if (msg.type == "download_completed") {
+            const std::string active_buyer = !msg.buyer_id.empty()
+                ? msg.buyer_id
+                : (peer_id_.empty() ? msg.peer_id : peer_id_);
+            std::string resolved_title = msg.title;
+            if (resolved_title.empty() && !msg.pack_id.empty()) {
+                if (const auto looked_up = presence_->lookup_pack_title(msg.pack_id)) {
+                    resolved_title = *looked_up;
+                }
+            }
+            presence_->notify_download_completed(
+                msg.receipt_id,
+                active_buyer,
+                msg.seller_id,
+                msg.pack_id,
+                resolved_title,
+                msg.file_name);
+            co_return;
+        }
+
         enqueue_text(to_json_string(WsAckMessage{
             .type = "error",
             .status = "unknown_type",
@@ -643,6 +690,7 @@ void PresenceService::populate_store_packs_locked(OnlineStoreInfo& store) const 
                     .artist = entry.artist,
                     .price_cents = entry.price_cents > 0 ? entry.price_cents : 1000,
                     .file_name = entry.file_name,
+                    .file_count = entry.file_count > 0U ? entry.file_count : 1U,
                 });
                 break;
             }
@@ -819,6 +867,9 @@ void PresenceService::announce_pack(
             if (!metadata.file_name.empty()) {
                 entry.file_name = metadata.file_name;
             }
+            if (metadata.file_count > 0U) {
+                entry.file_count = metadata.file_count;
+            }
             return;
         }
     }
@@ -829,6 +880,7 @@ void PresenceService::announce_pack(
         .artist = metadata.artist,
         .price_cents = metadata.price_cents > 0 ? metadata.price_cents : 1000,
         .file_name = metadata.file_name,
+        .file_count = metadata.file_count > 0U ? metadata.file_count : 1U,
     });
 }
 
@@ -943,6 +995,72 @@ std::optional<std::string> PresenceService::get_relay_key(const std::string& pac
         return std::nullopt;
     }
     return it->second.canonical_key_hex;
+}
+
+std::optional<std::string> PresenceService::lookup_pack_title(const std::string& pack_id) {
+    std::lock_guard lock(sessions_mutex_);
+    const auto it = pack_seeders_.find(pack_id);
+    if (it == pack_seeders_.end()) {
+        return std::nullopt;
+    }
+    for (const auto& entry : it->second) {
+        if (!entry.title.empty()) {
+            return entry.title;
+        }
+    }
+    return std::nullopt;
+}
+
+void PresenceService::notify_purchase_confirmed(
+    const std::string& event_kind,
+    const std::string& receipt_id,
+    const std::string& buyer_id,
+    const std::string& seller_id,
+    const std::string& pack_id,
+    const std::string& pack_title,
+    std::int64_t amount_cents,
+    std::int32_t download_count) {
+    const std::string json_payload = to_json_string(WsPurchaseConfirmedEvent{
+        .type = "purchase_confirmed",
+        .event_kind = event_kind,
+        .receipt_id = receipt_id,
+        .buyer_id = buyer_id,
+        .seller_id = seller_id,
+        .pack_id = pack_id,
+        .pack_title = pack_title,
+        .amount_cents = amount_cents,
+        .download_count = download_count,
+    });
+    if (!buyer_id.empty()) {
+        (void)relay_signal_to_peer(buyer_id, json_payload);
+    }
+    if (!seller_id.empty() && seller_id != buyer_id) {
+        (void)relay_signal_to_peer(seller_id, json_payload);
+    }
+}
+
+void PresenceService::notify_download_completed(
+    const std::string& receipt_id,
+    const std::string& buyer_id,
+    const std::string& seller_id,
+    const std::string& pack_id,
+    const std::string& pack_title,
+    const std::string& file_name) {
+    const std::string json_payload = to_json_string(WsDownloadCompletedEvent{
+        .type = "download_completed",
+        .receipt_id = receipt_id,
+        .buyer_id = buyer_id,
+        .seller_id = seller_id,
+        .pack_id = pack_id,
+        .pack_title = pack_title,
+        .file_name = file_name,
+    });
+    if (!buyer_id.empty()) {
+        (void)relay_signal_to_peer(buyer_id, json_payload);
+    }
+    if (!seller_id.empty() && seller_id != buyer_id) {
+        (void)relay_signal_to_peer(seller_id, json_payload);
+    }
 }
 
 } // namespace control_plane

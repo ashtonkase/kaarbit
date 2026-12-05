@@ -39,6 +39,9 @@ public:
 
     void shutdown();
 
+    void set_event_callback(CoreEventCb cb, void* user_data);
+    int connect_presence();
+
     int seller_mount_folder(const std::string& pack_id, const std::filesystem::path& folder_path);
     int seller_set_store_open(bool is_open);
 
@@ -63,6 +66,8 @@ public:
         std::string title;
         std::string artist;
         std::int64_t price_cents{1000};
+        std::uint32_t file_count{1};
+        std::vector<std::filesystem::path> media_files;
         CanonicalKey canonical_key{};
     };
 
@@ -171,6 +176,11 @@ private:
     std::mutex hb_mutex_;
     std::condition_variable hb_cv_;
     std::thread hb_thread_;
+
+    // Live WebSocket event callback
+    mutable std::mutex event_cb_mutex_;
+    CoreEventCb event_cb_{nullptr};
+    void* event_cb_user_data_{nullptr};
 };
 
 } // namespace p2p::core

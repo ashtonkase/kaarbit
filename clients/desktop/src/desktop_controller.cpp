@@ -8,9 +8,37 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <string_view>
 #include <system_error>
+#include <unordered_set>
 
 namespace desktop {
+
+namespace ws_event_detail {
+
+struct WsPurchaseConfirmedPayload {
+    std::string type;
+    std::string event_kind;
+    std::string receipt_id;
+    std::string buyer_id;
+    std::string seller_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::int64_t amount_cents{0};
+    std::int32_t download_count{1};
+};
+
+struct WsDownloadCompletedPayload {
+    std::string type;
+    std::string receipt_id;
+    std::string buyer_id;
+    std::string seller_id;
+    std::string pack_id;
+    std::string pack_title;
+    std::string file_name;
+};
+
+} // namespace ws_event_detail
 
 namespace {
 
@@ -21,12 +49,54 @@ void ensure_sodium_init_once() {
     });
 }
 
-bool is_wav_file(const std::filesystem::path& p) {
+std::string lowercase_ext(const std::filesystem::path& p) {
     std::string ext = p.extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
-    return ext == ".wav";
+    return ext;
+}
+
+bool is_supported_media_file(const std::filesystem::path& p) {
+    static constexpr std::array<std::string_view, 13> kSupported = {
+        ".wav", ".flac", ".mp3", ".ogg", ".aac", ".m4a",
+        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm",
+    };
+    const std::string ext = lowercase_ext(p);
+    for (const auto candidate : kSupported) {
+        if (ext == candidate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string csv_escape(std::string_view field) {
+    bool needs_quotes = false;
+    for (const char c : field) {
+        if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+            needs_quotes = true;
+            break;
+        }
+    }
+    if (!needs_quotes) {
+        return std::string(field);
+    }
+    std::string out;
+    out.reserve(field.size() + 4U);
+    out.push_back('"');
+    for (const char c : field) {
+        if (c == '"') {
+            out.push_back('"');
+        }
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string short_id(const std::string& id) {
+    return id.size() <= 8U ? id : id.substr(0, 8U);
 }
 
 } // namespace
@@ -63,15 +133,137 @@ std::filesystem::path DesktopController::default_storage_dir() {
     if (_dupenv_s(&raw, &len, "LOCALAPPDATA") == 0 && raw != nullptr) {
         std::filesystem::path base(raw);
         std::free(raw);
-        return base / "Kaarbit";
+        return base / "KAARBIT";
     }
     return std::filesystem::current_path() / "kaarbit_data";
+}
+
+std::string DesktopController::sanitize_profile_name(std::string_view profile_name) {
+    std::string out;
+    out.reserve(profile_name.size());
+    for (const char c : profile_name) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (std::isalnum(uc) || c == '-' || c == '_') {
+            out.push_back(c);
+        }
+    }
+    if (out.empty()) {
+        return "default";
+    }
+    if (out.size() > 48U) {
+        out.resize(48U);
+    }
+    return out;
+}
+
+std::filesystem::path DesktopController::profile_dir_for(std::string_view profile_name) {
+    return default_storage_dir() / "profiles" / sanitize_profile_name(profile_name);
+}
+
+std::filesystem::path DesktopController::profile_state_path(std::string_view profile_name) {
+    return profile_dir_for(profile_name) / "state.json";
+}
+
+bool DesktopController::load_profile_state(
+    const std::filesystem::path& state_path,
+    PersistedProfileState& out_state,
+    std::string& out_error) {
+    std::error_code ec;
+    if (state_path.empty() || !std::filesystem::exists(state_path, ec)) {
+        out_error = "Profile state file does not exist";
+        return false;
+    }
+    std::ifstream ifs(state_path, std::ios::binary);
+    if (!ifs) {
+        out_error = "Failed to open profile state file: " + state_path.string();
+        return false;
+    }
+    const std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (raw.empty()) {
+        out_error = "Profile state file is empty";
+        return false;
+    }
+
+    PersistedProfileState parsed{};
+    const auto err = glz::read<glz::opts{.error_on_unknown_keys = false}>(parsed, raw);
+    if (err) {
+        out_error = "Failed to parse profile state JSON";
+        return false;
+    }
+    out_state = std::move(parsed);
+    return true;
+}
+
+std::vector<PackMediaFile> DesktopController::scan_supported_media_files(const std::filesystem::path& folder_path) {
+    std::vector<PackMediaFile> files;
+    std::error_code ec;
+    if (folder_path.empty() || !std::filesystem::exists(folder_path, ec)) {
+        return files;
+    }
+    if (std::filesystem::is_regular_file(folder_path, ec)) {
+        if (is_supported_media_file(folder_path)) {
+            const auto sz = std::filesystem::file_size(folder_path, ec);
+            files.push_back(PackMediaFile{
+                .relative_path = folder_path.filename().string(),
+                .size_bytes = ec ? 0ULL : sz,
+            });
+        }
+        return files;
+    }
+    if (!std::filesystem::is_directory(folder_path, ec)) {
+        return files;
+    }
+
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(folder_path, ec)) {
+        if (ec || !entry.is_regular_file(ec)) {
+            continue;
+        }
+        if (!is_supported_media_file(entry.path())) {
+            continue;
+        }
+        std::error_code rel_ec;
+        const auto rel = std::filesystem::relative(entry.path(), folder_path, rel_ec);
+        const std::string rel_str = rel_ec ? entry.path().filename().string() : rel.generic_string();
+        const auto sz = entry.file_size(rel_ec);
+        files.push_back(PackMediaFile{
+            .relative_path = rel_str,
+            .size_bytes = rel_ec ? 0ULL : sz,
+        });
+    }
+
+    std::sort(files.begin(), files.end(), [](const PackMediaFile& a, const PackMediaFile& b) {
+        return a.relative_path < b.relative_path;
+    });
+    return files;
+}
+
+bool DesktopController::read_pack_manifest(const std::filesystem::path& folder_path, PackManifest& out_manifest) {
+    std::error_code ec;
+    const auto manifest_dir = std::filesystem::is_directory(folder_path, ec)
+        ? folder_path
+        : folder_path.parent_path();
+    const auto manifest_path = manifest_dir / "pack_manifest.json";
+    if (!std::filesystem::exists(manifest_path, ec)) {
+        return false;
+    }
+    std::ifstream ifs(manifest_path, std::ios::binary);
+    if (!ifs) {
+        return false;
+    }
+    const std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    PackManifest parsed{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(parsed, raw)) {
+        return false;
+    }
+    out_manifest = std::move(parsed);
+    return true;
 }
 
 bool DesktopController::connect(const DesktopConfig& config, std::string& out_error) {
     disconnect();
 
     DesktopConfig normalized = config;
+    normalized.profile_name = sanitize_profile_name(normalized.profile_name);
     if (normalized.server_http_url.empty()) {
         normalized.server_http_url = "http://127.0.0.1:8080";
     }
@@ -82,7 +274,10 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         normalized.user_handle = "Creator";
     }
     if (normalized.storage_dir.empty()) {
-        normalized.storage_dir = default_storage_dir();
+        normalized.storage_dir = profile_dir_for(normalized.profile_name);
+    }
+    if (normalized.dev_paddle_secret.empty()) {
+        normalized.dev_paddle_secret = "dev_paddle_webhook_secret";
     }
 
     std::error_code ec;
@@ -90,6 +285,14 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
     if (ec) {
         out_error = "Failed to create storage directory: " + ec.message();
         return false;
+    }
+
+    // Load persisted profile state if state_file_path exists.
+    PersistedProfileState loaded_state{};
+    bool has_loaded_state = false;
+    if (!normalized.state_file_path.empty()) {
+        std::string load_err;
+        has_loaded_state = load_profile_state(normalized.state_file_path, loaded_state, load_err);
     }
 
     ControlPlaneClient client(normalized.server_http_url);
@@ -101,6 +304,7 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         out_error = "core_create failed for " + ws_url;
         return false;
     }
+    core_set_event_callback(node, &DesktopController::on_core_event, this);
 
     {
         std::lock_guard lock(state_mu_);
@@ -110,23 +314,119 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         store_open_.store(false, std::memory_order_release);
         mounted_packs_.clear();
         online_stores_.clear();
+        duplicate_warnings_.clear();
         wallet_balance_ = WalletBalanceInfo{};
         wallet_balance_.user_id = config_.user_id;
+        seller_sales_ = SellerSalesApiResponse{};
+        seller_sales_.seller_id = config_.user_id;
+        buyer_invoices_ = BuyerInvoicesApiResponse{};
+        buyer_invoices_.buyer_id = config_.user_id;
+        relay_stats_ = RelayStats{};
+    }
+
+    // Establish persistent WS connection best-effort so live purchase/download toasts arrive immediately.
+    (void)core_connect_presence(node);
+
+    // Restore persisted mounted packs with duplicate pack UID detection.
+    if (has_loaded_state) {
+        std::unordered_map<std::string, std::string> seen_pack_folders;
+        for (const auto& saved_pack : loaded_state.mounted_packs) {
+            if (saved_pack.pack_id.empty() || saved_pack.folder_path.empty()) {
+                continue;
+            }
+            const std::filesystem::path folder(saved_pack.folder_path);
+
+            // Check pack_manifest.json inside folder in case the folder's manifest UID collides.
+            std::string effective_pack_id = saved_pack.pack_id;
+            PackManifest disk_manifest{};
+            if (read_pack_manifest(folder, disk_manifest) && !disk_manifest.pack_id.empty()) {
+                effective_pack_id = disk_manifest.pack_id;
+            }
+
+            if (const auto dup_it = seen_pack_folders.find(effective_pack_id); dup_it != seen_pack_folders.end()) {
+                record_duplicate_warning(DuplicatePackWarning{
+                    .pack_id = effective_pack_id,
+                    .existing_folder = dup_it->second,
+                    .duplicate_folder = folder.string(),
+                    .detail = "Duplicate Pack UID detected on profile load; skipped duplicate registration.",
+                });
+                continue;
+            }
+
+            std::string mount_err;
+            if (seller_mount_pack_internal(
+                    effective_pack_id,
+                    folder,
+                    saved_pack.title,
+                    saved_pack.artist,
+                    saved_pack.price_cents > 0 ? saved_pack.price_cents : 1000,
+                    saved_pack.description,
+                    false,
+                    false,
+                    mount_err)) {
+                seen_pack_folders[effective_pack_id] = folder.string();
+            }
+        }
+
+        // Restore relay settings from profile state.
+        if (loaded_state.relay.max_upload_kbps > 0U || loaded_state.relay.max_cache_gb > 0U || loaded_state.relay.enabled) {
+            const std::uint32_t kbps = loaded_state.relay.max_upload_kbps > 0U ? loaded_state.relay.max_upload_kbps : 2000U;
+            const std::uint32_t cache_gb = loaded_state.relay.max_cache_gb > 0U ? loaded_state.relay.max_cache_gb : 5U;
+            if (loaded_state.relay.enabled) {
+                std::string relay_err;
+                (void)configure_relay(true, kbps, cache_gb, relay_err);
+            } else {
+                std::lock_guard lock(state_mu_);
+                relay_stats_.enabled = false;
+                relay_stats_.max_upload_kbps = kbps;
+                relay_stats_.max_cache_gb = cache_gb;
+            }
+        }
     }
 
     rescan_library();
+    if (has_loaded_state && !loaded_state.local_library.empty()) {
+        // Preserve any extra persisted local library paths outside default library/ if they still exist on disk.
+        std::lock_guard lock(state_mu_);
+        std::unordered_set<std::string> existing_paths;
+        for (const auto& tr : library_tracks_) {
+            existing_paths.insert(tr.full_path.string());
+        }
+        for (const auto& saved_tr : loaded_state.local_library) {
+            if (saved_tr.full_path.empty() || existing_paths.contains(saved_tr.full_path)) {
+                continue;
+            }
+            std::filesystem::path p(saved_tr.full_path);
+            std::error_code stat_ec;
+            if (std::filesystem::exists(p, stat_ec) && std::filesystem::is_regular_file(p, stat_ec)) {
+                library_tracks_.push_back(LibraryTrack{
+                    .pack_id = saved_tr.pack_id,
+                    .file_name = saved_tr.file_name.empty() ? p.filename().string() : saved_tr.file_name,
+                    .full_path = p,
+                    .size_bytes = saved_tr.size_bytes > 0ULL ? saved_tr.size_bytes : std::filesystem::file_size(p, stat_ec),
+                });
+                existing_paths.insert(saved_tr.full_path);
+            }
+        }
+        std::sort(library_tracks_.begin(), library_tracks_.end(), [](const LibraryTrack& a, const LibraryTrack& b) {
+            return a.file_name < b.file_name;
+        });
+    }
+
     rescan_relay_cache();
+    save_profile_state_best_effort();
 
     std::string init_err;
     (void)refresh_online_stores_now(init_err);
     (void)refresh_wallet_balance_now(init_err);
+    (void)refresh_sales_and_invoices_now(init_err);
 
     running_.store(true, std::memory_order_release);
     poller_thread_ = std::thread([this]() {
         poller_loop();
     });
 
-    set_status_banner("Initialized node " + config_.user_id.substr(0, 8));
+    set_status_banner("Initialized node " + short_id(config_.user_id));
     return true;
 }
 
@@ -153,8 +453,139 @@ void DesktopController::disconnect() {
     }
 
     if (node_to_destroy) {
+        core_set_event_callback(node_to_destroy, nullptr, nullptr);
         core_destroy(node_to_destroy);
     }
+}
+
+bool DesktopController::save_profile_state(std::string& out_error) const {
+    std::filesystem::path state_path;
+    PersistedProfileState snapshot{};
+    {
+        std::lock_guard lock(state_mu_);
+        state_path = config_.state_file_path;
+        if (state_path.empty()) {
+            return true;
+        }
+        snapshot.profile_name = config_.profile_name;
+        snapshot.server_http_url = config_.server_http_url;
+        snapshot.user_id = config_.user_id;
+        snapshot.user_handle = config_.user_handle;
+        snapshot.dev_paddle_secret = config_.dev_paddle_secret;
+        snapshot.relay = PersistedRelayConfig{
+            .enabled = relay_stats_.enabled,
+            .max_upload_kbps = relay_stats_.max_upload_kbps,
+            .max_cache_gb = relay_stats_.max_cache_gb,
+        };
+        snapshot.mounted_packs.reserve(mounted_packs_.size());
+        for (const auto& mp : mounted_packs_) {
+            snapshot.mounted_packs.push_back(PersistedMountedPack{
+                .pack_id = mp.pack_id,
+                .title = mp.title,
+                .artist = mp.artist,
+                .price_cents = mp.price_cents,
+                .description = mp.description,
+                .folder_path = mp.folder_path.string(),
+                .media_files = mp.media_files,
+            });
+        }
+        snapshot.local_library.reserve(library_tracks_.size());
+        for (const auto& tr : library_tracks_) {
+            snapshot.local_library.push_back(PersistedLibraryEntry{
+                .pack_id = tr.pack_id,
+                .file_name = tr.file_name,
+                .full_path = tr.full_path.string(),
+                .size_bytes = tr.size_bytes,
+            });
+        }
+    }
+
+    std::error_code ec;
+    if (state_path.has_parent_path()) {
+        std::filesystem::create_directories(state_path.parent_path(), ec);
+        if (ec) {
+            out_error = "Failed to create profile directory: " + ec.message();
+            return false;
+        }
+    }
+
+    std::string json_text;
+    const auto write_err = glz::write<glz::opts{.prettify = true}>(snapshot, json_text);
+    if (write_err) {
+        out_error = "Failed to serialize profile state JSON";
+        return false;
+    }
+
+    const auto tmp_path = state_path.string() + ".tmp";
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            out_error = "Failed to open profile state temp file for write";
+            return false;
+        }
+        ofs.write(json_text.data(), static_cast<std::streamsize>(json_text.size()));
+        ofs.put('\n');
+        ofs.flush();
+        if (!ofs) {
+            out_error = "Failed to flush profile state temp file";
+            return false;
+        }
+    }
+
+    std::filesystem::rename(tmp_path, state_path, ec);
+    if (ec) {
+        std::error_code cp_ec;
+        std::filesystem::copy_file(tmp_path, state_path, std::filesystem::copy_options::overwrite_existing, cp_ec);
+        std::filesystem::remove(tmp_path, ec);
+        if (cp_ec) {
+            out_error = "Failed to finalize profile state file: " + cp_ec.message();
+            return false;
+        }
+    }
+    return true;
+}
+
+void DesktopController::save_profile_state_best_effort() const {
+    std::string ignored_err;
+    (void)save_profile_state(ignored_err);
+}
+
+bool DesktopController::reset_profile(std::string& out_error) {
+    DesktopConfig next_cfg = config();
+    disconnect();
+
+    std::error_code ec;
+    if (!next_cfg.state_file_path.empty()) {
+        std::filesystem::remove(next_cfg.state_file_path, ec);
+    }
+    if (!next_cfg.storage_dir.empty()) {
+        for (const char* sub : {"library", "downloads", "relay_cache", "seller_canonical", "seller_watermarked"}) {
+            std::filesystem::remove_all(next_cfg.storage_dir / sub, ec);
+        }
+    }
+
+    {
+        std::lock_guard lock(state_mu_);
+        mounted_packs_.clear();
+        library_tracks_.clear();
+        duplicate_warnings_.clear();
+        toasts_.clear();
+        seller_sales_ = SellerSalesApiResponse{};
+        buyer_invoices_ = BuyerInvoicesApiResponse{};
+        relay_stats_ = RelayStats{};
+    }
+    {
+        std::lock_guard lock(pull_mu_);
+        pull_progress_ = PullProgressState{};
+    }
+
+    next_cfg.user_id = generate_uuid_v4();
+    if (!connect(next_cfg, out_error)) {
+        return false;
+    }
+
+    set_status_banner("Profile '" + next_cfg.profile_name + "' wiped. Fresh User ID: " + short_id(next_cfg.user_id));
+    return true;
 }
 
 DesktopConfig DesktopController::config() const {
@@ -169,6 +600,28 @@ bool DesktopController::seller_mount_pack(
     const std::string& artist,
     std::int64_t price_cents,
     const std::string& description,
+    std::string& out_error) {
+    return seller_mount_pack_internal(
+        pack_id,
+        folder_path,
+        title,
+        artist,
+        price_cents,
+        description,
+        true,
+        true,
+        out_error);
+}
+
+bool DesktopController::seller_mount_pack_internal(
+    const std::string& pack_id,
+    const std::filesystem::path& folder_path,
+    const std::string& title,
+    const std::string& artist,
+    std::int64_t price_cents,
+    const std::string& description,
+    bool write_manifest,
+    bool persist_after,
     std::string& out_error) {
     if (pack_id.empty()) {
         out_error = "Pack ID cannot be empty";
@@ -189,7 +642,31 @@ bool DesktopController::seller_mount_pack(
         return false;
     }
 
-    // Write pack_manifest.json into folder (or parent dir if a single .wav file was passed).
+    // Duplicate Pack UID Guard: prevent registering a pack_id that is already mounted.
+    {
+        std::lock_guard lock(state_mu_);
+        for (const auto& existing : mounted_packs_) {
+            if (existing.pack_id == pack_id) {
+                duplicate_warnings_.push_back(DuplicatePackWarning{
+                    .pack_id = pack_id,
+                    .existing_folder = existing.folder_path.string(),
+                    .duplicate_folder = folder_path.string(),
+                    .detail = "Pack UID is already registered. Generate a new Pack UUID or remove the existing pack.",
+                });
+                out_error = "Duplicate Pack UID detected: " + pack_id + " is already mounted from " +
+                            existing.folder_path.string();
+                return false;
+            }
+        }
+    }
+
+    // Scan ALL supported media files inside folder (not just the first .wav).
+    std::vector<PackMediaFile> media_files = scan_supported_media_files(folder_path);
+    if (media_files.empty()) {
+        out_error = "No supported media files (.wav, .flac, .mp3, .ogg, .aac, .m4a, .aiff, .opus, .mp4, .mov, .mkv, .webm) found in selected folder";
+        return false;
+    }
+
     const std::filesystem::path manifest_dir =
         std::filesystem::is_directory(folder_path, ec) ? folder_path : folder_path.parent_path();
     const PackManifest manifest{
@@ -198,10 +675,12 @@ bool DesktopController::seller_mount_pack(
         .artist = artist,
         .price_cents = price_cents,
         .description = description,
+        .files = media_files,
     };
-    {
+
+    if (write_manifest || !std::filesystem::exists(manifest_dir / "pack_manifest.json", ec)) {
         std::string json_text;
-        (void)glz::write_json(manifest, json_text);
+        (void)glz::write<glz::opts{.prettify = true}>(manifest, json_text);
         std::ofstream ofs(manifest_dir / "pack_manifest.json", std::ios::binary | std::ios::trunc);
         if (!ofs) {
             out_error = "Failed to write pack_manifest.json";
@@ -223,33 +702,26 @@ bool DesktopController::seller_mount_pack(
     const int rc = core_seller_mount_folder(node, pack_id.c_str(), folder_path.string().c_str());
     if (rc != 0) {
         out_error = (rc == -2)
-            ? "No .wav file found in selected folder"
+            ? "No supported media file found in selected folder"
             : ("core_seller_mount_folder failed (code " + std::to_string(rc) + ")");
         return false;
     }
 
     {
         std::lock_guard lock(state_mu_);
-        bool updated = false;
-        for (auto& existing : mounted_packs_) {
-            if (existing.pack_id == pack_id) {
-                existing.title = manifest.title;
-                existing.artist = manifest.artist;
-                existing.price_cents = manifest.price_cents;
-                existing.folder_path = folder_path;
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) {
-            mounted_packs_.push_back(MountedPackView{
-                .pack_id = pack_id,
-                .title = manifest.title,
-                .artist = manifest.artist,
-                .price_cents = manifest.price_cents,
-                .folder_path = folder_path,
-            });
-        }
+        mounted_packs_.push_back(MountedPackView{
+            .pack_id = pack_id,
+            .title = manifest.title,
+            .artist = manifest.artist,
+            .price_cents = manifest.price_cents,
+            .description = manifest.description,
+            .folder_path = folder_path,
+            .media_files = std::move(media_files),
+        });
+    }
+
+    if (persist_after) {
+        save_profile_state_best_effort();
     }
 
     set_status_banner("Mounted pack: " + manifest.title);
@@ -283,6 +755,53 @@ bool DesktopController::seller_set_store_open(bool is_open, std::string& out_err
 std::vector<MountedPackView> DesktopController::mounted_packs() const {
     std::lock_guard lock(state_mu_);
     return mounted_packs_;
+}
+
+bool DesktopController::has_mounted_pack_id(const std::string& pack_id) const {
+    std::lock_guard lock(state_mu_);
+    for (const auto& mp : mounted_packs_) {
+        if (mp.pack_id == pack_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool DesktopController::check_folder_duplicate_uid(
+    const std::filesystem::path& folder_path,
+    DuplicatePackWarning& out_warning) const {
+    PackManifest existing_manifest{};
+    if (!read_pack_manifest(folder_path, existing_manifest) || existing_manifest.pack_id.empty()) {
+        return false;
+    }
+    std::lock_guard lock(state_mu_);
+    for (const auto& mp : mounted_packs_) {
+        if (mp.pack_id == existing_manifest.pack_id) {
+            out_warning = DuplicatePackWarning{
+                .pack_id = existing_manifest.pack_id,
+                .existing_folder = mp.folder_path.string(),
+                .duplicate_folder = folder_path.string(),
+                .detail = "Selected folder contains pack_manifest.json with a Pack UID that is already registered.",
+            };
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<DuplicatePackWarning> DesktopController::duplicate_warnings() const {
+    std::lock_guard lock(state_mu_);
+    return duplicate_warnings_;
+}
+
+void DesktopController::record_duplicate_warning(DuplicatePackWarning warning) {
+    std::lock_guard lock(state_mu_);
+    duplicate_warnings_.push_back(std::move(warning));
+}
+
+void DesktopController::clear_duplicate_warnings() {
+    std::lock_guard lock(state_mu_);
+    duplicate_warnings_.clear();
 }
 
 bool DesktopController::refresh_online_stores_now(std::string& out_error) {
@@ -328,6 +847,127 @@ bool DesktopController::refresh_wallet_balance_now(std::string& out_error) {
     return true;
 }
 
+bool DesktopController::refresh_sales_and_invoices_now(std::string& out_error) {
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+
+    SellerSalesApiResponse sales{};
+    BuyerInvoicesApiResponse invoices{};
+    std::string sales_err;
+    std::string inv_err;
+    const bool sales_ok = client.fetch_seller_sales(user_id, sales, sales_err);
+    const bool inv_ok = client.fetch_buyer_invoices(user_id, invoices, inv_err);
+
+    if (!sales_ok && !inv_ok) {
+        out_error = !sales_err.empty() ? sales_err : inv_err;
+        return false;
+    }
+
+    {
+        std::lock_guard lock(state_mu_);
+        if (sales_ok) {
+            seller_sales_ = std::move(sales);
+        }
+        if (inv_ok) {
+            buyer_invoices_ = std::move(invoices);
+        }
+    }
+    if (!sales_ok) {
+        out_error = sales_err;
+        return false;
+    }
+    if (!inv_ok) {
+        out_error = inv_err;
+        return false;
+    }
+    return true;
+}
+
+SellerSalesApiResponse DesktopController::seller_sales() const {
+    std::lock_guard lock(state_mu_);
+    return seller_sales_;
+}
+
+BuyerInvoicesApiResponse DesktopController::buyer_invoices() const {
+    std::lock_guard lock(state_mu_);
+    return buyer_invoices_;
+}
+
+bool DesktopController::export_ledger_csv(
+    const std::filesystem::path& output_path,
+    std::string& out_error) const {
+    if (output_path.empty()) {
+        out_error = "Export CSV path cannot be empty";
+        return false;
+    }
+
+    SellerSalesApiResponse sales_copy;
+    BuyerInvoicesApiResponse invoices_copy;
+    {
+        std::lock_guard lock(state_mu_);
+        sales_copy = seller_sales_;
+        invoices_copy = buyer_invoices_;
+    }
+
+    std::error_code ec;
+    if (output_path.has_parent_path()) {
+        std::filesystem::create_directories(output_path.parent_path(), ec);
+    }
+
+    std::ofstream ofs(output_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        out_error = "Failed to open CSV file for write: " + output_path.string();
+        return false;
+    }
+
+    ofs << "ledger_section,event_type,created_at_utc,receipt_id,pack_id,pack_title,"
+           "counterparty_id,gross_or_paid_cents,gross_or_paid_usd,seller_payable_cents,"
+           "platform_fee_cents,download_count,remaining_free_downloads\n";
+
+    for (const auto& s : sales_copy.sales) {
+        ofs << "SELLER_SALE,"
+            << csv_escape(s.event_type) << ','
+            << csv_escape(s.created_at_utc) << ','
+            << csv_escape(s.receipt_id) << ','
+            << csv_escape(s.pack_id) << ','
+            << csv_escape(s.pack_title) << ','
+            << csv_escape(s.buyer_id) << ','
+            << s.gross_amount_cents << ','
+            << csv_escape(format_usd_cents(s.gross_amount_cents)) << ','
+            << s.seller_payable_cents << ','
+            << s.platform_fee_cents << ','
+            << s.download_count << ','
+            << "0\n";
+    }
+
+    for (const auto& inv : invoices_copy.invoices) {
+        ofs << "BUYER_INVOICE,"
+            << csv_escape(inv.event_type) << ','
+            << csv_escape(inv.created_at_utc) << ','
+            << csv_escape(inv.receipt_id) << ','
+            << csv_escape(inv.pack_id) << ','
+            << csv_escape(inv.pack_title) << ','
+            << csv_escape(inv.seller_id) << ','
+            << inv.amount_cents << ','
+            << csv_escape(format_usd_cents(inv.amount_cents)) << ','
+            << "0,0,"
+            << inv.download_count << ','
+            << inv.remaining_free_downloads << '\n';
+    }
+
+    ofs.flush();
+    if (!ofs) {
+        out_error = "Failed to flush CSV export file";
+        return false;
+    }
+    return true;
+}
+
 bool DesktopController::simulate_topup(
     const std::string& webhook_secret,
     std::int64_t amount_cents,
@@ -356,7 +996,8 @@ bool DesktopController::start_buy_and_pull(
     const std::string& seller_id,
     const std::string& pack_id,
     std::int64_t amount_cents,
-    std::string& out_error) {
+    std::string& out_error,
+    const std::string& pack_title) {
     {
         std::lock_guard lock(pull_mu_);
         if (pull_progress_.active) {
@@ -398,13 +1039,14 @@ bool DesktopController::start_buy_and_pull(
         };
     }
 
-    pull_thread_ = std::thread([this, node, client, buyer_id, seller_id, pack_id, amount_cents]() {
+    pull_thread_ = std::thread([this, node, client, buyer_id, seller_id, pack_id, amount_cents, pack_title]() {
         BuyApiRequest buy_req{
             .buyer_id = buyer_id,
             .seller_id = seller_id,
             .pack_id = pack_id,
             .amount_cents = amount_cents,
             .fx_rate_ngn = "1600.0000",
+            .pack_title = pack_title,
         };
         BuyApiResponse buy_res{};
         std::string receipt_json;
@@ -443,8 +1085,10 @@ bool DesktopController::start_buy_and_pull(
         if (rc == 0) {
             rescan_library();
             rescan_relay_cache();
+            save_profile_state_best_effort();
             std::string bal_err;
             (void)refresh_wallet_balance_now(bal_err);
+            (void)refresh_sales_and_invoices_now(bal_err);
         }
 
         {
@@ -468,10 +1112,127 @@ bool DesktopController::start_buy_and_pull(
         pull_cv_.notify_all();
 
         if (rc == 0) {
-            set_status_banner("Pack pulled & verified: " + pack_id.substr(0, 8));
+            set_status_banner("Pack pulled & verified: " + short_id(pack_id));
         } else {
             set_status_banner("Pack pull failed (code " + std::to_string(rc) + ")");
         }
+    });
+
+    return true;
+}
+
+bool DesktopController::start_redownload_and_pull(
+    const std::string& pack_id,
+    std::string& out_error) {
+    {
+        std::lock_guard lock(pull_mu_);
+        if (pull_progress_.active) {
+            out_error = "Another pack transfer is already in progress";
+            return false;
+        }
+    }
+
+    if (pull_thread_.joinable()) {
+        pull_thread_.join();
+    }
+
+    CoreNode* node = nullptr;
+    ControlPlaneClient client;
+    std::string buyer_id;
+    {
+        std::lock_guard lock(state_mu_);
+        node = core_node_;
+        client = api_client_;
+        buyer_id = config_.user_id;
+    }
+    if (!node) {
+        out_error = "CoreNode is not connected";
+        return false;
+    }
+
+    {
+        std::lock_guard lock(pull_mu_);
+        pull_progress_ = PullProgressState{
+            .active = true,
+            .pack_id = pack_id,
+            .chunks_done = 0,
+            .chunks_total = 0,
+            .status_code = 0,
+            .status_message = "Requesting fresh re-download token...",
+            .final_path = {},
+            .succeeded = false,
+            .failed = false,
+        };
+    }
+
+    pull_thread_ = std::thread([this, node, client, buyer_id, pack_id]() {
+        const RedownloadApiRequest req{
+            .buyer_id = buyer_id,
+            .pack_id = pack_id,
+            .fx_rate_ngn = "1600.0000",
+        };
+        RedownloadApiResponse res{};
+        std::string receipt_json;
+        std::string err;
+
+        if (!client.redownload_pack(req, res, receipt_json, err)) {
+            std::lock_guard lock(pull_mu_);
+            pull_progress_.active = false;
+            pull_progress_.failed = true;
+            pull_progress_.status_code = -101;
+            pull_progress_.status_message = err;
+            pull_cv_.notify_all();
+            set_status_banner("Re-download failed: " + err);
+            return;
+        }
+
+        {
+            std::lock_guard lock(state_mu_);
+            wallet_balance_.wallet_balance_cents = res.buyer_balance_cents;
+        }
+
+        {
+            std::lock_guard lock(pull_mu_);
+            pull_progress_.status_message =
+                (res.fee_cents == 0)
+                    ? ("Re-download #" + std::to_string(res.download_count) + " (FREE) - connecting to P2P seeder...")
+                    : ("Re-download #" + std::to_string(res.download_count) + " (" + format_usd_cents(res.fee_cents) + " fee) - connecting...");
+        }
+
+        const int rc = core_buyer_pull_pack(
+            node,
+            pack_id.c_str(),
+            reinterpret_cast<const uint8_t*>(receipt_json.data()),
+            receipt_json.size(),
+            &DesktopController::on_core_progress,
+            &DesktopController::on_core_status,
+            this);
+
+        if (rc == 0) {
+            rescan_library();
+            rescan_relay_cache();
+            save_profile_state_best_effort();
+            std::string bal_err;
+            (void)refresh_wallet_balance_now(bal_err);
+            (void)refresh_sales_and_invoices_now(bal_err);
+        }
+
+        {
+            std::lock_guard lock(pull_mu_);
+            pull_progress_.active = false;
+            if (rc == 0) {
+                pull_progress_.succeeded = true;
+                pull_progress_.failed = false;
+            } else {
+                pull_progress_.succeeded = false;
+                pull_progress_.failed = true;
+                pull_progress_.status_code = rc;
+                if (pull_progress_.status_message.empty()) {
+                    pull_progress_.status_message = "Re-download P2P pull failed (code " + std::to_string(rc) + ")";
+                }
+            }
+        }
+        pull_cv_.notify_all();
     });
 
     return true;
@@ -518,6 +1279,118 @@ void DesktopController::on_core_status(int status_code, const char* message, voi
     }
 }
 
+void DesktopController::on_core_event(const char* event_type, const char* json_payload, void* user_data) {
+    auto* self = static_cast<DesktopController*>(user_data);
+    if (!self || !event_type || !json_payload) {
+        return;
+    }
+
+    const std::string_view type_sv(event_type);
+    const std::string_view json_sv(json_payload);
+
+    std::string my_user_id;
+    {
+        std::lock_guard lock(self->state_mu_);
+        my_user_id = self->config_.user_id;
+    }
+
+    if (type_sv == "purchase_confirmed") {
+        ws_event_detail::WsPurchaseConfirmedPayload ev{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, json_sv)) {
+            const std::string pack_label = !ev.pack_title.empty() ? ev.pack_title : short_id(ev.pack_id);
+            const bool is_redownload = (ev.event_kind == "redownload");
+            const bool am_seller = (!my_user_id.empty() && ev.seller_id == my_user_id);
+
+            std::string title = is_redownload
+                ? (am_seller ? "Re-download Confirmed (Seller)" : "Re-download Confirmed")
+                : (am_seller ? "New Sale Confirmed!" : "Purchase Confirmed");
+
+            std::string body = "Pack: " + pack_label;
+            if (is_redownload) {
+                body += " | DL #" + std::to_string(ev.download_count);
+                body += (ev.amount_cents == 0)
+                    ? " (FREE)"
+                    : (" (" + format_usd_cents(ev.amount_cents) + " fee)");
+            } else {
+                body += " | " + format_usd_cents(ev.amount_cents);
+            }
+            self->push_toast("purchase_confirmed", std::move(title), std::move(body));
+            self->force_refresh_ledger_.store(true, std::memory_order_release);
+            self->poller_cv_.notify_all();
+        }
+        return;
+    }
+
+    if (type_sv == "download_completed") {
+        ws_event_detail::WsDownloadCompletedPayload ev{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, json_sv)) {
+            const std::string pack_label = !ev.pack_title.empty()
+                ? ev.pack_title
+                : (!ev.file_name.empty() ? ev.file_name : short_id(ev.pack_id));
+            const bool am_seller = (!my_user_id.empty() && ev.seller_id == my_user_id);
+
+            std::string title = am_seller ? "Buyer Download Completed" : "Download Completed";
+            std::string body = "Pack: " + pack_label;
+            if (!ev.file_name.empty()) {
+                body += " (" + ev.file_name + ")";
+            }
+            self->push_toast("download_completed", std::move(title), std::move(body));
+            self->force_refresh_ledger_.store(true, std::memory_order_release);
+            self->poller_cv_.notify_all();
+        }
+    }
+}
+
+void DesktopController::push_toast(
+    std::string event_type,
+    std::string title,
+    std::string message,
+    float duration_seconds) {
+    std::lock_guard lock(state_mu_);
+    const auto now = std::chrono::steady_clock::now();
+    // Prune expired toasts and cap queue length.
+    toasts_.erase(
+        std::remove_if(toasts_.begin(), toasts_.end(), [&](const ToastNotification& t) {
+            const float elapsed = std::chrono::duration<float>(now - t.created_at).count();
+            return elapsed >= t.duration_seconds;
+        }),
+        toasts_.end());
+    if (toasts_.size() >= 8U) {
+        toasts_.erase(toasts_.begin());
+    }
+    toasts_.push_back(ToastNotification{
+        .id = next_toast_id_++,
+        .event_type = std::move(event_type),
+        .title = std::move(title),
+        .message = std::move(message),
+        .created_at = now,
+        .duration_seconds = duration_seconds,
+    });
+}
+
+std::vector<ToastNotification> DesktopController::active_toasts() const {
+    std::lock_guard lock(state_mu_);
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<ToastNotification> live;
+    live.reserve(toasts_.size());
+    for (const auto& t : toasts_) {
+        const float elapsed = std::chrono::duration<float>(now - t.created_at).count();
+        if (elapsed < t.duration_seconds) {
+            live.push_back(t);
+        }
+    }
+    return live;
+}
+
+void DesktopController::dismiss_toast(std::uint64_t toast_id) {
+    std::lock_guard lock(state_mu_);
+    toasts_.erase(
+        std::remove_if(toasts_.begin(), toasts_.end(), [&](const ToastNotification& t) {
+            return t.id == toast_id;
+        }),
+        toasts_.end());
+}
+
 std::vector<OnlineStoreEntry> DesktopController::online_stores() const {
     std::lock_guard lock(state_mu_);
     return online_stores_;
@@ -544,7 +1417,7 @@ void DesktopController::rescan_library() {
     std::error_code ec;
     if (std::filesystem::exists(lib_dir, ec)) {
         for (const auto& entry : std::filesystem::recursive_directory_iterator(lib_dir, ec)) {
-            if (!entry.is_regular_file(ec) || !is_wav_file(entry.path())) {
+            if (!entry.is_regular_file(ec) || !is_supported_media_file(entry.path())) {
                 continue;
             }
             const auto sz = entry.file_size(ec);
@@ -602,6 +1475,7 @@ bool DesktopController::configure_relay(
     }
 
     rescan_relay_cache();
+    save_profile_state_best_effort();
     set_status_banner(enabled ? "Relay Mode ENABLED" : "Relay Mode DISABLED");
     return true;
 }
@@ -678,14 +1552,19 @@ void DesktopController::poller_loop() {
     while (running_.load(std::memory_order_acquire)) {
         std::string err;
         (void)refresh_online_stores_now(err);
-        if ((tick % 2U) == 0U) {
+        const bool forced = force_refresh_ledger_.exchange(false, std::memory_order_acq_rel);
+        if (forced || (tick % 2U) == 0U) {
             (void)refresh_wallet_balance_now(err);
+        }
+        if (forced || (tick % 4U) == 0U) {
+            (void)refresh_sales_and_invoices_now(err);
         }
         ++tick;
 
         std::unique_lock lock(poller_mu_);
         poller_cv_.wait_for(lock, std::chrono::seconds{1}, [&]() {
-            return !running_.load(std::memory_order_acquire);
+            return !running_.load(std::memory_order_acquire) ||
+                   force_refresh_ledger_.load(std::memory_order_acquire);
         });
     }
 }

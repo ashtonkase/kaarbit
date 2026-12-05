@@ -641,7 +641,8 @@ asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
     std::string seller_user_id,
     std::string pack_id,
     std::int64_t amount_cents,
-    std::string fx_rate_ngn) {
+    std::string fx_rate_ngn,
+    std::string pack_title) {
     PurchaseResult out{};
     if (!is_valid_uuid(buyer_user_id) || !is_valid_uuid(seller_user_id) ||
         !is_valid_uuid(pack_id) || buyer_user_id == seller_user_id ||
@@ -804,8 +805,8 @@ asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
         }
 
         auto receipt_ins = co_await conn->async_exec_params(
-            "INSERT INTO receipts (receipt_id, buyer_id, seller_id, pack_id, relay_user_id, amount_cents, ed25519_signature) "
-            "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL, $5::bigint, $6::bytea)",
+            "INSERT INTO receipts (receipt_id, buyer_id, seller_id, pack_id, relay_user_id, amount_cents, ed25519_signature, download_count, pack_title) "
+            "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, NULL, $5::bigint, $6::bytea, 1, $7)",
             {
                 PgParam::text(receipt_id),
                 PgParam::text(buyer_user_id),
@@ -813,6 +814,7 @@ asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
                 PgParam::text(pack_id),
                 PgParam::text(std::to_string(amount_cents)),
                 PgParam::binary(signature),
+                PgParam::text(pack_title),
             });
         if (!receipt_ins.ok) {
             if (co_await rollback_and_check_retry(receipt_ins.error, receipt_ins.sqlstate)) {
@@ -849,6 +851,467 @@ asio::awaitable<PurchaseResult> LedgerDb::purchase_pack(
 
     out.status = LedgerStatus::DatabaseError;
     out.error_message = "Exceeded SERIALIZABLE retry limit";
+    co_return out;
+}
+
+asio::awaitable<RedownloadResult> LedgerDb::redownload_pack(
+    std::string buyer_user_id,
+    std::string pack_id,
+    std::string fx_rate_ngn) {
+    RedownloadResult out{};
+    if (!is_valid_uuid(buyer_user_id) || !is_valid_uuid(pack_id) ||
+        !is_valid_decimal_rate(fx_rate_ngn)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid redownload parameters";
+        co_return out;
+    }
+
+    const std::string buyer_wallet_code = "USER_WALLET_" + buyer_user_id;
+
+    for (int attempt = 0; attempt < kMaxSerializableRetries; ++attempt) {
+        auto conn = co_await acquire_connection();
+        if (!conn) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Failed to connect to PostgreSQL";
+            co_return out;
+        }
+
+        std::string sqlstate;
+        auto begin = co_await conn->async_exec("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        if (!begin.ok) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = begin.error;
+            conn->close();
+            co_return out;
+        }
+
+        const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
+            (void)co_await conn->async_exec("ROLLBACK");
+            if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                serializable_retry_count_.fetch_add(1, std::memory_order_relaxed);
+                release_connection(std::move(conn));
+                const std::uint32_t max_ms =
+                    std::min<std::uint32_t>(50U, 2U * static_cast<std::uint32_t>(attempt + 1));
+                const std::uint32_t delay_ms = 1U + randombytes_uniform(max_ms);
+                asio::steady_timer timer(executor_);
+                timer.expires_after(std::chrono::milliseconds{delay_ms});
+                (void)co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+                co_return true;
+            }
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = err;
+            release_connection(std::move(conn));
+            co_return false;
+        };
+
+        auto rec_sel = co_await conn->async_exec_params(
+            "SELECT receipt_id::text, seller_id::text, amount_cents, download_count, pack_title "
+            "FROM receipts "
+            "WHERE buyer_id = $1::uuid AND pack_id = $2::uuid "
+            "ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+            {PgParam::text(buyer_user_id), PgParam::text(pack_id)});
+        if (!rec_sel.ok) {
+            if (co_await rollback_and_check_retry(rec_sel.error, rec_sel.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        if (PQntuples(rec_sel.result.get()) == 0) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::NotFound;
+            out.error_message = "No existing purchase receipt found for buyer and pack";
+            co_return out;
+        }
+
+        const std::string receipt_id = PQgetvalue(rec_sel.result.get(), 0, 0);
+        const std::string seller_user_id = PQgetvalue(rec_sel.result.get(), 0, 1);
+        const auto orig_amount_opt = parse_i64(PQgetvalue(rec_sel.result.get(), 0, 2));
+        const auto cur_dl_opt = parse_i64(PQgetvalue(rec_sel.result.get(), 0, 3));
+        const std::string pack_title = PQgetvalue(rec_sel.result.get(), 0, 4);
+
+        if (!orig_amount_opt || *orig_amount_opt <= 0 || !cur_dl_opt || *cur_dl_opt < 1) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Corrupted receipt record";
+            co_return out;
+        }
+
+        const std::int64_t orig_amount_cents = *orig_amount_opt;
+        const std::int32_t new_download_count = static_cast<std::int32_t>(*cur_dl_opt + 1LL);
+        const std::int32_t remaining_free = std::max<std::int32_t>(0, 3 - new_download_count);
+
+        std::string helper_err;
+        const auto buyer_wallet_id = co_await ensure_account_id(
+            *conn, buyer_user_id, buyer_wallet_code, "LIABILITY", helper_err, sqlstate);
+        if (!buyer_wallet_id) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const auto current_balance = co_await query_credit_balance_cents(
+            *conn, *buyer_wallet_id, helper_err, sqlstate);
+        if (!current_balance) {
+            if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        std::int64_t fee_cents = 0;
+        std::int64_t seller_cents = 0;
+        std::int64_t platform_fee_cents = 0;
+        std::string journal_entry_id;
+
+        if (new_download_count >= 4) {
+            // 10% re-download fee (minimum 10 cents), strict integer arithmetic with 85/15 split.
+            fee_cents = std::max<std::int64_t>(10LL, (orig_amount_cents * 10LL) / 100LL);
+            seller_cents = (fee_cents * 85LL) / 100LL;
+            platform_fee_cents = fee_cents - seller_cents;
+
+            if (*current_balance < fee_cents) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::InsufficientFunds;
+                out.error_message = "Insufficient wallet balance for re-download fee";
+                out.buyer_balance_cents = *current_balance;
+                co_return out;
+            }
+
+            const std::string seller_payable_code = "CREATOR_PAYABLE_" + seller_user_id;
+            const auto seller_payable_id = co_await ensure_account_id(
+                *conn, seller_user_id, seller_payable_code, "LIABILITY", helper_err, sqlstate);
+            if (!seller_payable_id) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            const auto sys_rev_fee_id = co_await ensure_account_id(
+                *conn, std::nullopt, "SYS_REV_FEE", "REVENUE", helper_err, sqlstate);
+            if (!sys_rev_fee_id) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            const std::string ref_id = "redownload:" + receipt_id + ":" + std::to_string(new_download_count);
+            auto je_ins = co_await conn->async_exec_params(
+                "INSERT INTO journal_entries (reference_type, reference_id, fx_rate_ngn, description) "
+                "VALUES ('REDOWNLOAD_FEE', $1, $2::numeric(12,4), $3) "
+                "RETURNING id::text",
+                {
+                    PgParam::text(ref_id),
+                    PgParam::text(fx_rate_ngn),
+                    PgParam::text(
+                        "Re-download #" + std::to_string(new_download_count) + " fee for pack " + pack_id),
+                });
+            if (!je_ins.ok || PQntuples(je_ins.result.get()) != 1) {
+                if (co_await rollback_and_check_retry(
+                        je_ins.ok ? "Missing journal_entry_id" : je_ins.error, je_ins.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            journal_entry_id = PQgetvalue(je_ins.result.get(), 0, 0);
+
+            // Double-entry lines:
+            //   Debit  USER_WALLET_<buyer>      (+fee_cents)
+            //   Credit CREATOR_PAYABLE_<seller> (-seller_cents)       [85%]
+            //   Credit SYS_REV_FEE              (-platform_fee_cents) [15%]
+            auto lines_ins = co_await conn->async_exec_params(
+                "INSERT INTO ledger_lines (journal_entry_id, account_id, amount_cents) VALUES "
+                "($1::uuid, $2::bigint, $3::bigint), "
+                "($1::uuid, $4::bigint, $5::bigint), "
+                "($1::uuid, $6::bigint, $7::bigint)",
+                {
+                    PgParam::text(journal_entry_id),
+                    PgParam::text(std::to_string(*buyer_wallet_id)),
+                    PgParam::text(std::to_string(fee_cents)),
+                    PgParam::text(std::to_string(*seller_payable_id)),
+                    PgParam::text(std::to_string(-seller_cents)),
+                    PgParam::text(std::to_string(*sys_rev_fee_id)),
+                    PgParam::text(std::to_string(-platform_fee_cents)),
+                });
+            if (!lines_ins.ok) {
+                if (co_await rollback_and_check_retry(lines_ins.error, lines_ins.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+        }
+
+        auto upd_rec = co_await conn->async_exec_params(
+            "UPDATE receipts SET download_count = $2::integer WHERE receipt_id = $1::uuid",
+            {PgParam::text(receipt_id), PgParam::text(std::to_string(new_download_count))});
+        if (!upd_rec.ok) {
+            if (co_await rollback_and_check_retry(upd_rec.error, upd_rec.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        QueryOutcome ev_ins;
+        if (journal_entry_id.empty()) {
+            ev_ins = co_await conn->async_exec_params(
+                "INSERT INTO redownload_events "
+                "(receipt_id, buyer_id, seller_id, pack_id, pack_title, download_number, fee_cents, seller_cents, platform_fee_cents, journal_entry_id) "
+                "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::integer, $7::bigint, $8::bigint, $9::bigint, NULL)",
+                {
+                    PgParam::text(receipt_id),
+                    PgParam::text(buyer_user_id),
+                    PgParam::text(seller_user_id),
+                    PgParam::text(pack_id),
+                    PgParam::text(pack_title),
+                    PgParam::text(std::to_string(new_download_count)),
+                    PgParam::text(std::to_string(fee_cents)),
+                    PgParam::text(std::to_string(seller_cents)),
+                    PgParam::text(std::to_string(platform_fee_cents)),
+                });
+        } else {
+            ev_ins = co_await conn->async_exec_params(
+                "INSERT INTO redownload_events "
+                "(receipt_id, buyer_id, seller_id, pack_id, pack_title, download_number, fee_cents, seller_cents, platform_fee_cents, journal_entry_id) "
+                "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::integer, $7::bigint, $8::bigint, $9::bigint, $10::uuid)",
+                {
+                    PgParam::text(receipt_id),
+                    PgParam::text(buyer_user_id),
+                    PgParam::text(seller_user_id),
+                    PgParam::text(pack_id),
+                    PgParam::text(pack_title),
+                    PgParam::text(std::to_string(new_download_count)),
+                    PgParam::text(std::to_string(fee_cents)),
+                    PgParam::text(std::to_string(seller_cents)),
+                    PgParam::text(std::to_string(platform_fee_cents)),
+                    PgParam::text(journal_entry_id),
+                });
+        }
+        if (!ev_ins.ok) {
+            if (co_await rollback_and_check_retry(ev_ins.error, ev_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        const std::int64_t issued_at_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const ReceiptPayload payload{
+            .receipt_id = receipt_id,
+            .buyer_id = buyer_user_id,
+            .seller_id = seller_user_id,
+            .pack_id = pack_id,
+            .amount_cents = orig_amount_cents,
+            .issued_at_unix = issued_at_unix,
+        };
+        const auto signature = sign_receipt_payload(payload, ed25519_secret_key_);
+
+        auto commit = co_await conn->async_exec("COMMIT");
+        if (!commit.ok) {
+            if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        out.status = LedgerStatus::Ok;
+        out.pack_title = pack_title;
+        out.download_count = new_download_count;
+        out.remaining_free_downloads = remaining_free;
+        out.fee_cents = fee_cents;
+        out.buyer_balance_cents = *current_balance - fee_cents;
+        out.seller_payable_cents = seller_cents;
+        out.platform_fee_cents = platform_fee_cents;
+        out.receipt = SignedReceiptToken{
+            .receipt_id = receipt_id,
+            .buyer_id = buyer_user_id,
+            .seller_id = seller_user_id,
+            .pack_id = pack_id,
+            .amount_cents = orig_amount_cents,
+            .issued_at_unix = issued_at_unix,
+            .signature_hex = bytes_to_hex(signature),
+            .public_key_hex = bytes_to_hex(ed25519_public_key_),
+        };
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::DatabaseError;
+    out.error_message = "Exceeded SERIALIZABLE retry limit";
+    co_return out;
+}
+
+asio::awaitable<SellerSalesQueryResult> LedgerDb::get_seller_sales(std::string seller_user_id) {
+    SellerSalesQueryResult out{};
+    if (!is_valid_uuid(seller_user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid seller_id UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    auto res = co_await conn->async_exec_params(
+        "SELECT receipt_id, event_type, buyer_id, pack_id, pack_title, "
+        "       gross_amount_cents, seller_payable_cents, platform_fee_cents, "
+        "       download_count, created_at_utc "
+        "FROM ( "
+        "    SELECT r.receipt_id::text AS receipt_id, "
+        "           'PACK_PURCHASE'::text AS event_type, "
+        "           r.buyer_id::text AS buyer_id, "
+        "           r.pack_id::text AS pack_id, "
+        "           r.pack_title AS pack_title, "
+        "           r.amount_cents AS gross_amount_cents, "
+        "           ((r.amount_cents * 85) / 100) AS seller_payable_cents, "
+        "           (r.amount_cents - ((r.amount_cents * 85) / 100)) AS platform_fee_cents, "
+        "           r.download_count AS download_count, "
+        "           TO_CHAR(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at_utc, "
+        "           r.created_at AS sort_ts "
+        "    FROM receipts r "
+        "    WHERE r.seller_id = $1::uuid "
+        "    UNION ALL "
+        "    SELECT re.receipt_id::text AS receipt_id, "
+        "           'REDOWNLOAD_FEE'::text AS event_type, "
+        "           re.buyer_id::text AS buyer_id, "
+        "           re.pack_id::text AS pack_id, "
+        "           re.pack_title AS pack_title, "
+        "           re.fee_cents AS gross_amount_cents, "
+        "           re.seller_cents AS seller_payable_cents, "
+        "           re.platform_fee_cents AS platform_fee_cents, "
+        "           re.download_number AS download_count, "
+        "           TO_CHAR(re.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at_utc, "
+        "           re.created_at AS sort_ts "
+        "    FROM redownload_events re "
+        "    WHERE re.seller_id = $1::uuid AND re.fee_cents > 0 "
+        ") combined "
+        "ORDER BY sort_ts DESC",
+        {PgParam::text(seller_user_id)});
+
+    if (!res.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = res.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const int n = PQntuples(res.result.get());
+    out.sales.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const auto gross = parse_i64(PQgetvalue(res.result.get(), i, 5)).value_or(0);
+        const auto seller_pay = parse_i64(PQgetvalue(res.result.get(), i, 6)).value_or(0);
+        const auto plat_fee = parse_i64(PQgetvalue(res.result.get(), i, 7)).value_or(0);
+        const auto dl_cnt = static_cast<std::int32_t>(parse_i64(PQgetvalue(res.result.get(), i, 8)).value_or(1));
+
+        out.total_gross_cents += gross;
+        out.total_seller_payable_cents += seller_pay;
+        out.sales.push_back(SellerSaleRecord{
+            .receipt_id = PQgetvalue(res.result.get(), i, 0),
+            .event_type = PQgetvalue(res.result.get(), i, 1),
+            .buyer_id = PQgetvalue(res.result.get(), i, 2),
+            .pack_id = PQgetvalue(res.result.get(), i, 3),
+            .pack_title = PQgetvalue(res.result.get(), i, 4),
+            .gross_amount_cents = gross,
+            .seller_payable_cents = seller_pay,
+            .platform_fee_cents = plat_fee,
+            .download_count = dl_cnt,
+            .created_at_utc = PQgetvalue(res.result.get(), i, 9),
+        });
+    }
+
+    release_connection(std::move(conn));
+    out.status = LedgerStatus::Ok;
+    co_return out;
+}
+
+asio::awaitable<BuyerInvoicesQueryResult> LedgerDb::get_buyer_invoices(std::string buyer_user_id) {
+    BuyerInvoicesQueryResult out{};
+    if (!is_valid_uuid(buyer_user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid buyer_id UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    auto res = co_await conn->async_exec_params(
+        "SELECT receipt_id, event_type, seller_id, pack_id, pack_title, "
+        "       amount_cents, download_count, remaining_free_downloads, created_at_utc "
+        "FROM ( "
+        "    SELECT r.receipt_id::text AS receipt_id, "
+        "           'PACK_PURCHASE'::text AS event_type, "
+        "           r.seller_id::text AS seller_id, "
+        "           r.pack_id::text AS pack_id, "
+        "           r.pack_title AS pack_title, "
+        "           r.amount_cents AS amount_cents, "
+        "           r.download_count AS download_count, "
+        "           GREATEST(0, 3 - r.download_count) AS remaining_free_downloads, "
+        "           TO_CHAR(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at_utc, "
+        "           r.created_at AS sort_ts "
+        "    FROM receipts r "
+        "    WHERE r.buyer_id = $1::uuid "
+        "    UNION ALL "
+        "    SELECT re.receipt_id::text AS receipt_id, "
+        "           CASE WHEN re.fee_cents > 0 THEN 'REDOWNLOAD_FEE' ELSE 'REDOWNLOAD_FREE' END AS event_type, "
+        "           re.seller_id::text AS seller_id, "
+        "           re.pack_id::text AS pack_id, "
+        "           re.pack_title AS pack_title, "
+        "           re.fee_cents AS amount_cents, "
+        "           re.download_number AS download_count, "
+        "           GREATEST(0, 3 - re.download_number) AS remaining_free_downloads, "
+        "           TO_CHAR(re.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at_utc, "
+        "           re.created_at AS sort_ts "
+        "    FROM redownload_events re "
+        "    WHERE re.buyer_id = $1::uuid "
+        ") combined "
+        "ORDER BY sort_ts DESC",
+        {PgParam::text(buyer_user_id)});
+
+    if (!res.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = res.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const int n = PQntuples(res.result.get());
+    out.invoices.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const auto amount = parse_i64(PQgetvalue(res.result.get(), i, 5)).value_or(0);
+        const auto dl_cnt = static_cast<std::int32_t>(parse_i64(PQgetvalue(res.result.get(), i, 6)).value_or(1));
+        const auto rem_free = static_cast<std::int32_t>(parse_i64(PQgetvalue(res.result.get(), i, 7)).value_or(0));
+
+        out.total_spent_cents += amount;
+        out.invoices.push_back(BuyerInvoiceRecord{
+            .receipt_id = PQgetvalue(res.result.get(), i, 0),
+            .event_type = PQgetvalue(res.result.get(), i, 1),
+            .seller_id = PQgetvalue(res.result.get(), i, 2),
+            .pack_id = PQgetvalue(res.result.get(), i, 3),
+            .pack_title = PQgetvalue(res.result.get(), i, 4),
+            .amount_cents = amount,
+            .download_count = dl_cnt,
+            .remaining_free_downloads = rem_free,
+            .created_at_utc = PQgetvalue(res.result.get(), i, 8),
+        });
+    }
+
+    release_connection(std::move(conn));
+    out.status = LedgerStatus::Ok;
     co_return out;
 }
 

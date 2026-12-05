@@ -103,12 +103,15 @@ asio::awaitable<HttpResponse> Router::dispatch(const HttpRequest& req) {
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 5> kRoutes = {{
+    static constexpr std::array<RouteEntry, 8> kRoutes = {{
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
         {http::verb::post, "/buy", &Router::handle_buy},
+        {http::verb::post, "/redownload", &Router::handle_redownload},
         {http::verb::post, "/relay/claim", &Router::handle_relay_claim},
         {http::verb::get, "/wallet/balance", &Router::handle_wallet_balance},
+        {http::verb::get, "/seller/sales", &Router::handle_seller_sales},
+        {http::verb::get, "/buyer/invoices", &Router::handle_buyer_invoices},
     }};
 
     const std::string_view path = strip_query(req.target());
@@ -229,15 +232,34 @@ asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
     const std::string fx_rate =
         payload.fx_rate_ngn.empty() ? config_.default_fx_rate_ngn : payload.fx_rate_ngn;
 
+    std::string pack_title = payload.pack_title;
+    if (pack_title.empty() && presence_) {
+        if (const auto looked_up = presence_->lookup_pack_title(payload.pack_id)) {
+            pack_title = *looked_up;
+        }
+    }
+
     const auto result = co_await ledger_db_.purchase_pack(
         payload.buyer_id,
         payload.seller_id,
         payload.pack_id,
         payload.amount_cents,
-        fx_rate);
+        fx_rate,
+        pack_title);
 
     switch (result.status) {
         case LedgerStatus::Ok:
+            if (presence_) {
+                presence_->notify_purchase_confirmed(
+                    "purchase",
+                    result.receipt.receipt_id,
+                    result.receipt.buyer_id,
+                    result.receipt.seller_id,
+                    result.receipt.pack_id,
+                    pack_title,
+                    result.receipt.amount_cents,
+                    1);
+            }
             co_return make_json_response(
                 http::status::ok,
                 req,
@@ -250,6 +272,65 @@ asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
         case LedgerStatus::InvalidInput:
             co_return make_error_response(
                 http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::InsufficientFunds:
+            co_return make_error_response(
+                http::status::payment_required, req, "insufficient_funds", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+}
+
+asio::awaitable<HttpResponse> Router::handle_redownload(const HttpRequest& req) {
+    RedownloadRequest payload{};
+    const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body());
+    if (parse_err) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_json",
+            "Malformed /redownload JSON body");
+    }
+
+    const std::string fx_rate =
+        payload.fx_rate_ngn.empty() ? config_.default_fx_rate_ngn : payload.fx_rate_ngn;
+
+    const auto result = co_await ledger_db_.redownload_pack(
+        payload.buyer_id,
+        payload.pack_id,
+        fx_rate);
+
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            if (presence_) {
+                presence_->notify_purchase_confirmed(
+                    "redownload",
+                    result.receipt.receipt_id,
+                    result.receipt.buyer_id,
+                    result.receipt.seller_id,
+                    result.receipt.pack_id,
+                    result.pack_title,
+                    result.fee_cents,
+                    result.download_count);
+            }
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                RedownloadResponse{
+                    .receipt_token = result.receipt,
+                    .download_count = result.download_count,
+                    .remaining_free_downloads = result.remaining_free_downloads,
+                    .fee_cents = result.fee_cents,
+                    .buyer_balance_cents = result.buyer_balance_cents,
+                    .seller_payable_cents = result.seller_payable_cents,
+                    .platform_fee_cents = result.platform_fee_cents,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::NotFound:
+            co_return make_error_response(
+                http::status::not_found, req, "receipt_not_found", result.error_message);
         case LedgerStatus::InsufficientFunds:
             co_return make_error_response(
                 http::status::payment_required, req, "insufficient_funds", result.error_message);
@@ -342,6 +423,69 @@ asio::awaitable<HttpResponse> Router::handle_wallet_balance(const HttpRequest& r
             .wallet_balance_cents = wallet.credit_balance_cents,
             .seller_payable_cents = payable.credit_balance_cents,
             .relay_earnings_cents = relay.credit_balance_cents,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_seller_sales(const HttpRequest& req) {
+    const std::string_view seller_id_sv = extract_query_param(req.target(), "seller_id");
+    if (seller_id_sv.empty() || seller_id_sv.size() > 64U || !is_valid_uuid(seller_id_sv)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "Missing or invalid seller_id query parameter");
+    }
+
+    const std::string seller_id(seller_id_sv);
+    const auto result = co_await ledger_db_.get_seller_sales(seller_id);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        SellerSalesResponse{
+            .seller_id = seller_id,
+            .total_gross_cents = result.total_gross_cents,
+            .total_seller_payable_cents = result.total_seller_payable_cents,
+            .sales = result.sales,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_buyer_invoices(const HttpRequest& req) {
+    const std::string_view buyer_id_sv = extract_query_param(req.target(), "buyer_id");
+    if (buyer_id_sv.empty() || buyer_id_sv.size() > 64U || !is_valid_uuid(buyer_id_sv)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "Missing or invalid buyer_id query parameter");
+    }
+
+    const std::string buyer_id(buyer_id_sv);
+    const auto result = co_await ledger_db_.get_buyer_invoices(buyer_id);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        BuyerInvoicesResponse{
+            .buyer_id = buyer_id,
+            .total_spent_cents = result.total_spent_cents,
+            .invoices = result.invoices,
         });
 }
 

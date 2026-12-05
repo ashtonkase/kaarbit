@@ -61,6 +61,16 @@ struct WsOutboundAnnouncePack {
     std::string artist;
     std::int64_t price_cents{1000};
     std::string file_name;
+    std::uint32_t file_count{1};
+};
+
+struct WsOutboundDownloadCompleted {
+    std::string type{"download_completed"};
+    std::string receipt_id;
+    std::string buyer_id;
+    std::string seller_id;
+    std::string pack_id;
+    std::string file_name;
 };
 
 struct PackManifestJson {
@@ -132,6 +142,7 @@ namespace {
 using wire_detail::ReceiptTokenJson;
 using wire_detail::WsInboundFrame;
 using wire_detail::WsOutboundAnnouncePack;
+using wire_detail::WsOutboundDownloadCompleted;
 using wire_detail::WsOutboundFindSeeder;
 using wire_detail::WsOutboundHeartbeat;
 using wire_detail::WsOutboundPublishRelayKey;
@@ -354,16 +365,40 @@ std::string generate_random_peer_id() {
     return format_uuid_128(raw);
 }
 
-bool find_wav_in_path(
+bool is_supported_media_extension(std::string_view ext_lower) noexcept {
+    static constexpr std::array<std::string_view, 13> kSupported = {
+        ".wav", ".flac", ".mp3", ".ogg", ".aac", ".m4a",
+        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm",
+    };
+    for (const auto candidate : kSupported) {
+        if (ext_lower == candidate) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string lowercase_extension(const std::filesystem::path& p) {
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return ext;
+}
+
+bool scan_media_files_in_path(
     const std::filesystem::path& input_path,
-    std::filesystem::path& out_wav_path,
+    std::vector<std::filesystem::path>& out_media_files,
+    std::filesystem::path& out_primary_path,
     std::string& out_file_name) {
+    out_media_files.clear();
     std::error_code ec;
     if (!std::filesystem::exists(input_path, ec)) {
         return false;
     }
     if (std::filesystem::is_regular_file(input_path, ec)) {
-        out_wav_path = input_path;
+        out_media_files.push_back(input_path);
+        out_primary_path = input_path;
         out_file_name = input_path.filename().string();
         return true;
     }
@@ -371,25 +406,28 @@ bool find_wav_in_path(
         return false;
     }
 
-    std::vector<std::filesystem::path> wavs;
-    for (const auto& entry : std::filesystem::directory_iterator(input_path, ec)) {
-        if (!entry.is_regular_file()) {
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(input_path, ec)) {
+        if (ec || !entry.is_regular_file(ec)) {
             continue;
         }
-        std::string ext = entry.path().extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        if (ext == ".wav") {
-            wavs.push_back(entry.path());
+        if (is_supported_media_extension(lowercase_extension(entry.path()))) {
+            out_media_files.push_back(entry.path());
         }
     }
-    if (wavs.empty()) {
+    if (out_media_files.empty()) {
         return false;
     }
-    std::sort(wavs.begin(), wavs.end());
-    out_wav_path = wavs.front();
-    out_file_name = out_wav_path.filename().string();
+    std::sort(out_media_files.begin(), out_media_files.end());
+
+    // Prefer the first .wav file as primary transfer/watermark asset, otherwise first media file.
+    out_primary_path = out_media_files.front();
+    for (const auto& candidate : out_media_files) {
+        if (lowercase_extension(candidate) == ".wav") {
+            out_primary_path = candidate;
+            break;
+        }
+    }
+    out_file_name = out_primary_path.filename().string();
     return true;
 }
 
@@ -590,28 +628,32 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                             break;
                         }
                     } else {
-                        // Direct Seller pull: deterministic DSP watermark with ReceiptID.
-                        const auto wm_path =
-                            eng->storage_dir() / "seller_watermarked" / (tok.pack_id + "_" + tok.receipt_id + ".wav");
-                        std::error_code ec;
-                        if (!std::filesystem::exists(wm_path, ec)) {
-                            const auto tmp_path = wm_path.string() + "." + remote_peer_id + ".tmp";
-                            if (!embed_wav_watermark(
-                                    seller_pack.source_wav_path,
-                                    tmp_path,
-                                    tok.receipt_id,
-                                    err)) {
-                                send_error_abort(dc_local, 500U, "Watermark embedding failed: " + err);
-                                break;
+                        if (lowercase_extension(seller_pack.source_wav_path) == ".wav") {
+                            // Direct Seller pull: deterministic DSP watermark with ReceiptID.
+                            const auto wm_path =
+                                eng->storage_dir() / "seller_watermarked" / (tok.pack_id + "_" + tok.receipt_id + ".wav");
+                            std::error_code ec;
+                            if (!std::filesystem::exists(wm_path, ec)) {
+                                const auto tmp_path = wm_path.string() + "." + remote_peer_id + ".tmp";
+                                if (!embed_wav_watermark(
+                                        seller_pack.source_wav_path,
+                                        tmp_path,
+                                        tok.receipt_id,
+                                        err)) {
+                                    send_error_abort(dc_local, 500U, "Watermark embedding failed: " + err);
+                                    break;
+                                }
+                                std::filesystem::rename(tmp_path, wm_path, ec);
+                                if (ec) {
+                                    std::filesystem::copy_file(
+                                        tmp_path, wm_path, std::filesystem::copy_options::overwrite_existing, ec);
+                                    std::filesystem::remove(tmp_path, ec);
+                                }
                             }
-                            std::filesystem::rename(tmp_path, wm_path, ec);
-                            if (ec) {
-                                std::filesystem::copy_file(
-                                    tmp_path, wm_path, std::filesystem::copy_options::overwrite_existing, ec);
-                                std::filesystem::remove(tmp_path, ec);
-                            }
+                            serving_file_path = wm_path;
+                        } else {
+                            serving_file_path = seller_pack.source_wav_path;
                         }
-                        serving_file_path = wm_path;
                         if (!build_manifest_from_file(
                                 serving_file_path,
                                 seller_pack.file_name,
@@ -909,10 +951,29 @@ void NodeEngine::shutdown() {
     }
 
     {
+        std::lock_guard lock(event_cb_mutex_);
+        event_cb_ = nullptr;
+        event_cb_user_data_ = nullptr;
+    }
+
+    {
         std::lock_guard lock(ws_mutex_);
         close_ws_locked();
     }
     ws_cv_.notify_all();
+}
+
+void NodeEngine::set_event_callback(CoreEventCb cb, void* user_data) {
+    std::lock_guard lock(event_cb_mutex_);
+    event_cb_ = cb;
+    event_cb_user_data_ = user_data;
+}
+
+int NodeEngine::connect_presence() {
+    if (stopping_.load(std::memory_order_acquire)) {
+        return -1;
+    }
+    return ensure_ws_connected() ? 0 : -2;
 }
 
 void NodeEngine::close_all_inbound_sessions() {
@@ -1163,6 +1224,20 @@ void NodeEngine::handle_ws_message(const std::string& raw_text) {
         return;
     }
 
+    if (msg.type == "purchase_confirmed" || msg.type == "download_completed") {
+        CoreEventCb cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard lock(event_cb_mutex_);
+            cb = event_cb_;
+            ud = event_cb_user_data_;
+        }
+        if (cb) {
+            cb(msg.type.c_str(), raw_text.c_str(), ud);
+        }
+        return;
+    }
+
     if (msg.type == "signal_error") {
         std::shared_ptr<OutboundAttempt> attempt;
         {
@@ -1367,11 +1442,13 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
         return -1;
     }
 
+    std::vector<std::filesystem::path> media_files;
     std::filesystem::path wav_path;
     std::string file_name;
-    if (!find_wav_in_path(folder_path, wav_path, file_name)) {
+    if (!scan_media_files_in_path(folder_path, media_files, wav_path, file_name)) {
         return -2;
     }
+    const auto file_count = static_cast<std::uint32_t>(media_files.size());
 
     // Persist or load deterministic per-pack canonical encryption key in seller storage.
     CanonicalKey key{};
@@ -1428,6 +1505,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .title = title,
             .artist = artist,
             .price_cents = price_cents,
+            .file_count = file_count,
+            .media_files = std::move(media_files),
             .canonical_key = key,
         };
         should_announce = store_open_;
@@ -1447,6 +1526,7 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .artist = artist,
             .price_cents = price_cents,
             .file_name = file_name,
+            .file_count = file_count,
         }));
     }
 
@@ -1476,6 +1556,7 @@ void NodeEngine::announce_all_seller_packs() {
             .artist = p.artist,
             .price_cents = p.price_cents,
             .file_name = p.file_name,
+            .file_count = p.file_count > 0U ? p.file_count : 1U,
         }));
     }
 }
@@ -2230,15 +2311,29 @@ int NodeEngine::buyer_pull_pack(
             return -12;
         }
 
-        // Locally embed Buyer's 128-bit ReceiptID watermark into the decrypted audio.
-        if (!embed_wav_watermark(plain_path, final_output_path, parsed_receipt.receipt_id, err)) {
-            std::error_code ec;
-            std::filesystem::remove(enc_path, ec);
-            std::filesystem::remove(plain_path, ec);
-            if (status_cb) {
-                status_cb(-13, err.c_str(), user_data);
+        if (lowercase_extension(final_output_path) == ".wav") {
+            // Locally embed Buyer's 128-bit ReceiptID watermark into the decrypted audio.
+            if (!embed_wav_watermark(plain_path, final_output_path, parsed_receipt.receipt_id, err)) {
+                std::error_code ec;
+                std::filesystem::remove(enc_path, ec);
+                std::filesystem::remove(plain_path, ec);
+                if (status_cb) {
+                    status_cb(-13, err.c_str(), user_data);
+                }
+                return -13;
             }
-            return -13;
+        } else {
+            std::error_code ec;
+            std::filesystem::create_directories(final_output_path.parent_path(), ec);
+            std::filesystem::copy_file(plain_path, final_output_path, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                std::filesystem::remove(enc_path, ec);
+                std::filesystem::remove(plain_path, ec);
+                if (status_cb) {
+                    status_cb(-13, ec.message().c_str(), user_data);
+                }
+                return -13;
+            }
         }
 
         std::error_code ec;
@@ -2255,6 +2350,18 @@ int NodeEngine::buyer_pull_pack(
             }
             return -14;
         }
+    }
+
+    // Notify Control Plane so both Seller and Buyer receive a live download_completed WS event.
+    if (ensure_ws_connected()) {
+        (void)send_ws_text(to_json(WsOutboundDownloadCompleted{
+            .type = "download_completed",
+            .receipt_id = parsed_receipt.receipt_id,
+            .buyer_id = parsed_receipt.buyer_id,
+            .seller_id = parsed_receipt.seller_id,
+            .pack_id = pack_id,
+            .file_name = completed_manifest.file_name,
+        }));
     }
 
     if (status_cb) {
