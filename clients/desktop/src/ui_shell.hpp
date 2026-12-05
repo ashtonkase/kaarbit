@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <imgui.h>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -13,11 +14,12 @@
 namespace desktop::ui {
 
 enum class ActiveTab {
-    Seller = 0,
-    Buyer = 1,
-    SalesInvoices = 2,
-    Relay = 3,
-    Inspector = 4
+    Storefront = 0,
+    MyLibrary = 1,
+    CreatorStudio = 2,
+    SalesInvoices = 3,
+    Relay = 4,
+    Inspector = 5
 };
 
 enum class BuyerMediaFilter {
@@ -26,15 +28,31 @@ enum class BuyerMediaFilter {
     Movies = 2
 };
 
-struct UiState {
-    ActiveTab active_tab{ActiveTab::Buyer};
-    Dx11TextureManager textures;
+enum class StoreSortMode {
+    TopRated = 0,
+    MostPopular = 1,
+    Newest = 2
+};
 
-    // Connection settings buffer
+struct UiFonts {
+    ImFont* body{nullptr};
+    ImFont* header{nullptr};
+    ImFont* title{nullptr};
+    ImFont* caption{nullptr};
+};
+
+struct UiState {
+    ActiveTab active_tab{ActiveTab::Storefront};
+    Dx11TextureManager textures;
+    UiFonts fonts{};
+    float dpi_scale{1.0F};
+
+    // Connection settings & Config modal buffers
     std::array<char, 256> server_url_buf{};
     std::array<char, 64> user_handle_buf{};
     std::array<char, 64> user_id_buf{};
     std::array<char, 512> storage_dir_buf{};
+    std::array<char, 512> download_dir_buf{};
     std::array<char, 128> dev_paddle_secret_buf{};
     bool show_settings_popup{false};
     bool open_config_modal{false};
@@ -42,7 +60,7 @@ struct UiState {
     bool settings_feedback_error{false};
     float copy_id_feedback_timer{0.0F};
 
-    // Seller form buffers
+    // Creator Studio (Seller) form buffers
     std::array<char, 64> pack_id_buf{};
     std::array<char, 512> folder_path_buf{};
     std::array<char, 128> title_buf{};
@@ -56,11 +74,29 @@ struct UiState {
     std::string seller_feedback;
     bool seller_feedback_error{false};
 
-    // Buyer filter, search & feedback
+    // Storefront filter, sort, search & detail view
     BuyerMediaFilter buyer_filter{BuyerMediaFilter::All};
+    StoreSortMode store_sort{StoreSortMode::TopRated};
+    bool trusted_only{false};
     std::array<char, 128> buyer_search_buf{};
+    std::string selected_detail_store_id;
+    std::string selected_detail_pack_id;
     std::string buyer_feedback;
     bool buyer_feedback_error{false};
+    bool dismiss_completed_pull_bar{false};
+    std::string last_pull_pack_seen;
+
+    // My Library state
+    std::string selected_library_pack_id; // empty = All Tracks
+    std::array<char, 128> library_search_buf{};
+    std::string library_feedback;
+    bool library_feedback_error{false};
+
+    // Now-Playing metadata for persistent bottom bar
+    std::string now_playing_pack_id;
+    std::string now_playing_pack_title;
+    std::string now_playing_artist;
+    bool now_playing_is_video{false};
 
     // Embedded Video Player UI state
     bool video_pane_open{false};
@@ -105,7 +141,8 @@ struct UiState {
     bool report_feedback_error{false};
 };
 
-void apply_kaarbit_dark_theme();
+void apply_kaarbit_dark_theme(float dpi_scale = 1.0F);
+void load_kaarbit_fonts(float dpi_scale, UiFonts& out_fonts);
 void init_ui_state(
     UiState& state,
     const DesktopController& controller,

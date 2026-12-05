@@ -1,6 +1,8 @@
 #include "win_dialogs.hpp"
 
 #include <ShObjIdl.h>
+#include <shellapi.h>
+#include <system_error>
 
 namespace desktop::ui {
 
@@ -143,6 +145,26 @@ bool pick_save_csv_dialog(HWND owner, std::filesystem::path& out_path) {
 
     dialog->Release();
     return ok;
+}
+
+bool open_folder_in_explorer(HWND owner, const std::filesystem::path& folder_path, std::string& out_error) {
+    if (folder_path.empty()) {
+        out_error = "Folder path is empty";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(folder_path, ec);
+    if (ec) {
+        out_error = "Failed to create folder: " + ec.message();
+        return false;
+    }
+    const std::string path_str = folder_path.string();
+    const HINSTANCE res = ShellExecuteA(owner, "open", path_str.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(res) <= 32) {
+        out_error = "Failed to open File Explorer (code " + std::to_string(reinterpret_cast<INT_PTR>(res)) + ")";
+        return false;
+    }
+    return true;
 }
 
 } // namespace desktop::ui

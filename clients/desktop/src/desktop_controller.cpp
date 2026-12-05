@@ -122,6 +122,59 @@ std::string short_id(const std::string& id) {
     return id.size() <= 8U ? id : id.substr(0, 8U);
 }
 
+bool is_ascii_digit_char(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+bool natural_less(std::string_view a, std::string_view b) noexcept {
+    std::size_t ia = 0;
+    std::size_t ib = 0;
+    while (ia < a.size() && ib < b.size()) {
+        if (is_ascii_digit_char(a[ia]) && is_ascii_digit_char(b[ib])) {
+            const std::size_t za = ia;
+            const std::size_t zb = ib;
+            while (ia < a.size() && a[ia] == '0') {
+                ++ia;
+            }
+            while (ib < b.size() && b[ib] == '0') {
+                ++ib;
+            }
+            const std::size_t da_start = ia;
+            const std::size_t db_start = ib;
+            while (ia < a.size() && is_ascii_digit_char(a[ia])) {
+                ++ia;
+            }
+            while (ib < b.size() && is_ascii_digit_char(b[ib])) {
+                ++ib;
+            }
+            const std::size_t da_len = ia - da_start;
+            const std::size_t db_len = ib - db_start;
+            if (da_len != db_len) {
+                return da_len < db_len;
+            }
+            for (std::size_t k = 0; k < da_len; ++k) {
+                if (a[da_start + k] != b[db_start + k]) {
+                    return a[da_start + k] < b[db_start + k];
+                }
+            }
+            const std::size_t total_a = ia - za;
+            const std::size_t total_b = ib - zb;
+            if (total_a != total_b) {
+                return total_a < total_b;
+            }
+            continue;
+        }
+        const char ca = static_cast<char>(std::tolower(static_cast<unsigned char>(a[ia])));
+        const char cb = static_cast<char>(std::tolower(static_cast<unsigned char>(b[ib])));
+        if (ca != cb) {
+            return ca < cb;
+        }
+        ++ia;
+        ++ib;
+    }
+    return a.size() < b.size();
+}
+
 } // namespace
 
 DesktopController::DesktopController() = default;
@@ -185,6 +238,45 @@ std::filesystem::path DesktopController::profile_dir_for(std::string_view profil
 
 std::filesystem::path DesktopController::profile_state_path(std::string_view profile_name) {
     return profile_dir_for(profile_name) / "state.json";
+}
+
+std::filesystem::path DesktopController::default_download_dir_for(std::string_view profile_name) {
+    return profile_dir_for(profile_name) / "downloads";
+}
+
+bool DesktopController::ensure_directory_writable(const std::filesystem::path& dir, std::string& out_error) {
+    if (dir.empty()) {
+        out_error = "Download directory path cannot be empty";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        out_error = "Cannot create download directory '" + dir.string() + "': " + ec.message();
+        return false;
+    }
+    if (!std::filesystem::is_directory(dir, ec)) {
+        out_error = "Download path is not a directory: " + dir.string();
+        return false;
+    }
+
+    const auto probe = dir / (".kaarbit_write_probe_" + generate_uuid_v4() + ".tmp");
+    {
+        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            out_error = "Download directory is not writable: " + dir.string();
+            return false;
+        }
+        ofs.put('1');
+        ofs.flush();
+        if (!ofs) {
+            std::filesystem::remove(probe, ec);
+            out_error = "Failed writing to download directory: " + dir.string();
+            return false;
+        }
+    }
+    std::filesystem::remove(probe, ec);
+    return true;
 }
 
 bool DesktopController::load_profile_state(
@@ -255,7 +347,7 @@ std::vector<PackMediaFile> DesktopController::scan_supported_media_files(const s
     }
 
     std::sort(files.begin(), files.end(), [](const PackMediaFile& a, const PackMediaFile& b) {
-        return a.relative_path < b.relative_path;
+        return natural_less(a.relative_path, b.relative_path);
     });
     return files;
 }
@@ -318,6 +410,17 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         has_loaded_state = load_profile_state(normalized.state_file_path, loaded_state, load_err);
     }
 
+    if (normalized.download_dir.empty()) {
+        if (has_loaded_state && !loaded_state.download_dir.empty()) {
+            normalized.download_dir = std::filesystem::path(loaded_state.download_dir);
+        } else {
+            normalized.download_dir = normalized.storage_dir / "downloads";
+        }
+    }
+
+    std::string dl_dir_err;
+    const bool dl_dir_writable = ensure_directory_writable(normalized.download_dir, dl_dir_err);
+
     ControlPlaneClient client(normalized.server_http_url);
     const std::string ws_url = client.derive_ws_url();
     const std::string storage_str = normalized.storage_dir.string();
@@ -328,6 +431,9 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         return false;
     }
     core_set_event_callback(node, &DesktopController::on_core_event, this);
+    if (dl_dir_writable) {
+        (void)core_set_download_dir(node, normalized.download_dir.string().c_str());
+    }
 
     {
         std::lock_guard lock(state_mu_);
@@ -347,6 +453,11 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         relay_stats_ = RelayStats{};
         store_icon_path_ = has_loaded_state ? std::filesystem::path(loaded_state.store_icon_path) : std::filesystem::path{};
         store_icon_b64_ = has_loaded_state ? loaded_state.store_icon_b64 : std::string{};
+        pack_meta_cache_.clear();
+    }
+
+    if (!dl_dir_writable) {
+        push_toast("error", "Download Directory Not Writable", dl_dir_err, 8.0F);
     }
 
     // Establish persistent WS connection best-effort so live purchase/download toasts arrive immediately.
@@ -436,15 +547,34 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
                 library_tracks_.push_back(LibraryTrack{
                     .pack_id = saved_tr.pack_id,
                     .file_name = saved_tr.file_name.empty() ? p.filename().string() : saved_tr.file_name,
+                    .relative_path = saved_tr.relative_path.empty()
+                        ? (saved_tr.file_name.empty() ? p.filename().generic_string() : saved_tr.file_name)
+                        : saved_tr.relative_path,
+                    .pack_title = saved_tr.pack_title,
+                    .artist = saved_tr.artist,
                     .full_path = p,
                     .size_bytes = saved_tr.size_bytes > 0ULL ? saved_tr.size_bytes : std::filesystem::file_size(p, stat_ec),
                     .is_video = is_video_extension(p),
                 });
+                if (!saved_tr.pack_id.empty() && (!saved_tr.pack_title.empty() || !saved_tr.artist.empty())) {
+                    auto& meta = pack_meta_cache_[saved_tr.pack_id];
+                    if (meta.title.empty()) {
+                        meta.title = saved_tr.pack_title;
+                    }
+                    if (meta.artist.empty()) {
+                        meta.artist = saved_tr.artist;
+                    }
+                }
                 existing_paths.insert(saved_tr.full_path);
             }
         }
         std::sort(library_tracks_.begin(), library_tracks_.end(), [](const LibraryTrack& a, const LibraryTrack& b) {
-            return a.file_name < b.file_name;
+            if (a.pack_id != b.pack_id) {
+                return a.pack_id < b.pack_id;
+            }
+            return natural_less(
+                a.relative_path.empty() ? a.file_name : a.relative_path,
+                b.relative_path.empty() ? b.file_name : b.relative_path);
         });
     }
 
@@ -508,6 +638,7 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
         snapshot.user_id = config_.user_id;
         snapshot.user_handle = config_.user_handle;
         snapshot.dev_paddle_secret = config_.dev_paddle_secret;
+        snapshot.download_dir = config_.download_dir.string();
         snapshot.store_icon_path = store_icon_path_.string();
         snapshot.store_icon_b64 = store_icon_b64_;
         snapshot.relay = PersistedRelayConfig{
@@ -537,6 +668,9 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
             snapshot.local_library.push_back(PersistedLibraryEntry{
                 .pack_id = tr.pack_id,
                 .file_name = tr.file_name,
+                .relative_path = tr.relative_path,
+                .pack_title = tr.pack_title,
+                .artist = tr.artist,
                 .full_path = tr.full_path.string(),
                 .size_bytes = tr.size_bytes,
             });
@@ -625,11 +759,47 @@ bool DesktopController::reset_profile(std::string& out_error) {
     }
 
     next_cfg.user_id = generate_uuid_v4();
+    next_cfg.download_dir = next_cfg.storage_dir / "downloads";
     if (!connect(next_cfg, out_error)) {
         return false;
     }
 
     set_status_banner("Profile '" + next_cfg.profile_name + "' wiped. Fresh User ID: " + short_id(next_cfg.user_id));
+    return true;
+}
+
+bool DesktopController::set_download_dir(const std::filesystem::path& dir, std::string& out_error) {
+    std::filesystem::path target = dir;
+    CoreNode* node = nullptr;
+    {
+        std::lock_guard lock(state_mu_);
+        if (target.empty()) {
+            target = config_.storage_dir / "downloads";
+        }
+        node = core_node_;
+    }
+
+    if (!ensure_directory_writable(target, out_error)) {
+        push_toast("error", "Download Directory Error", out_error, 8.0F);
+        return false;
+    }
+
+    if (node) {
+        const int rc = core_set_download_dir(node, target.string().c_str());
+        if (rc != 0) {
+            out_error = "Download directory is not writable (code " + std::to_string(rc) + ")";
+            push_toast("error", "Download Directory Error", out_error, 8.0F);
+            return false;
+        }
+    }
+
+    {
+        std::lock_guard lock(state_mu_);
+        config_.download_dir = target;
+    }
+    rescan_library();
+    save_profile_state_best_effort();
+    set_status_banner("Download directory set to " + target.string());
     return true;
 }
 
@@ -1217,14 +1387,42 @@ bool DesktopController::start_buy_and_pull(
     CoreNode* node = nullptr;
     ControlPlaneClient client;
     std::string buyer_id;
+    std::filesystem::path dl_dir;
     {
         std::lock_guard lock(state_mu_);
         node = core_node_;
         client = api_client_;
         buyer_id = config_.user_id;
+        dl_dir = config_.download_dir;
+        std::string resolved_title = pack_title;
+        std::string resolved_artist;
+        for (const auto& st : online_stores_) {
+            for (const auto& pk : st.packs) {
+                if (pk.pack_id == pack_id) {
+                    if (resolved_title.empty()) {
+                        resolved_title = pk.title;
+                    }
+                    resolved_artist = !pk.artist.empty() ? pk.artist : st.store_name;
+                    break;
+                }
+            }
+        }
+        if (!resolved_title.empty() || !resolved_artist.empty()) {
+            auto& meta = pack_meta_cache_[pack_id];
+            if (!resolved_title.empty()) {
+                meta.title = resolved_title;
+            }
+            if (!resolved_artist.empty()) {
+                meta.artist = resolved_artist;
+            }
+        }
     }
     if (!node) {
         out_error = "CoreNode is not connected";
+        return false;
+    }
+    if (!dl_dir.empty() && !ensure_directory_writable(dl_dir, out_error)) {
+        push_toast("error", "Download Folder Not Writable", out_error, 8.0F);
         return false;
     }
 
@@ -1343,14 +1541,26 @@ bool DesktopController::start_redownload_and_pull(
     CoreNode* node = nullptr;
     ControlPlaneClient client;
     std::string buyer_id;
+    std::filesystem::path dl_dir;
     {
         std::lock_guard lock(state_mu_);
         node = core_node_;
         client = api_client_;
         buyer_id = config_.user_id;
+        dl_dir = config_.download_dir;
+        for (const auto& inv : buyer_invoices_.invoices) {
+            if (inv.pack_id == pack_id && !inv.pack_title.empty()) {
+                pack_meta_cache_[pack_id].title = inv.pack_title;
+                break;
+            }
+        }
     }
     if (!node) {
         out_error = "CoreNode is not connected";
+        return false;
+    }
+    if (!dl_dir.empty() && !ensure_directory_writable(dl_dir, out_error)) {
+        push_toast("error", "Download Folder Not Writable", out_error, 8.0F);
         return false;
     }
 
@@ -1462,14 +1672,23 @@ bool DesktopController::start_trailer_pull(
     CoreNode* node = nullptr;
     ControlPlaneClient client;
     std::string buyer_id;
+    std::filesystem::path dl_dir;
     {
         std::lock_guard lock(state_mu_);
         node = core_node_;
         client = api_client_;
         buyer_id = config_.user_id;
+        dl_dir = config_.download_dir;
+        if (!pack_title.empty()) {
+            pack_meta_cache_[trailer_pack_id].title = pack_title;
+        }
     }
     if (!node) {
         out_error = "CoreNode is not connected";
+        return false;
+    }
+    if (!dl_dir.empty() && !ensure_directory_writable(dl_dir, out_error)) {
+        push_toast("error", "Download Folder Not Writable", out_error, 8.0F);
         return false;
     }
 
@@ -1884,33 +2103,133 @@ PullProgressState DesktopController::pull_progress() const {
 }
 
 void DesktopController::rescan_library() {
-    std::filesystem::path lib_dir;
+    std::filesystem::path dl_dir;
+    std::filesystem::path legacy_lib_dir;
+    std::unordered_map<std::string, PackMetaCacheEntry> meta_lookup;
     {
         std::lock_guard lock(state_mu_);
-        lib_dir = config_.storage_dir / "library";
+        dl_dir = config_.download_dir;
+        legacy_lib_dir = config_.storage_dir / "library";
+        meta_lookup = pack_meta_cache_;
+        for (const auto& tr : library_tracks_) {
+            if (!tr.pack_id.empty() && (!tr.pack_title.empty() || !tr.artist.empty())) {
+                auto& m = meta_lookup[tr.pack_id];
+                if (m.title.empty()) {
+                    m.title = tr.pack_title;
+                }
+                if (m.artist.empty()) {
+                    m.artist = tr.artist;
+                }
+            }
+        }
+        for (const auto& st : online_stores_) {
+            for (const auto& pk : st.packs) {
+                auto& m = meta_lookup[pk.pack_id];
+                if (m.title.empty() && !pk.title.empty()) {
+                    m.title = pk.title;
+                }
+                if (m.artist.empty()) {
+                    m.artist = !pk.artist.empty() ? pk.artist : st.store_name;
+                }
+            }
+        }
+        for (const auto& inv : buyer_invoices_.invoices) {
+            if (!inv.pack_id.empty() && !inv.pack_title.empty()) {
+                auto& m = meta_lookup[inv.pack_id];
+                if (m.title.empty()) {
+                    m.title = inv.pack_title;
+                }
+            }
+        }
+    }
+
+    std::vector<std::filesystem::path> roots;
+    if (!dl_dir.empty()) {
+        roots.push_back(dl_dir);
+    }
+    if (!legacy_lib_dir.empty() && legacy_lib_dir != dl_dir) {
+        roots.push_back(legacy_lib_dir);
     }
 
     std::vector<LibraryTrack> found;
+    std::unordered_set<std::string> seen_paths;
     std::error_code ec;
-    if (std::filesystem::exists(lib_dir, ec)) {
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(lib_dir, ec)) {
-            if (!entry.is_regular_file(ec) || !is_supported_media_file(entry.path())) {
+
+    for (const auto& root : roots) {
+        if (!std::filesystem::exists(root, ec) || !std::filesystem::is_directory(root, ec)) {
+            continue;
+        }
+        for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator();
+             it.increment(ec)) {
+            if (it->is_directory(ec)) {
+                const std::string dir_name = it->path().filename().string();
+                if (dir_name == ".part") {
+                    it.disable_recursion_pending();
+                }
                 continue;
             }
-            const auto sz = entry.file_size(ec);
-            std::string pack_id = entry.path().parent_path().filename().string();
+            if (!it->is_regular_file(ec) || !is_supported_media_file(it->path())) {
+                continue;
+            }
+            const std::string norm_full = it->path().lexically_normal().string();
+            if (!seen_paths.insert(norm_full).second) {
+                continue;
+            }
+
+            std::error_code rel_ec;
+            const auto rel = std::filesystem::relative(it->path(), root, rel_ec);
+            std::string pack_id;
+            std::string rel_track_path;
+            if (!rel_ec && !rel.empty()) {
+                auto seg_it = rel.begin();
+                if (seg_it != rel.end()) {
+                    pack_id = seg_it->string();
+                    ++seg_it;
+                    std::filesystem::path rest;
+                    for (; seg_it != rel.end(); ++seg_it) {
+                        rest /= *seg_it;
+                    }
+                    rel_track_path = rest.empty()
+                        ? it->path().filename().generic_string()
+                        : rest.generic_string();
+                }
+            }
+            if (pack_id.empty()) {
+                pack_id = it->path().parent_path().filename().string();
+            }
+            if (rel_track_path.empty()) {
+                rel_track_path = it->path().filename().generic_string();
+            }
+
+            const auto sz = it->file_size(ec);
+            std::string p_title;
+            std::string p_artist;
+            if (const auto mit = meta_lookup.find(pack_id); mit != meta_lookup.end()) {
+                p_title = mit->second.title;
+                p_artist = mit->second.artist;
+            }
+
             found.push_back(LibraryTrack{
                 .pack_id = std::move(pack_id),
-                .file_name = entry.path().filename().string(),
-                .full_path = entry.path(),
+                .file_name = it->path().filename().string(),
+                .relative_path = std::move(rel_track_path),
+                .pack_title = std::move(p_title),
+                .artist = std::move(p_artist),
+                .full_path = it->path(),
                 .size_bytes = ec ? 0ULL : sz,
-                .is_video = is_video_extension(entry.path()),
+                .is_video = is_video_extension(it->path()),
             });
         }
     }
 
     std::sort(found.begin(), found.end(), [](const LibraryTrack& a, const LibraryTrack& b) {
-        return a.file_name < b.file_name;
+        if (a.pack_id != b.pack_id) {
+            return a.pack_id < b.pack_id;
+        }
+        return natural_less(
+            a.relative_path.empty() ? a.file_name : a.relative_path,
+            b.relative_path.empty() ? b.file_name : b.relative_path);
     });
 
     std::lock_guard lock(state_mu_);

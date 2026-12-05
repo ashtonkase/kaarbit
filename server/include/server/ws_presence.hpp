@@ -38,6 +38,8 @@ struct OnlinePackInfo {
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
+    std::int64_t announced_at_unix{0};
 };
 
 struct OnlineStoreInfo {
@@ -50,6 +52,8 @@ struct OnlineStoreInfo {
     std::string reputation_tag{"New Seller"};
     double avg_rating{0.0};
     std::int32_t rating_count{0};
+    std::int32_t verified_sales_count{0};
+    std::int64_t newest_pack_unix{0};
     std::vector<OnlinePackInfo> packs;
 };
 
@@ -91,6 +95,8 @@ struct PackSeederInfo {
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
+    std::int64_t announced_at_unix{0};
 };
 
 class WsSession;

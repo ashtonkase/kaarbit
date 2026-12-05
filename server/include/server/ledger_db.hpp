@@ -167,6 +167,7 @@ struct SellerReputationInfo {
     double avg_rating{0.0};
     std::int32_t rating_count{0};
     std::int32_t open_report_count{0};
+    std::int32_t verified_sales_count{0};
     bool is_banned{false};
 };
 

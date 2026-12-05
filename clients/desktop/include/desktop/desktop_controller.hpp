@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -24,6 +25,7 @@ struct DesktopConfig {
     std::string user_id;
     std::string user_handle{"Creator"};
     std::filesystem::path storage_dir;
+    std::filesystem::path download_dir;
     std::string profile_name{"default"};
     std::filesystem::path state_file_path;
     std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
@@ -56,6 +58,8 @@ public:
     static std::string sanitize_profile_name(std::string_view profile_name);
     static std::filesystem::path profile_dir_for(std::string_view profile_name);
     static std::filesystem::path profile_state_path(std::string_view profile_name);
+    static std::filesystem::path default_download_dir_for(std::string_view profile_name);
+    static bool ensure_directory_writable(const std::filesystem::path& dir, std::string& out_error);
     static bool load_profile_state(
         const std::filesystem::path& state_path,
         PersistedProfileState& out_state,
@@ -67,6 +71,7 @@ public:
     void disconnect();
     bool save_profile_state(std::string& out_error) const;
     bool reset_profile(std::string& out_error);
+    bool set_download_dir(const std::filesystem::path& dir, std::string& out_error);
 
     DesktopConfig config() const;
     bool is_server_connected() const noexcept {
@@ -223,6 +228,11 @@ private:
     std::atomic<bool> force_refresh_ledger_{false};
     std::filesystem::path store_icon_path_;
     std::string store_icon_b64_;
+    struct PackMetaCacheEntry {
+        std::string title;
+        std::string artist;
+    };
+    std::unordered_map<std::string, PackMetaCacheEntry> pack_meta_cache_;
 
     mutable std::mutex pull_mu_;
     std::condition_variable pull_cv_;

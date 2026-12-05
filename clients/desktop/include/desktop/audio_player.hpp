@@ -37,6 +37,7 @@ public:
     bool play();
     void pause();
     void stop();
+    bool seek(float seconds);
     void set_volume(float volume);
 
     PlaybackStatus status() const;

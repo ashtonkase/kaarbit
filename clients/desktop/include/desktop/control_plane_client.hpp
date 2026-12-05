@@ -27,7 +27,9 @@ public:
         std::vector<OnlineStoreEntry>& out_stores,
         std::string& out_error,
         const std::string& media_type = {},
-        const std::string& search_query = {}) const;
+        const std::string& search_query = {},
+        const std::string& sort = {},
+        bool trusted_only = false) const;
 
     bool publish_pack(
         const PublishPackApiRequest& req,

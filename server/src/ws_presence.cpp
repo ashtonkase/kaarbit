@@ -67,6 +67,7 @@ struct WsInboundMessage {
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
     SignedReceiptToken receipt_token{};
 };
 
@@ -545,6 +546,13 @@ private:
             const std::int64_t effective_price = msg.is_trailer
                 ? (msg.price_cents >= 0 ? msg.price_cents : 0)
                 : (msg.price_cents > 0 ? msg.price_cents : 1000);
+            std::vector<std::string> tracks;
+            if (!msg.track_names.empty()) {
+                tracks.reserve(std::min<std::size_t>(msg.track_names.size(), 200U));
+                for (std::size_t idx = 0; idx < msg.track_names.size() && idx < 200U; ++idx) {
+                    tracks.push_back(msg.track_names[idx]);
+                }
+            }
             const OnlinePackInfo meta{
                 .pack_id = msg.pack_id,
                 .title = msg.title,
@@ -556,6 +564,8 @@ private:
                 .price_cents = effective_price,
                 .file_name = msg.file_name,
                 .file_count = msg.file_count > 0U ? msg.file_count : 1U,
+                .track_names = std::move(tracks),
+                .announced_at_unix = unix_now_seconds(),
             };
             presence_->announce_pack(msg.pack_id, active_peer, role, meta);
             enqueue_text(to_json_string(WsAckMessage{
@@ -887,6 +897,7 @@ void PresenceService::populate_store_packs_locked(
     std::string_view media_type_filter,
     std::string_view search_query) const {
     store.packs.clear();
+    std::int64_t max_announced = store.last_heartbeat_unix;
     const std::string filter_upper = to_upper_ascii(media_type_filter);
     for (const auto& [pack_id, entries] : pack_seeders_) {
         for (const auto& entry : entries) {
@@ -912,6 +923,7 @@ void PresenceService::populate_store_packs_locked(
                         break;
                     }
                 }
+                max_announced = std::max(max_announced, entry.announced_at_unix);
                 store.packs.push_back(OnlinePackInfo{
                     .pack_id = pack_id,
                     .title = effective_title,
@@ -923,11 +935,14 @@ void PresenceService::populate_store_packs_locked(
                     .price_cents = entry.price_cents > 0 ? entry.price_cents : 1000,
                     .file_name = entry.file_name,
                     .file_count = entry.file_count > 0U ? entry.file_count : 1U,
+                    .track_names = entry.track_names,
+                    .announced_at_unix = entry.announced_at_unix,
                 });
                 break;
             }
         }
     }
+    store.newest_pack_unix = max_announced;
 }
 
 asio::awaitable<OnlineStoresResult> PresenceService::list_online_stores(
@@ -1368,6 +1383,12 @@ void PresenceService::announce_pack(
             if (metadata.file_count > 0U) {
                 entry.file_count = metadata.file_count;
             }
+            if (!metadata.track_names.empty()) {
+                entry.track_names = metadata.track_names;
+            }
+            if (metadata.announced_at_unix > 0) {
+                entry.announced_at_unix = metadata.announced_at_unix;
+            }
             return;
         }
     }
@@ -1385,6 +1406,8 @@ void PresenceService::announce_pack(
             : (metadata.price_cents > 0 ? metadata.price_cents : 1000),
         .file_name = metadata.file_name,
         .file_count = metadata.file_count > 0U ? metadata.file_count : 1U,
+        .track_names = metadata.track_names,
+        .announced_at_unix = metadata.announced_at_unix > 0 ? metadata.announced_at_unix : unix_now_seconds(),
     });
 }
 

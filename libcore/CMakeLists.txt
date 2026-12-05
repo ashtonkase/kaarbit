@@ -6,6 +6,7 @@ find_package(unofficial-sodium CONFIG REQUIRED)
 add_library(libcore STATIC
     src/p2p_session.cpp
     src/chunk_store.cpp
+    src/pack_bundle.cpp
     src/watermark.cpp
     src/c_abi.cpp
 )

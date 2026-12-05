@@ -21,6 +21,7 @@ typedef void (*CoreEventCb)(const char* event_type, const char* json_payload, vo
 CoreNode* core_create(const char* control_plane_ws_url, const char* auth_jwt, const char* storage_dir);
 void      core_destroy(CoreNode* node);
 void      core_set_event_callback(CoreNode* node, CoreEventCb cb, void* user_data);
+int       core_set_download_dir(CoreNode* node, const char* download_dir);
 int       core_connect_presence(CoreNode* node);
 
 // Seller Mode (PC Only)

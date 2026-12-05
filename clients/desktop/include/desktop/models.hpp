@@ -39,6 +39,8 @@ struct OnlinePackEntry {
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
+    std::int64_t announced_at_unix{0};
 };
 
 struct OnlineStoreEntry {
@@ -51,6 +53,8 @@ struct OnlineStoreEntry {
     std::string reputation_tag{"New Seller"};
     double avg_rating{0.0};
     std::int32_t rating_count{0};
+    std::int32_t verified_sales_count{0};
+    std::int64_t newest_pack_unix{0};
     std::vector<OnlinePackEntry> packs;
 };
 
@@ -212,6 +216,7 @@ struct SellerReputationDto {
     double avg_rating{0.0};
     std::int32_t rating_count{0};
     std::int32_t open_report_count{0};
+    std::int32_t verified_sales_count{0};
     bool is_banned{false};
 };
 
@@ -296,6 +301,9 @@ struct PersistedRelayConfig {
 struct PersistedLibraryEntry {
     std::string pack_id;
     std::string file_name;
+    std::string relative_path;
+    std::string pack_title;
+    std::string artist;
     std::string full_path;
     std::uint64_t size_bytes{0};
 };
@@ -306,6 +314,7 @@ struct PersistedProfileState {
     std::string user_id;
     std::string user_handle{"Creator"};
     std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
+    std::string download_dir;
     std::string store_icon_path;
     std::string store_icon_b64;
     PersistedRelayConfig relay{};
@@ -344,6 +353,9 @@ struct PullProgressState {
 struct LibraryTrack {
     std::string pack_id;
     std::string file_name;
+    std::string relative_path;
+    std::string pack_title;
+    std::string artist;
     std::filesystem::path full_path;
     std::uint64_t size_bytes{0};
     bool is_video{false};

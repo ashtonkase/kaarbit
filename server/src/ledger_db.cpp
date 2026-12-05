@@ -2469,7 +2469,8 @@ asio::awaitable<SellerReputationInfo> LedgerDb::get_seller_reputation(std::strin
         "  (SELECT COALESCE(ROUND(AVG(stars)::numeric, 2), 0)::text FROM user_ratings WHERE seller_id = $1::uuid), "
         "  (SELECT COUNT(*)::int FROM abuse_reports WHERE target_user_id = $1::uuid AND status = 'OPEN'), "
         "  EXISTS (SELECT 1 FROM user_bans WHERE user_id = $1::uuid AND active = TRUE "
-        "          AND (expires_at IS NULL OR expires_at > NOW()))",
+        "          AND (expires_at IS NULL OR expires_at > NOW())), "
+        "  (SELECT COUNT(*)::int FROM receipts WHERE seller_id = $1::uuid AND is_trailer = FALSE)",
         {PgParam::text(seller_id)});
 
     if (q.ok && PQntuples(q.result.get()) > 0) {
@@ -2479,6 +2480,8 @@ asio::awaitable<SellerReputationInfo> LedgerDb::get_seller_reputation(std::strin
         info.open_report_count = static_cast<std::int32_t>(
             parse_i64(pg_cell_str(q.result.get(), 0, 2)).value_or(0));
         info.is_banned = (pg_cell_str(q.result.get(), 0, 3) == "t");
+        info.verified_sales_count = static_cast<std::int32_t>(
+            parse_i64(pg_cell_str(q.result.get(), 0, 4)).value_or(0));
         info.reputation_tag = compute_reputation_tag(
             info.is_banned, info.open_report_count, info.avg_rating, info.rating_count);
     }

@@ -359,6 +359,22 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
     }
     const std::string search_decoded = url_decode(q_sv);
 
+    const std::string sort_raw = url_decode(extract_query_param(req.target(), "sort"));
+    const std::string sort_norm = to_upper_ascii(sort_raw);
+    if (!sort_norm.empty() &&
+        sort_norm != "TOP_RATED" &&
+        sort_norm != "MOST_POPULAR" &&
+        sort_norm != "NEWEST") {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "sort query parameter must be top_rated, most_popular, or newest");
+    }
+
+    const std::string trusted_raw = to_upper_ascii(url_decode(extract_query_param(req.target(), "trusted_only")));
+    const bool trusted_only = (trusted_raw == "1" || trusted_raw == "TRUE");
+
     auto result = co_await presence_->list_online_stores(media_type_norm, search_decoded);
     if (!result.ok) {
         co_return make_error_response(
@@ -388,7 +404,54 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
             result.stores[i].reputation_tag = reps[i].reputation_tag;
             result.stores[i].avg_rating = reps[i].avg_rating;
             result.stores[i].rating_count = reps[i].rating_count;
+            result.stores[i].verified_sales_count = reps[i].verified_sales_count;
         }
+    }
+
+    if (trusted_only) {
+        result.stores.erase(
+            std::remove_if(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& st) {
+                return st.reputation_tag != "Trusted";
+            }),
+            result.stores.end());
+    }
+
+    if (sort_norm == "TOP_RATED") {
+        std::sort(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& a, const OnlineStoreInfo& b) {
+            if (a.avg_rating != b.avg_rating) {
+                return a.avg_rating > b.avg_rating;
+            }
+            if (a.rating_count != b.rating_count) {
+                return a.rating_count > b.rating_count;
+            }
+            if (a.verified_sales_count != b.verified_sales_count) {
+                return a.verified_sales_count > b.verified_sales_count;
+            }
+            return a.newest_pack_unix > b.newest_pack_unix;
+        });
+    } else if (sort_norm == "MOST_POPULAR") {
+        std::sort(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& a, const OnlineStoreInfo& b) {
+            if (a.verified_sales_count != b.verified_sales_count) {
+                return a.verified_sales_count > b.verified_sales_count;
+            }
+            if (a.rating_count != b.rating_count) {
+                return a.rating_count > b.rating_count;
+            }
+            if (a.avg_rating != b.avg_rating) {
+                return a.avg_rating > b.avg_rating;
+            }
+            return a.newest_pack_unix > b.newest_pack_unix;
+        });
+    } else if (sort_norm == "NEWEST") {
+        std::sort(result.stores.begin(), result.stores.end(), [](const OnlineStoreInfo& a, const OnlineStoreInfo& b) {
+            if (a.newest_pack_unix != b.newest_pack_unix) {
+                return a.newest_pack_unix > b.newest_pack_unix;
+            }
+            if (a.last_heartbeat_unix != b.last_heartbeat_unix) {
+                return a.last_heartbeat_unix > b.last_heartbeat_unix;
+            }
+            return a.avg_rating > b.avg_rating;
+        });
     }
 
     co_return make_json_response(

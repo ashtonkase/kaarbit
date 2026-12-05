@@ -1,6 +1,7 @@
 #include "p2p_session.hpp"
 
 #include "chunk_store.hpp"
+#include "pack_bundle.hpp"
 #include "protocol.hpp"
 #include "watermark.hpp"
 
@@ -68,6 +69,7 @@ struct WsOutboundAnnouncePack {
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
 };
 
 struct WsOutboundDownloadCompleted {
@@ -378,9 +380,9 @@ std::string generate_random_peer_id() {
 }
 
 bool is_supported_media_extension(std::string_view ext_lower) noexcept {
-    static constexpr std::array<std::string_view, 13> kSupported = {
+    static constexpr std::array<std::string_view, 14> kSupported = {
         ".wav", ".flac", ".mp3", ".ogg", ".aac", ".m4a",
-        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm",
+        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm", ".avi",
     };
     for (const auto candidate : kSupported) {
         if (ext_lower == candidate) {
@@ -406,16 +408,19 @@ bool is_video_extension(std::string_view ext_lower) noexcept {
 bool scan_media_files_in_path(
     const std::filesystem::path& input_path,
     std::vector<std::filesystem::path>& out_media_files,
+    std::vector<std::string>& out_rel_paths,
     std::filesystem::path& out_primary_path,
     std::string& out_file_name,
     std::string_view preferred_media_type = "MUSIC") {
     out_media_files.clear();
+    out_rel_paths.clear();
     std::error_code ec;
     if (!std::filesystem::exists(input_path, ec)) {
         return false;
     }
     if (std::filesystem::is_regular_file(input_path, ec)) {
         out_media_files.push_back(input_path);
+        out_rel_paths.push_back(input_path.filename().generic_string());
         out_primary_path = input_path;
         out_file_name = input_path.filename().string();
         return true;
@@ -424,18 +429,41 @@ bool scan_media_files_in_path(
         return false;
     }
 
+    struct ScannedItem {
+        std::filesystem::path full_path;
+        std::string rel_path;
+    };
+    std::vector<ScannedItem> items;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(input_path, ec)) {
         if (ec || !entry.is_regular_file(ec)) {
             continue;
         }
         if (is_supported_media_extension(lowercase_extension(entry.path()))) {
-            out_media_files.push_back(entry.path());
+            std::error_code rel_ec;
+            const auto rel = std::filesystem::relative(entry.path(), input_path, rel_ec);
+            std::string rel_str = rel_ec ? entry.path().filename().generic_string() : rel.generic_string();
+            if (rel_str.empty()) {
+                rel_str = entry.path().filename().generic_string();
+            }
+            items.push_back(ScannedItem{
+                .full_path = entry.path(),
+                .rel_path = std::move(rel_str),
+            });
         }
     }
-    if (out_media_files.empty()) {
+    if (items.empty()) {
         return false;
     }
-    std::sort(out_media_files.begin(), out_media_files.end());
+    std::sort(items.begin(), items.end(), [](const ScannedItem& a, const ScannedItem& b) {
+        return natural_less(a.rel_path, b.rel_path);
+    });
+
+    out_media_files.reserve(items.size());
+    out_rel_paths.reserve(items.size());
+    for (auto& item : items) {
+        out_media_files.push_back(std::move(item.full_path));
+        out_rel_paths.push_back(std::move(item.rel_path));
+    }
 
     // Prefer a video file when media_type == "MOVIE", otherwise prefer .wav.
     out_primary_path = out_media_files.front();
@@ -619,6 +647,10 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                     serving_as_relay = false;
                     relay_max_kbps = 0;
 
+                    const bool is_multifile = seller_pack.media_files.size() > 1U;
+                    const std::string manifest_file_name =
+                        is_multifile ? (tok.pack_id + ".karbpack") : seller_pack.file_name;
+
                     if (buyer_wants_canonical) {
                         const auto enc_path =
                             eng->storage_dir() / "seller_canonical" / (tok.pack_id + ".canonical.enc");
@@ -626,13 +658,42 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                         {
                             std::lock_guard prep_lock(eng->canonical_prep_mutex());
                             if (!std::filesystem::exists(enc_path, ec)) {
+                                std::filesystem::path plain_source = seller_pack.source_wav_path;
+                                std::filesystem::path temp_bundle;
+                                if (is_multifile) {
+                                    temp_bundle = enc_path.string() + "." + tok.receipt_id + ".bundle.tmp";
+                                    std::vector<BundleInputEntry> entries;
+                                    entries.reserve(seller_pack.media_files.size());
+                                    for (std::size_t idx = 0; idx < seller_pack.media_files.size(); ++idx) {
+                                        const std::string rel = (idx < seller_pack.media_rel_paths.size() &&
+                                                                 !seller_pack.media_rel_paths[idx].empty())
+                                            ? seller_pack.media_rel_paths[idx]
+                                            : seller_pack.media_files[idx].filename().generic_string();
+                                        entries.push_back(BundleInputEntry{
+                                            .source_path = seller_pack.media_files[idx],
+                                            .relative_path = rel,
+                                        });
+                                    }
+                                    if (!pack_files_to_bundle(entries, temp_bundle, err)) {
+                                        std::filesystem::remove(temp_bundle, ec);
+                                        send_error_abort(dc_local, 500U, "Multi-file bundle failed: " + err);
+                                        break;
+                                    }
+                                    plain_source = temp_bundle;
+                                }
+
                                 const auto tmp_path = enc_path.string() + "." + tok.receipt_id + ".tmp";
-                                if (!encrypt_canonical_blob(
-                                        seller_pack.source_wav_path,
-                                        tmp_path,
-                                        tok.pack_id,
-                                        seller_pack.canonical_key,
-                                        err)) {
+                                const bool enc_ok = encrypt_canonical_blob(
+                                    plain_source,
+                                    tmp_path,
+                                    tok.pack_id,
+                                    seller_pack.canonical_key,
+                                    err);
+                                if (!temp_bundle.empty()) {
+                                    std::filesystem::remove(temp_bundle, ec);
+                                }
+                                if (!enc_ok) {
+                                    std::filesystem::remove(tmp_path, ec);
                                     send_error_abort(dc_local, 500U, "Canonical encryption failed: " + err);
                                     break;
                                 }
@@ -647,8 +708,72 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                         serving_file_path = enc_path;
                         if (!build_manifest_from_file(
                                 serving_file_path,
-                                seller_pack.file_name,
+                                manifest_file_name,
                                 p2p::FLAG_IS_RELAY_CANONICAL,
+                                active_manifest,
+                                err)) {
+                            send_error_abort(dc_local, 500U, "Manifest build failed: " + err);
+                            break;
+                        }
+                    } else if (is_multifile) {
+                        const auto wm_bundle_path =
+                            eng->storage_dir() / "seller_watermarked" / (tok.pack_id + "_" + tok.receipt_id + ".karbpack");
+                        std::error_code ec;
+                        if (!std::filesystem::exists(wm_bundle_path, ec)) {
+                            const auto tmp_dir =
+                                eng->storage_dir() / "seller_watermarked" / ("tmp_" + tok.pack_id + "_" + tok.receipt_id + "_" + remote_peer_id);
+                            std::filesystem::create_directories(tmp_dir, ec);
+                            std::vector<std::filesystem::path> temp_wm_files;
+                            std::vector<BundleInputEntry> entries;
+                            entries.reserve(seller_pack.media_files.size());
+                            bool prep_ok = true;
+                            for (std::size_t idx = 0; idx < seller_pack.media_files.size(); ++idx) {
+                                const auto& src = seller_pack.media_files[idx];
+                                const std::string rel = (idx < seller_pack.media_rel_paths.size() &&
+                                                         !seller_pack.media_rel_paths[idx].empty())
+                                    ? seller_pack.media_rel_paths[idx]
+                                    : src.filename().generic_string();
+                                if (lowercase_extension(src) == ".wav") {
+                                    const auto wm_track = tmp_dir / (std::to_string(idx) + ".wav");
+                                    if (!embed_wav_watermark(src, wm_track, tok.receipt_id, err)) {
+                                        prep_ok = false;
+                                        break;
+                                    }
+                                    temp_wm_files.push_back(wm_track);
+                                    entries.push_back(BundleInputEntry{
+                                        .source_path = wm_track,
+                                        .relative_path = rel,
+                                    });
+                                } else {
+                                    entries.push_back(BundleInputEntry{
+                                        .source_path = src,
+                                        .relative_path = rel,
+                                    });
+                                }
+                            }
+
+                            const auto tmp_bundle = wm_bundle_path.string() + "." + remote_peer_id + ".tmp";
+                            if (prep_ok) {
+                                prep_ok = pack_files_to_bundle(entries, tmp_bundle, err);
+                            }
+                            std::filesystem::remove_all(tmp_dir, ec);
+                            if (!prep_ok) {
+                                std::filesystem::remove(tmp_bundle, ec);
+                                send_error_abort(dc_local, 500U, "Multi-file watermark bundle failed: " + err);
+                                break;
+                            }
+                            std::filesystem::rename(tmp_bundle, wm_bundle_path, ec);
+                            if (ec) {
+                                std::filesystem::copy_file(
+                                    tmp_bundle, wm_bundle_path, std::filesystem::copy_options::overwrite_existing, ec);
+                                std::filesystem::remove(tmp_bundle, ec);
+                            }
+                        }
+                        serving_file_path = wm_bundle_path;
+                        if (!build_manifest_from_file(
+                                serving_file_path,
+                                manifest_file_name,
+                                p2p::FLAG_NONE,
                                 active_manifest,
                                 err)) {
                             send_error_abort(dc_local, 500U, "Manifest build failed: " + err);
@@ -683,7 +808,7 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                         }
                         if (!build_manifest_from_file(
                                 serving_file_path,
-                                seller_pack.file_name,
+                                manifest_file_name,
                                 p2p::FLAG_NONE,
                                 active_manifest,
                                 err)) {
@@ -994,6 +1119,39 @@ void NodeEngine::set_event_callback(CoreEventCb cb, void* user_data) {
     std::lock_guard lock(event_cb_mutex_);
     event_cb_ = cb;
     event_cb_user_data_ = user_data;
+}
+
+int NodeEngine::set_download_dir(const std::filesystem::path& download_dir) {
+    if (download_dir.empty()) {
+        std::lock_guard lock(state_mutex_);
+        download_dir_.clear();
+        return 0;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(download_dir, ec);
+    if (ec) {
+        return -1;
+    }
+
+    const auto probe = download_dir / (".kaarbit_write_probe_" + generate_random_peer_id() + ".tmp");
+    {
+        std::ofstream ofs(probe, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            return -2;
+        }
+        ofs.put('1');
+        ofs.flush();
+        if (!ofs) {
+            std::filesystem::remove(probe, ec);
+            return -2;
+        }
+    }
+    std::filesystem::remove(probe, ec);
+
+    std::lock_guard lock(state_mutex_);
+    download_dir_ = download_dir;
+    return 0;
 }
 
 int NodeEngine::connect_presence() {
@@ -1518,15 +1676,21 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
     }
 
     std::vector<std::filesystem::path> media_files;
+    std::vector<std::string> media_rel_paths;
     std::filesystem::path wav_path;
     std::string file_name;
-    if (!scan_media_files_in_path(folder_path, media_files, wav_path, file_name, media_type)) {
+    if (!scan_media_files_in_path(folder_path, media_files, media_rel_paths, wav_path, file_name, media_type)) {
         return -2;
     }
     if (title.empty()) {
         title = file_name;
     }
     const auto file_count = static_cast<std::uint32_t>(media_files.size());
+    std::vector<std::string> announced_tracks;
+    announced_tracks.reserve(std::min<std::size_t>(media_rel_paths.size(), 200U));
+    for (std::size_t idx = 0; idx < media_rel_paths.size() && idx < 200U; ++idx) {
+        announced_tracks.push_back(media_rel_paths[idx]);
+    }
 
     // Persist or load deterministic per-pack canonical encryption key in seller storage.
     CanonicalKey key{};
@@ -1571,6 +1735,7 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .price_cents = price_cents,
             .file_count = file_count,
             .media_files = std::move(media_files),
+            .media_rel_paths = std::move(media_rel_paths),
             .canonical_key = key,
         };
         should_announce = store_open_;
@@ -1595,6 +1760,7 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .price_cents = price_cents,
             .file_name = file_name,
             .file_count = file_count,
+            .track_names = std::move(announced_tracks),
         }));
     }
 
@@ -1616,6 +1782,11 @@ void NodeEngine::announce_all_seller_packs() {
         }
     }
     auto announce_one = [this](const MountedPack& p) {
+        std::vector<std::string> tracks;
+        tracks.reserve(std::min<std::size_t>(p.media_rel_paths.size(), 200U));
+        for (std::size_t idx = 0; idx < p.media_rel_paths.size() && idx < 200U; ++idx) {
+            tracks.push_back(p.media_rel_paths[idx]);
+        }
         (void)send_ws_text(to_json(WsOutboundPublishRelayKey{
             .type = "publish_relay_key",
             .pack_id = p.pack_id,
@@ -1634,6 +1805,7 @@ void NodeEngine::announce_all_seller_packs() {
             .price_cents = p.price_cents,
             .file_name = p.file_name,
             .file_count = p.file_count > 0U ? p.file_count : 1U,
+            .track_names = std::move(tracks),
         }));
     };
     // Announce trailers FIRST so Control Plane's mandatory MOVIE trailer check passes.
@@ -1999,7 +2171,46 @@ int NodeEngine::buyer_pull_pack(
         return -3;
     }
 
-    const auto session_dir = storage_dir_ / "downloads" / (pack_id + "_" + parsed_receipt.receipt_id);
+    std::filesystem::path active_download_dir;
+    {
+        std::lock_guard lock(state_mutex_);
+        active_download_dir = download_dir_;
+    }
+
+    std::filesystem::path session_dir;
+    std::filesystem::path pack_output_dir;
+    if (active_download_dir.empty()) {
+        session_dir = storage_dir_ / "downloads" / (pack_id + "_" + parsed_receipt.receipt_id);
+        pack_output_dir = storage_dir_ / "library" / pack_id;
+    } else {
+        std::error_code dir_ec;
+        std::filesystem::create_directories(active_download_dir, dir_ec);
+        if (dir_ec) {
+            const std::string err_msg = "Download directory is not writable: " + dir_ec.message();
+            if (status_cb) {
+                status_cb(-6, err_msg.c_str(), user_data);
+            }
+            return -6;
+        }
+        const auto probe_path =
+            active_download_dir / (".kaarbit_dl_probe_" + parsed_receipt.receipt_id + ".tmp");
+        {
+            std::ofstream pfs(probe_path, std::ios::binary | std::ios::trunc);
+            if (!pfs) {
+                const std::string err_msg =
+                    "Download directory is not writable: " + active_download_dir.string();
+                if (status_cb) {
+                    status_cb(-6, err_msg.c_str(), user_data);
+                }
+                return -6;
+            }
+        }
+        std::filesystem::remove(probe_path, dir_ec);
+
+        session_dir = active_download_dir / ".part" / (pack_id + "_" + parsed_receipt.receipt_id);
+        pack_output_dir = active_download_dir / pack_id;
+    }
+
     const auto overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{120};
 
     ChunkManifest completed_manifest{};
@@ -2353,11 +2564,14 @@ int NodeEngine::buyer_pull_pack(
         return -9;
     }
 
-    const auto final_output_path = storage_dir_ / "library" / pack_id / completed_manifest.file_name;
+    const auto final_output_path = pack_output_dir / completed_manifest.file_name;
+    std::string completed_file_label = completed_manifest.file_name;
+    std::string callback_output_path = final_output_path.string();
+    std::vector<std::filesystem::path> unpacked_files;
 
     if (used_relay_canonical) {
         const auto enc_path = session_dir / "canonical.enc";
-        const auto plain_path = session_dir / "canonical_plain.wav";
+        const auto plain_path = session_dir / "canonical_plain.bin";
         std::string err;
 
         // Re-open store solely to finalize .part -> canonical.enc and clean up .bitfield.
@@ -2407,7 +2621,20 @@ int NodeEngine::buyer_pull_pack(
             return -12;
         }
 
-        if (lowercase_extension(final_output_path) == ".wav") {
+        if (is_karb_pack_bundle(plain_path)) {
+            if (!unpack_bundle_to_dir(
+                    plain_path, pack_output_dir, parsed_receipt.receipt_id, unpacked_files, err)) {
+                std::error_code ec;
+                std::filesystem::remove(enc_path, ec);
+                std::filesystem::remove(plain_path, ec);
+                if (status_cb) {
+                    status_cb(-13, err.c_str(), user_data);
+                }
+                return -13;
+            }
+            completed_file_label = std::to_string(unpacked_files.size()) + " files";
+            callback_output_path = pack_output_dir.string();
+        } else if (lowercase_extension(final_output_path) == ".wav") {
             // Locally embed Buyer's 128-bit ReceiptID watermark into the decrypted audio.
             if (!embed_wav_watermark(plain_path, final_output_path, parsed_receipt.receipt_id, err)) {
                 std::error_code ec;
@@ -2439,13 +2666,51 @@ int NodeEngine::buyer_pull_pack(
         std::string err;
         ResumableChunkStore fin_store;
         bool dummy_resumed = false;
-        if (!fin_store.open_or_resume(session_dir, completed_manifest, dummy_resumed, err) ||
-            !fin_store.finalize_to(final_output_path, err)) {
-            if (status_cb) {
-                status_cb(-14, err.c_str(), user_data);
+        const bool expect_bundle = std::string_view(completed_manifest.file_name).ends_with(".karbpack");
+        if (expect_bundle) {
+            const auto completed_bin = session_dir / "completed.bin";
+            if (!fin_store.open_or_resume(session_dir, completed_manifest, dummy_resumed, err) ||
+                !fin_store.finalize_to(completed_bin, err)) {
+                if (status_cb) {
+                    status_cb(-14, err.c_str(), user_data);
+                }
+                return -14;
             }
-            return -14;
+            if (!is_karb_pack_bundle(completed_bin)) {
+                std::error_code ec;
+                std::filesystem::remove(completed_bin, ec);
+                const std::string bundle_err = "Expected multi-file pack bundle header";
+                if (status_cb) {
+                    status_cb(-14, bundle_err.c_str(), user_data);
+                }
+                return -14;
+            }
+            if (!unpack_bundle_to_dir(completed_bin, pack_output_dir, {}, unpacked_files, err)) {
+                std::error_code ec;
+                std::filesystem::remove(completed_bin, ec);
+                if (status_cb) {
+                    status_cb(-14, err.c_str(), user_data);
+                }
+                return -14;
+            }
+            std::error_code ec;
+            std::filesystem::remove(completed_bin, ec);
+            completed_file_label = std::to_string(unpacked_files.size()) + " files";
+            callback_output_path = pack_output_dir.string();
+        } else {
+            if (!fin_store.open_or_resume(session_dir, completed_manifest, dummy_resumed, err) ||
+                !fin_store.finalize_to(final_output_path, err)) {
+                if (status_cb) {
+                    status_cb(-14, err.c_str(), user_data);
+                }
+                return -14;
+            }
         }
+    }
+
+    {
+        std::error_code cleanup_ec;
+        std::filesystem::remove_all(session_dir, cleanup_ec);
     }
 
     // Notify Control Plane so both Seller and Buyer receive a live download_completed WS event.
@@ -2456,13 +2721,12 @@ int NodeEngine::buyer_pull_pack(
             .buyer_id = parsed_receipt.buyer_id,
             .seller_id = parsed_receipt.seller_id,
             .pack_id = pack_id,
-            .file_name = completed_manifest.file_name,
+            .file_name = completed_file_label,
         }));
     }
 
     if (status_cb) {
-        const std::string out_str = final_output_path.string();
-        status_cb(0, out_str.c_str(), user_data);
+        status_cb(0, callback_output_path.c_str(), user_data);
     }
     return 0;
 }

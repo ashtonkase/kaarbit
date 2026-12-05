@@ -198,7 +198,9 @@ bool ControlPlaneClient::fetch_online_stores(
     std::vector<OnlineStoreEntry>& out_stores,
     std::string& out_error,
     const std::string& media_type,
-    const std::string& search_query) const {
+    const std::string& search_query,
+    const std::string& sort,
+    bool trusted_only) const {
     std::string target = "/stores/online";
     char sep = '?';
     if (!media_type.empty() && media_type != "ALL") {
@@ -209,6 +211,16 @@ bool ControlPlaneClient::fetch_online_stores(
     if (!search_query.empty()) {
         target += sep;
         target += "q=" + url_encode(search_query);
+        sep = '&';
+    }
+    if (!sort.empty()) {
+        target += sep;
+        target += "sort=" + url_encode(sort);
+        sep = '&';
+    }
+    if (trusted_only) {
+        target += sep;
+        target += "trusted_only=1";
     }
 
     int status = 0;

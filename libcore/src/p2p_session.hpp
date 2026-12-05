@@ -40,6 +40,7 @@ public:
     void shutdown();
 
     void set_event_callback(CoreEventCb cb, void* user_data);
+    int set_download_dir(const std::filesystem::path& download_dir);
     int connect_presence();
 
     int seller_mount_folder(const std::string& pack_id, const std::filesystem::path& folder_path);
@@ -72,6 +73,7 @@ public:
         std::int64_t price_cents{1000};
         std::uint32_t file_count{1};
         std::vector<std::filesystem::path> media_files;
+        std::vector<std::string> media_rel_paths;
         CanonicalKey canonical_key{};
     };
 
@@ -146,6 +148,7 @@ private:
     std::string control_plane_ws_url_;
     std::string peer_id_;
     std::filesystem::path storage_dir_;
+    std::filesystem::path download_dir_;
 
     std::atomic<bool> stopping_{false};
 

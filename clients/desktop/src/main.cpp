@@ -227,6 +227,9 @@ desktop::DesktopConfig parse_cli_config() {
         if (!saved.dev_paddle_secret.empty()) {
             cfg.dev_paddle_secret = saved.dev_paddle_secret;
         }
+        if (!saved.download_dir.empty()) {
+            cfg.download_dir = std::filesystem::path(saved.download_dir);
+        }
     }
 
     // Explicit CLI flags override persisted profile settings.
@@ -250,6 +253,7 @@ desktop::DesktopConfig parse_cli_config() {
 
 int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ImGui_ImplWin32_EnableDpiAwareness();
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
@@ -264,10 +268,10 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
         wc.lpszClassName,
         L"KAARBIT Desktop",
         WS_OVERLAPPEDWINDOW,
-        100,
-        100,
-        1180,
-        740,
+        80,
+        60,
+        1360,
+        840,
         nullptr,
         nullptr,
         wc.hInstance,
@@ -285,11 +289,16 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
 
+    const float dpi_scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    desktop::ui::apply_kaarbit_dark_theme();
+    desktop::ui::apply_kaarbit_dark_theme(dpi_scale);
+
+    desktop::ui::UiState ui_state{};
+    desktop::ui::load_kaarbit_fonts(dpi_scale, ui_state.fonts);
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
@@ -302,7 +311,6 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     std::string connect_err;
     (void)controller.connect(initial_cfg, connect_err);
 
-    desktop::ui::UiState ui_state{};
     desktop::ui::init_ui_state(ui_state, controller, g_pd3dDevice, g_pd3dDeviceContext);
 
     bool done = false;
@@ -334,7 +342,7 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
         desktop::ui::render_ui_frame(hwnd, controller, ui_state);
 
         ImGui::Render();
-        const float clear_col[4] = {0.07F, 0.08F, 0.11F, 1.00F};
+        const float clear_col[4] = {0.071F, 0.078F, 0.094F, 1.00F};
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_col);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

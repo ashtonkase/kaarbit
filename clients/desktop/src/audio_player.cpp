@@ -132,6 +132,24 @@ void AudioPlayer::stop() {
     paused_ = false;
 }
 
+bool AudioPlayer::seek(float seconds) {
+    std::lock_guard lock(mu_);
+    if (!sound_loaded_) {
+        return false;
+    }
+    float length_sec = 0.0F;
+    ma_uint64 length_frames = 0;
+    if (ma_sound_get_length_in_seconds(&impl_->sound, &length_sec) != MA_SUCCESS ||
+        ma_sound_get_length_in_pcm_frames(&impl_->sound, &length_frames) != MA_SUCCESS ||
+        length_sec <= 0.0F || length_frames == 0ULL) {
+        return false;
+    }
+    const float clamped = std::clamp(seconds, 0.0F, length_sec);
+    const double ratio = static_cast<double>(clamped) / static_cast<double>(length_sec);
+    const auto target_frame = static_cast<ma_uint64>(ratio * static_cast<double>(length_frames));
+    return ma_sound_seek_to_pcm_frame(&impl_->sound, target_frame) == MA_SUCCESS;
+}
+
 void AudioPlayer::set_volume(float volume) {
     const float clamped = std::clamp(volume, 0.0F, 1.0F);
     std::lock_guard lock(mu_);

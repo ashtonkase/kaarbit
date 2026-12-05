@@ -133,6 +133,22 @@ endif()
 
 add_test(NAME e2e_pass3_moderation COMMAND e2e_pass3_moderation)
 
+if(WIN32)
+    add_executable(e2e_pass4a_multifile_and_ui
+        e2e_pass4a_multifile_and_ui.cpp
+    )
+
+    target_link_libraries(e2e_pass4a_multifile_and_ui
+        PRIVATE
+            server_core
+            desktop_core
+            libcore
+            project_options
+    )
+
+    add_test(NAME e2e_pass4a_multifile_and_ui COMMAND e2e_pass4a_multifile_and_ui)
+endif()
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -148,7 +164,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
     )
     if(WIN32)
-        set_tests_properties(e2e_desktop_smoke PROPERTIES
+        set_tests_properties(e2e_desktop_smoke e2e_pass4a_multifile_and_ui PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
         )

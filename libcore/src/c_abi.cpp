@@ -55,6 +55,18 @@ void core_set_event_callback(CoreNode* node, CoreEventCb cb, void* user_data) {
     }
 }
 
+int core_set_download_dir(CoreNode* node, const char* download_dir) {
+    if (!node || !node->engine) {
+        return -1;
+    }
+    try {
+        return node->engine->set_download_dir(
+            download_dir ? std::filesystem::path(download_dir) : std::filesystem::path{});
+    } catch (...) {
+        return -99;
+    }
+}
+
 int core_connect_presence(CoreNode* node) {
     if (!node || !node->engine) {
         return -1;
