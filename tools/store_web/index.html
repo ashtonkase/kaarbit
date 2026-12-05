@@ -1,0 +1,1535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Set content="https://api.kaarbit.ng" before deploying to Firebase Hosting -->
+  <meta name="kaarbit-api-base" content="" />
+  <title>KAARBIT — P2P Music &amp; Film Storefront</title>
+  <script src="https://js.paystack.co/v1/inline.js" defer></script>
+  <style>
+    :root {
+      --bg: #121418;
+      --surface: #1A1D24;
+      --surface-2: #222630;
+      --surface-hover: #272C38;
+      --border: #2A2F3B;
+      --border-strong: #373E4E;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --blue: #3B82F6;
+      --blue-hover: #2563EB;
+      --green: #22C55E;
+      --amber: #F59E0B;
+      --red: #EF4444;
+      --purple: #A855F7;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    button, input {
+      font: inherit;
+      color: inherit;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(26, 29, 36, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 18px;
+      letter-spacing: 0.8px;
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #3B82F6 0%, #8B5CF6 100%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 15px;
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+    }
+
+    .nav-controls {
+      display: flex;
+      flex: 1 1 520px;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: var(--blue);
+      color: #fff;
+    }
+
+    .search-wrap {
+      flex: 1 1 220px;
+      position: relative;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px 8px 34px;
+      font-size: 14px;
+      transition: border-color 0.15s;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: var(--blue);
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 11px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--muted);
+      font-size: 13px;
+      pointer-events: none;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+      white-space: nowrap;
+    }
+
+    .btn:hover { background: var(--surface-hover); }
+    .btn:active { transform: translateY(1px); }
+
+    .btn-primary {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
+
+    .btn-primary:hover { background: var(--blue-hover); border-color: var(--blue-hover); }
+
+    .btn-success {
+      background: #16A34A;
+      border-color: #22C55E;
+      color: #fff;
+    }
+
+    .btn-success:hover { background: #15803D; }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--muted);
+    }
+
+    .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    .hero-strip {
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.12) 0%, rgba(168, 85, 247, 0.1) 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      margin-bottom: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .hero-title {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0 0 4px;
+    }
+
+    .hero-sub {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .discovery-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .tab-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .tab-btn.active {
+      background: rgba(59, 130, 246, 0.18);
+      border-color: var(--blue);
+      color: #fff;
+    }
+
+    .meta-count {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .tags-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .tag-chip {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .tag-chip:hover { color: var(--text); border-color: var(--border-strong); }
+    .tag-chip.active {
+      background: rgba(59, 130, 246, 0.22);
+      border-color: var(--blue);
+      color: #93C5FD;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: var(--blue);
+      box-shadow: var(--shadow);
+    }
+
+    .cover-wrap {
+      position: relative;
+      aspect-ratio: 16 / 10;
+      background: linear-gradient(135deg, #1E293B 0%, #0F172A 100%);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .cover-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .cover-fallback {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 16px;
+      text-align: center;
+      background: radial-gradient(circle at top right, rgba(59, 130, 246, 0.28), transparent 60%),
+                  linear-gradient(135deg, #1E2430 0%, #14171F 100%);
+    }
+
+    .cover-fallback-icon {
+      font-size: 28px;
+      opacity: 0.9;
+    }
+
+    .cover-fallback-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .badge-tl {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(18, 20, 24, 0.85);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      text-transform: uppercase;
+    }
+
+    .badge-owned {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(22, 163, 74, 0.92);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      text-transform: uppercase;
+    }
+
+    .card-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-creator {
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .creator-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      display: inline-block;
+    }
+
+    .dot.online { background: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+    .dot.offline { background: #64748B; }
+
+    .rep-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .rep-trusted { background: rgba(34, 197, 94, 0.16); color: #4ADE80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .rep-new { background: rgba(59, 130, 246, 0.16); color: #60A5FA; border: 1px solid rgba(59, 130, 246, 0.35); }
+    .rep-caution { background: rgba(245, 158, 11, 0.16); color: #FBBF24; border: 1px solid rgba(245, 158, 11, 0.35); }
+
+    .stats-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .star-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: #FBBF24;
+      font-weight: 700;
+    }
+
+    .card-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .mini-tag {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 5px;
+    }
+
+    .card-footer {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .price-usd {
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .price-ngn {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .empty-state {
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius);
+      padding: 44px 20px;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .empty-state h3 { margin: 0 0 8px; color: var(--text); }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(9, 11, 15, 0.78);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      width: 100%;
+      max-width: 620px;
+      max-height: 90vh;
+      overflow-y: auto;
+      position: relative;
+    }
+
+    .modal-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .close-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      width: 30px;
+      height: 30px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .close-btn:hover { color: var(--text); }
+
+    .modal-body {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .detail-cover {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+    }
+
+    .meta-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+
+    .meta-label {
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .meta-val {
+      font-size: 14px;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .track-list {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      margin: 0;
+      list-style: decimal inside;
+      font-size: 13px;
+      color: var(--muted);
+      max-height: 150px;
+      overflow-y: auto;
+    }
+
+    .modal-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 6px;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .text-input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      font-size: 14px;
+      width: 100%;
+    }
+
+    .text-input:focus {
+      outline: none;
+      border-color: var(--blue);
+    }
+
+    .mono-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+      color: #93C5FD;
+      word-break: break-all;
+    }
+
+    .notice {
+      font-size: 13px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      color: #BFDBFE;
+    }
+
+    .notice.warn {
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: #FDE68A;
+    }
+
+    .notice.err {
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #FECACA;
+    }
+
+    @media (max-width: 720px) {
+      .topbar-inner { padding: 10px 14px; }
+      .container { padding: 14px; }
+      .nav-controls { flex: 1 1 100%; order: 3; }
+      .grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark">K</span>
+        <span>KAARBIT</span>
+      </div>
+
+      <div class="nav-controls">
+        <div class="segmented" role="group" aria-label="Media filter">
+          <button class="seg-btn active" data-media="ALL" type="button">All</button>
+          <button class="seg-btn" data-media="MUSIC" type="button">Music</button>
+          <button class="seg-btn" data-media="MOVIE" type="button">Movies</button>
+        </div>
+
+        <div class="search-wrap">
+          <span class="search-icon">&#128269;</span>
+          <input id="searchInput" class="search-input" type="search" placeholder="Search albums, films, creators, tags..." />
+        </div>
+      </div>
+
+      <div class="nav-actions">
+        <button id="accountBtn" class="btn" type="button">Sign In</button>
+        <a id="navDownloadBtn" class="btn btn-primary" href="https://github.com/kaarbit/kaarbit/releases/latest" target="_blank" rel="noopener">
+          Download Desktop Client
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero-strip">
+      <div>
+        <h1 class="hero-title">Direct-to-Creator P2P Storefront</h1>
+        <p class="hero-sub">Discover verified music &amp; films, pay seamlessly in NGN via Paystack, and stream or pull lossless files in KAARBIT Desktop.</p>
+      </div>
+      <div id="apiOriginBadge" class="meta-count"></div>
+    </section>
+
+    <div class="discovery-bar">
+      <div class="tabs" id="shelfTabs">
+        <button class="tab-btn active" data-shelf="TRENDING" type="button">Trending</button>
+        <button class="tab-btn" data-shelf="TOP_RATED" type="button">Top Rated</button>
+        <button class="tab-btn" data-shelf="NEW_UPCOMING" type="button">New &amp; Upcoming</button>
+        <button class="tab-btn" data-shelf="ALL" type="button">Browse All</button>
+      </div>
+      <div id="resultsCount" class="meta-count">Loading catalog...</div>
+    </div>
+
+    <div id="tagsBar" class="tags-bar"></div>
+
+    <section id="catalogGrid" class="grid" aria-live="polite"></section>
+  </main>
+
+  <!-- Item Detail & Purchase Modal -->
+  <div id="detailModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="detailModalTitle" class="modal-title">Pack Details</h2>
+        <button id="detailCloseBtn" class="close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="detailModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Sign In / Account Modal -->
+  <div id="accountModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-header">
+        <h2 class="modal-title">KAARBIT Account</h2>
+        <button id="accountCloseBtn" class="close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="accountModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Post-Purchase Install KAARBIT Modal -->
+  <div id="installModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-header">
+        <h2 class="modal-title">Install KAARBIT Desktop</h2>
+        <button id="installCloseBtn" class="close-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="installModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const STORAGE_KEY = 'kaarbit_web_session_v1';
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+      function normalizeBaseUrl(raw) {
+        return (raw || '').trim().replace(/\/+$/, '');
+      }
+
+      function resolveApiBaseUrl() {
+        const params = new URLSearchParams(window.location.search);
+        const queryApi = normalizeBaseUrl(params.get('api'));
+        if (queryApi) {
+          return queryApi;
+        }
+        const meta = document.querySelector('meta[name="kaarbit-api-base"]');
+        const metaApi = normalizeBaseUrl(meta ? meta.getAttribute('content') : '');
+        if (metaApi) {
+          return metaApi;
+        }
+        return '';
+      }
+
+      const API_BASE_URL = resolveApiBaseUrl();
+
+      const state = {
+        mediaType: 'ALL',
+        shelf: 'TRENDING',
+        query: '',
+        activeTags: [],
+        availableTags: [],
+        items: [],
+        ownedIds: new Set(),
+        publicConfig: {
+          paystack_public_key: '',
+          fx_rate_ngn: 1600,
+          client_download_url: 'https://github.com/kaarbit/kaarbit/releases/latest',
+        },
+        session: loadSession(),
+        pendingPurchaseItem: null,
+        selectedItem: null,
+      };
+
+      function loadSession() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (parsed && UUID_RE.test(parsed.accountId || '')) {
+            return {
+              accountId: parsed.accountId.toLowerCase(),
+              email: typeof parsed.email === 'string' ? parsed.email : '',
+            };
+          }
+        } catch (_) {}
+        return null;
+      }
+
+      function saveSession(session) {
+        state.session = session;
+        try {
+          if (session) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+          } else {
+            localStorage.removeItem(STORAGE_KEY);
+          }
+        } catch (_) {}
+        renderAccountButton();
+      }
+
+      function generateUuidV4() {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+          return window.crypto.randomUUID().toLowerCase();
+        }
+        const bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      }
+
+      function escapeHtml(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function formatUsd(cents) {
+        const val = (Number(cents || 0) / 100).toFixed(2);
+        return `$${val}`;
+      }
+
+      function formatNgnEstimate(cents) {
+        const rate = Number(state.publicConfig.fx_rate_ngn || 1600);
+        const ngn = Math.round((Number(cents || 0) / 100) * rate);
+        return `\u2248 \u20A6${ngn.toLocaleString('en-NG')}`;
+      }
+
+      function reputationClass(tag) {
+        const norm = (tag || '').toLowerCase();
+        if (norm === 'trusted') return 'rep-trusted';
+        if (norm === 'caution') return 'rep-caution';
+        return 'rep-new';
+      }
+
+      function coverDataUri(b64) {
+        if (!b64 || typeof b64 !== 'string') return '';
+        const trimmed = b64.trim();
+        if (!trimmed) return '';
+        if (trimmed.startsWith('data:image/')) return trimmed;
+        if (trimmed.startsWith('/9j/')) return `data:image/jpeg;base64,${trimmed}`;
+        return `data:image/png;base64,${trimmed}`;
+      }
+
+      function renderCoverMarkup(pack, extraClass) {
+        const uri = coverDataUri(pack.cover_art_b64);
+        const mediaLabel = (pack.media_type || 'MUSIC').toUpperCase() === 'MOVIE' ? 'MOVIE' : 'MUSIC';
+        const icon = mediaLabel === 'MOVIE' ? '&#127916;' : '&#127925;';
+        if (uri) {
+          return `<img class="cover-img ${extraClass || ''}" src="${escapeHtml(uri)}" alt="${escapeHtml(pack.title || 'Cover')}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />` +
+            `<div class="cover-fallback" style="display:none;"><span class="cover-fallback-icon">${icon}</span><span class="cover-fallback-label">${mediaLabel}</span></div>`;
+        }
+        return `<div class="cover-fallback"><span class="cover-fallback-icon">${icon}</span><span class="cover-fallback-label">${mediaLabel}</span></div>`;
+      }
+
+      function apiUrl(path) {
+        return `${API_BASE_URL}${path}`;
+      }
+
+      async function fetchPublicConfig() {
+        try {
+          const res = await fetch(apiUrl('/api/config/public'));
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data && typeof data === 'object') {
+            state.publicConfig = {
+              paystack_public_key: data.paystack_public_key || '',
+              fx_rate_ngn: Number(data.fx_rate_ngn) > 0 ? Number(data.fx_rate_ngn) : 1600,
+              client_download_url: data.client_download_url || 'https://github.com/kaarbit/kaarbit/releases/latest',
+            };
+            const navDl = document.getElementById('navDownloadBtn');
+            if (navDl) {
+              navDl.href = state.publicConfig.client_download_url;
+            }
+          }
+        } catch (_) {}
+      }
+
+      async function fetchOwnedPacks() {
+        if (!state.session) {
+          state.ownedIds = new Set();
+          return;
+        }
+        try {
+          const res = await fetch(apiUrl(`/buyer/owned?buyer_id=${encodeURIComponent(state.session.accountId)}`));
+          if (!res.ok) return;
+          const data = await res.json();
+          state.ownedIds = new Set(Array.isArray(data.owned_pack_ids) ? data.owned_pack_ids : []);
+        } catch (_) {}
+      }
+
+      async function fetchDiscovery() {
+        const grid = document.getElementById('catalogGrid');
+        const countEl = document.getElementById('resultsCount');
+        if (countEl) countEl.textContent = 'Refreshing catalog...';
+
+        const params = new URLSearchParams();
+        params.set('media_type', state.mediaType);
+        params.set('shelf', state.shelf);
+        if (state.query.trim()) {
+          params.set('q', state.query.trim());
+        }
+        if (state.activeTags.length > 0) {
+          params.set('tags', state.activeTags.join(','));
+        }
+        if (state.session) {
+          params.set('buyer_id', state.session.accountId);
+        }
+
+        try {
+          await fetchOwnedPacks();
+          const res = await fetch(apiUrl(`/stores/discovery?${params.toString()}`));
+          if (!res.ok) {
+            throw new Error(`Server returned HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          state.items = Array.isArray(data.items) ? data.items : [];
+          state.availableTags = Array.isArray(data.available_tags) ? data.available_tags : [];
+          renderTags();
+          renderGrid();
+        } catch (err) {
+          if (countEl) countEl.textContent = 'Offline / Unreachable';
+          if (grid) {
+            grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>Unable to reach KAARBIT Control Plane</h3><p>${escapeHtml(err.message || 'Network error')}</p></div>`;
+          }
+        }
+      }
+
+      function renderAccountButton() {
+        const btn = document.getElementById('accountBtn');
+        if (!btn) return;
+        if (state.session) {
+          btn.textContent = `Account (${state.session.accountId.slice(0, 8)}...)`;
+        } else {
+          btn.textContent = 'Sign In';
+        }
+      }
+
+      function renderTags() {
+        const bar = document.getElementById('tagsBar');
+        if (!bar) return;
+        const allTags = Array.from(new Set([...state.availableTags, ...state.activeTags]));
+        if (allTags.length === 0) {
+          bar.innerHTML = '';
+          return;
+        }
+        const chips = allTags.map((tag) => {
+          const active = state.activeTags.some((t) => t.toLowerCase() === tag.toLowerCase());
+          return `<button class="tag-chip ${active ? 'active' : ''}" data-tag="${escapeHtml(tag)}" type="button">${escapeHtml(tag)}</button>`;
+        });
+        if (state.activeTags.length > 0) {
+          chips.push('<button class="tag-chip" data-clear-tags="1" type="button">Clear Filters</button>');
+        }
+        bar.innerHTML = chips.join('');
+      }
+
+      function isItemOwned(item) {
+        return Boolean(item && item.pack && (item.pack.is_owned || state.ownedIds.has(item.pack.pack_id)));
+      }
+
+      function renderGrid() {
+        const grid = document.getElementById('catalogGrid');
+        const countEl = document.getElementById('resultsCount');
+        if (!grid) return;
+
+        if (countEl) {
+          countEl.textContent = `${state.items.length} ${state.items.length === 1 ? 'release' : 'releases'} online`;
+        }
+
+        if (state.items.length === 0) {
+          grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No matching releases online</h3><p>Try switching shelves, clearing tag filters, or starting a KAARBIT Desktop seller node.</p></div>`;
+          return;
+        }
+
+        grid.innerHTML = state.items.map((item, idx) => {
+          const pack = item.pack || {};
+          const owned = isItemOwned(item);
+          const creator = pack.artist || item.store_name || 'Creator';
+          const online = pack.seeder_online !== false;
+          const repTag = item.reputation_tag || 'New Seller';
+          const ratingVal = Number(pack.pack_avg_rating || item.seller_avg_rating || 0);
+          const ratingCount = Number(pack.pack_rating_count || item.seller_rating_count || 0);
+          const salesCount = Number(item.seller_verified_sales_count || pack.total_sales || 0);
+          const ratingText = ratingCount > 0 ? `\u2605 ${ratingVal.toFixed(1)} (${ratingCount})` : '\u2605 New';
+          const tagsHtml = (Array.isArray(pack.tags) ? pack.tags.slice(0, 3) : [])
+            .map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
+            .join('');
+
+          return `
+            <article class="card" data-idx="${idx}" tabindex="0">
+              <div class="cover-wrap">
+                ${renderCoverMarkup(pack)}
+                <span class="badge-tl">${escapeHtml((pack.media_type || 'MUSIC').toUpperCase())}</span>
+                ${owned ? '<span class="badge-owned">OWNED</span>' : ''}
+              </div>
+              <div class="card-body">
+                <h3 class="card-title">${escapeHtml(pack.title || 'Untitled Pack')}</h3>
+                <div class="card-creator">
+                  <span class="creator-name">
+                    <span class="dot ${online ? 'online' : 'offline'}" title="${online ? 'Seeder Online' : 'Seeder Offline'}"></span>
+                    <span>${escapeHtml(creator)}</span>
+                  </span>
+                  <span class="rep-pill ${reputationClass(repTag)}">${escapeHtml(repTag)}</span>
+                </div>
+                <div class="stats-row">
+                  <span class="star-badge">${ratingText}</span>
+                  <span>${salesCount} verified ${salesCount === 1 ? 'sale' : 'sales'}</span>
+                </div>
+                ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
+                <div class="card-footer">
+                  <span class="price-usd">${formatUsd(pack.price_cents)}</span>
+                  <span class="price-ngn">${formatNgnEstimate(pack.price_cents)}</span>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      function openModal(id) {
+        const el = document.getElementById(id);
+        if (el) el.classList.add('open');
+      }
+
+      function closeModal(id) {
+        const el = document.getElementById(id);
+        if (el) el.classList.remove('open');
+      }
+
+      function openDetailModal(item) {
+        state.selectedItem = item;
+        const pack = item.pack || {};
+        const owned = isItemOwned(item);
+        const online = pack.seeder_online !== false;
+        const repTag = item.reputation_tag || 'New Seller';
+        const ratingVal = Number(pack.pack_avg_rating || item.seller_avg_rating || 0);
+        const ratingCount = Number(pack.pack_rating_count || item.seller_rating_count || 0);
+        const salesCount = Number(item.seller_verified_sales_count || pack.total_sales || 0);
+        const trackNames = Array.isArray(pack.track_names) ? pack.track_names : [];
+        const tagsHtml = (Array.isArray(pack.tags) ? pack.tags : [])
+          .map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
+          .join('');
+
+        document.getElementById('detailModalTitle').textContent = pack.title || 'Pack Details';
+        const body = document.getElementById('detailModalBody');
+
+        const tracksMarkup = trackNames.length > 0
+          ? `<div><div class="field-label" style="margin-bottom:6px;">Included Files (${trackNames.length})</div><ol class="track-list">${trackNames.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ol></div>`
+          : '';
+
+        const actionMarkup = owned
+          ? `
+            <a class="btn btn-success" href="kaarbit://open">Owned &mdash; Open in KAARBIT Desktop</a>
+            <a class="btn btn-primary" href="${escapeHtml(state.publicConfig.client_download_url)}" target="_blank" rel="noopener">Download Desktop Client</a>
+          `
+          : `
+            <button id="buyNowPaystackBtn" class="btn btn-primary" type="button">
+              Buy Now with Paystack (${formatUsd(pack.price_cents)} &middot; ${formatNgnEstimate(pack.price_cents)})
+            </button>
+          `;
+
+        body.innerHTML = `
+          <div class="detail-cover">${renderCoverMarkup(pack)}</div>
+          <div class="card-creator">
+            <span class="creator-name" style="font-size:14px;color:var(--text);">
+              <span class="dot ${online ? 'online' : 'offline'}"></span>
+              <strong>${escapeHtml(pack.artist || item.store_name || 'Creator')}</strong>
+              <span style="color:var(--muted);">(${escapeHtml(item.store_name || 'Store')} &middot; ${online ? 'Online' : 'Offline'})</span>
+            </span>
+            <span class="rep-pill ${reputationClass(repTag)}">${escapeHtml(repTag)}</span>
+          </div>
+          <div class="meta-grid">
+            <div class="meta-box">
+              <div class="meta-label">Media Type</div>
+              <div class="meta-val">${escapeHtml((pack.media_type || 'MUSIC').toUpperCase())}</div>
+            </div>
+            <div class="meta-box">
+              <div class="meta-label">Track / File Count</div>
+              <div class="meta-val">${Number(pack.file_count || 1)} ${Number(pack.file_count || 1) === 1 ? 'file' : 'files'}</div>
+            </div>
+            <div class="meta-box">
+              <div class="meta-label">Rating &amp; Sales</div>
+              <div class="meta-val">${ratingCount > 0 ? `\u2605 ${ratingVal.toFixed(1)} (${ratingCount})` : 'New'} &middot; ${salesCount} sold</div>
+            </div>
+            <div class="meta-box">
+              <div class="meta-label">Price</div>
+              <div class="meta-val">${formatUsd(pack.price_cents)} (${formatNgnEstimate(pack.price_cents)})</div>
+            </div>
+          </div>
+          ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
+          ${tracksMarkup}
+          <div id="detailNotice"></div>
+          <div class="modal-actions">${actionMarkup}</div>
+        `;
+
+        const buyBtn = document.getElementById('buyNowPaystackBtn');
+        if (buyBtn) {
+          buyBtn.addEventListener('click', () => startPaystackCheckout(item));
+        }
+
+        openModal('detailModalBackdrop');
+      }
+
+      async function openAccountModal(noticeText) {
+        const body = document.getElementById('accountModalBody');
+        if (!body) return;
+
+        if (state.session) {
+          let walletHtml = '<div class="meta-box"><div class="meta-label">Wallet</div><div class="meta-val">Loading...</div></div>';
+          body.innerHTML = `
+            <div class="field-group">
+              <div class="field-label">Signed-In Account UUID</div>
+              <div class="mono-box">
+                <span>${escapeHtml(state.session.accountId)}</span>
+                <button id="copyAccountUuidBtn" class="btn btn-ghost" type="button">Copy</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <div class="field-label">Receipt Email</div>
+              <input id="sessionEmailInput" class="text-input" type="email" value="${escapeHtml(state.session.email || '')}" placeholder="buyer@kaarbit.ng" />
+            </div>
+            <div id="accountStatsRow" class="meta-grid">${walletHtml}</div>
+            <div class="modal-actions">
+              <button id="saveEmailBtn" class="btn btn-primary" type="button">Save Email</button>
+              <button id="signOutBtn" class="btn btn-ghost" type="button">Sign Out</button>
+            </div>
+          `;
+          openModal('accountModalBackdrop');
+
+          document.getElementById('copyAccountUuidBtn').addEventListener('click', () => {
+            copyText(state.session.accountId, document.getElementById('copyAccountUuidBtn'));
+          });
+          document.getElementById('saveEmailBtn').addEventListener('click', () => {
+            const emailVal = (document.getElementById('sessionEmailInput').value || '').trim();
+            saveSession({ accountId: state.session.accountId, email: emailVal });
+            closeModal('accountModalBackdrop');
+          });
+          document.getElementById('signOutBtn').addEventListener('click', () => {
+            saveSession(null);
+            state.ownedIds = new Set();
+            closeModal('accountModalBackdrop');
+            fetchDiscovery();
+          });
+
+          try {
+            const [wRes, oRes] = await Promise.all([
+              fetch(apiUrl(`/wallet/balance?user_id=${encodeURIComponent(state.session.accountId)}`)),
+              fetch(apiUrl(`/buyer/owned?buyer_id=${encodeURIComponent(state.session.accountId)}`)),
+            ]);
+            const wData = wRes.ok ? await wRes.json() : { wallet_balance_cents: 0 };
+            const oData = oRes.ok ? await oRes.json() : { owned_pack_ids: [] };
+            const statsRow = document.getElementById('accountStatsRow');
+            if (statsRow) {
+              statsRow.innerHTML = `
+                <div class="meta-box">
+                  <div class="meta-label">Wallet Balance</div>
+                  <div class="meta-val">${formatUsd(wData.wallet_balance_cents || 0)}</div>
+                </div>
+                <div class="meta-box">
+                  <div class="meta-label">Owned Packs</div>
+                  <div class="meta-val">${Array.isArray(oData.owned_pack_ids) ? oData.owned_pack_ids.length : 0}</div>
+                </div>
+              `;
+            }
+          } catch (_) {}
+          return;
+        }
+
+        body.innerHTML = `
+          ${noticeText ? `<div class="notice">${escapeHtml(noticeText)}</div>` : ''}
+          <div class="field-group">
+            <label class="field-label" for="loginUuidInput">Existing KAARBIT Account UUID</label>
+            <input id="loginUuidInput" class="text-input" type="text" placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="loginEmailInput">Email for Paystack Receipts (optional)</label>
+            <input id="loginEmailInput" class="text-input" type="email" placeholder="buyer@kaarbit.ng" />
+          </div>
+          <div id="accountFormErr"></div>
+          <div class="modal-actions">
+            <button id="signInExistingBtn" class="btn btn-primary" type="button">Sign In with UUID</button>
+            <button id="createInstantBtn" class="btn btn-success" type="button">Create Instant Account</button>
+          </div>
+        `;
+        openModal('accountModalBackdrop');
+
+        const finishSignIn = async (uuid) => {
+          const email = (document.getElementById('loginEmailInput').value || '').trim();
+          saveSession({ accountId: uuid.toLowerCase(), email });
+          closeModal('accountModalBackdrop');
+          await fetchDiscovery();
+          if (state.pendingPurchaseItem) {
+            const pending = state.pendingPurchaseItem;
+            state.pendingPurchaseItem = null;
+            openDetailModal(pending);
+            startPaystackCheckout(pending);
+          }
+        };
+
+        document.getElementById('signInExistingBtn').addEventListener('click', () => {
+          const uuid = (document.getElementById('loginUuidInput').value || '').trim();
+          if (!UUID_RE.test(uuid)) {
+            document.getElementById('accountFormErr').innerHTML = '<div class="notice err">Please enter a valid UUIDv4 Account ID or click Create Instant Account.</div>';
+            return;
+          }
+          finishSignIn(uuid);
+        });
+
+        document.getElementById('createInstantBtn').addEventListener('click', () => {
+          finishSignIn(generateUuidV4());
+        });
+      }
+
+      function startPaystackCheckout(item) {
+        const noticeEl = document.getElementById('detailNotice');
+        if (!state.session) {
+          state.pendingPurchaseItem = item;
+          closeModal('detailModalBackdrop');
+          openAccountModal('Sign in or create an instant KAARBIT account to complete your purchase.');
+          return;
+        }
+
+        const pubKey = state.publicConfig.paystack_public_key;
+        if (!pubKey) {
+          if (noticeEl) {
+            noticeEl.innerHTML = '<div class="notice warn">Paystack is not configured on this server (missing KAARBIT_PAYSTACK_PUBLIC_KEY).</div>';
+          }
+          return;
+        }
+
+        if (typeof window.PaystackPop === 'undefined') {
+          if (noticeEl) {
+            noticeEl.innerHTML = '<div class="notice err">Paystack Inline script failed to load. Check your internet connection and try again.</div>';
+          }
+          return;
+        }
+
+        const pack = item.pack || {};
+        const fxRate = Number(state.publicConfig.fx_rate_ngn || 1600);
+        const amountKobo = Math.max(100, Math.round(Number(pack.price_cents || 0) * fxRate));
+        const email = (state.session.email && state.session.email.includes('@'))
+          ? state.session.email
+          : 'buyer@kaarbit.ng';
+
+        const handler = window.PaystackPop.setup({
+          key: pubKey,
+          email,
+          amount: amountKobo,
+          currency: 'NGN',
+          channels: ['card', 'bank', 'ussd', 'bank_transfer'],
+          metadata: {
+            buyer_id: state.session.accountId,
+            seller_id: item.seller_id,
+            pack_id: pack.pack_id,
+            pack_title: pack.title || 'KAARBIT Pack',
+          },
+          callback: function(response) {
+            (async () => {
+              try {
+                await fetch(apiUrl('/buy'), {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    buyer_id: state.session.accountId,
+                    seller_id: item.seller_id,
+                    pack_id: pack.pack_id,
+                    amount_cents: Number(pack.price_cents || 0),
+                    pack_title: pack.title || '',
+                  }),
+                });
+              } catch (_) {}
+
+              state.ownedIds.add(pack.pack_id);
+              closeModal('detailModalBackdrop');
+              openInstallModal(item, response && response.reference ? response.reference : '');
+              fetchDiscovery();
+            })();
+          },
+          onClose: () => {
+            if (noticeEl) {
+              noticeEl.innerHTML = '<div class="notice">Checkout closed. Click Buy Now with Paystack when ready.</div>';
+            }
+          },
+        });
+
+        handler.openIframe();
+      }
+
+      function openInstallModal(item, reference) {
+        const pack = (item && item.pack) ? item.pack : {};
+        const body = document.getElementById('installModalBody');
+        const accountId = state.session ? state.session.accountId : '';
+        const downloadUrl = state.publicConfig.client_download_url || 'https://github.com/kaarbit/kaarbit/releases/latest';
+
+        body.innerHTML = `
+          <div class="notice" style="background:rgba(34,197,94,0.14);border-color:rgba(34,197,94,0.4);color:#BBF7D0;">
+            Purchase Complete! Download the KAARBIT Desktop Client to pull your files over P2P and play with the 5-Band EQ &amp; Fullscreen Player.
+          </div>
+          <div class="meta-grid">
+            <div class="meta-box">
+              <div class="meta-label">Purchased Item</div>
+              <div class="meta-val">${escapeHtml(pack.title || 'Release')}</div>
+            </div>
+            ${reference ? `<div class="meta-box"><div class="meta-label">Paystack Reference</div><div class="meta-val" style="font-size:12px;">${escapeHtml(reference)}</div></div>` : ''}
+          </div>
+          <div class="field-group">
+            <div class="field-label">Your KAARBIT Account ID (paste into Desktop Client if needed)</div>
+            <div class="mono-box">
+              <span>${escapeHtml(accountId)}</span>
+              <button id="copyInstallUuidBtn" class="btn btn-ghost" type="button">Copy</button>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <a class="btn btn-primary" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener">
+              Download KAARBIT for Windows
+            </a>
+            <a class="btn btn-success" href="kaarbit://open">
+              Open in KAARBIT Desktop
+            </a>
+          </div>
+        `;
+
+        const copyBtn = document.getElementById('copyInstallUuidBtn');
+        if (copyBtn) {
+          copyBtn.addEventListener('click', () => copyText(accountId, copyBtn));
+        }
+
+        openModal('installModalBackdrop');
+      }
+
+      function copyText(text, btnEl) {
+        const done = () => {
+          if (!btnEl) return;
+          const prev = btnEl.textContent;
+          btnEl.textContent = 'Copied!';
+          setTimeout(() => { btnEl.textContent = prev; }, 1600);
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(text).then(done).catch(() => {});
+          return;
+        }
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); done(); } catch (_) {}
+        document.body.removeChild(ta);
+      }
+
+      function bindEvents() {
+        document.querySelectorAll('.seg-btn[data-media]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            document.querySelectorAll('.seg-btn[data-media]').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            state.mediaType = btn.getAttribute('data-media') || 'ALL';
+            fetchDiscovery();
+          });
+        });
+
+        document.querySelectorAll('#shelfTabs .tab-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            document.querySelectorAll('#shelfTabs .tab-btn').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            state.shelf = btn.getAttribute('data-shelf') || 'TRENDING';
+            fetchDiscovery();
+          });
+        });
+
+        let searchTimer = null;
+        const searchInput = document.getElementById('searchInput');
+        if (searchInput) {
+          searchInput.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => {
+              state.query = searchInput.value || '';
+              fetchDiscovery();
+            }, 220);
+          });
+        }
+
+        document.getElementById('tagsBar').addEventListener('click', (e) => {
+          const clearBtn = e.target.closest('[data-clear-tags]');
+          if (clearBtn) {
+            state.activeTags = [];
+            fetchDiscovery();
+            return;
+          }
+          const chip = e.target.closest('[data-tag]');
+          if (!chip) return;
+          const tag = chip.getAttribute('data-tag');
+          if (!tag) return;
+          const idx = state.activeTags.findIndex((t) => t.toLowerCase() === tag.toLowerCase());
+          if (idx >= 0) {
+            state.activeTags.splice(idx, 1);
+          } else {
+            state.activeTags.push(tag);
+          }
+          fetchDiscovery();
+        });
+
+        document.getElementById('catalogGrid').addEventListener('click', (e) => {
+          const card = e.target.closest('.card[data-idx]');
+          if (!card) return;
+          const idx = Number(card.getAttribute('data-idx'));
+          if (Number.isInteger(idx) && state.items[idx]) {
+            openDetailModal(state.items[idx]);
+          }
+        });
+
+        document.getElementById('catalogGrid').addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          const card = e.target.closest('.card[data-idx]');
+          if (!card) return;
+          e.preventDefault();
+          const idx = Number(card.getAttribute('data-idx'));
+          if (Number.isInteger(idx) && state.items[idx]) {
+            openDetailModal(state.items[idx]);
+          }
+        });
+
+        document.getElementById('accountBtn').addEventListener('click', () => openAccountModal(''));
+
+        [
+          ['detailCloseBtn', 'detailModalBackdrop'],
+          ['accountCloseBtn', 'accountModalBackdrop'],
+          ['installCloseBtn', 'installModalBackdrop'],
+        ].forEach(([btnId, backdropId]) => {
+          document.getElementById(btnId).addEventListener('click', () => closeModal(backdropId));
+          document.getElementById(backdropId).addEventListener('click', (e) => {
+            if (e.target.id === backdropId) closeModal(backdropId);
+          });
+        });
+
+        window.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            closeModal('detailModalBackdrop');
+            closeModal('accountModalBackdrop');
+            closeModal('installModalBackdrop');
+          }
+        });
+      }
+
+      async function init() {
+        const badge = document.getElementById('apiOriginBadge');
+        if (badge) {
+          badge.textContent = API_BASE_URL ? `API: ${API_BASE_URL}` : 'API: Same-Origin';
+        }
+        renderAccountButton();
+        bindEvents();
+        await fetchPublicConfig();
+        await fetchDiscovery();
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

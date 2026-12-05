@@ -26,6 +26,9 @@ struct ServerConfig {
     std::string geoip_db_path;
     std::string admin_web_html_path;
     bool trust_forwarded_for{false};
+    std::string cors_origin;
+    std::string client_download_url;
+    std::string store_web_html_path;
 };
 
 } // namespace control_plane

@@ -302,6 +302,12 @@ struct AdminResolveReportResponse {
     std::string resolved_status;
 };
 
+struct PublicConfigResponse {
+    std::string paystack_public_key;
+    double fx_rate_ngn{1600.0};
+    std::string client_download_url;
+};
+
 struct AdminTelemetryResponse {
     std::string status{"ok"};
     std::int64_t uptime_seconds{0};
@@ -343,7 +349,13 @@ public:
         std::string_view client_ip = {});
 
 private:
+    boost::asio::awaitable<HttpResponse> dispatch_impl(
+        const HttpRequest& req,
+        std::string_view client_ip);
+    void apply_cors_headers(HttpResponse& res) const;
     bool verify_admin_key(const HttpRequest& req) const noexcept;
+    boost::asio::awaitable<HttpResponse> handle_public_config(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_store_web_ui(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paddle_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paystack_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paystack_checkout(const HttpRequest& req);
@@ -377,6 +389,7 @@ private:
     std::shared_ptr<BanCache> ban_cache_;
     const GeoIpService& geoip_;
     std::chrono::steady_clock::time_point started_at_;
+    std::string cors_origin_;
 };
 
 } // namespace control_plane

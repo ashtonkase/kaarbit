@@ -204,6 +204,18 @@ endif()
 
 add_test(NAME e2e_pass5_discovery_and_previews COMMAND e2e_pass5_discovery_and_previews)
 
+add_executable(e2e_pass6_web_storefront
+    e2e_pass6_web_storefront.cpp
+)
+
+target_link_libraries(e2e_pass6_web_storefront
+    PRIVATE
+        server_core
+        project_options
+)
+
+add_test(NAME e2e_pass6_web_storefront COMMAND e2e_pass6_web_storefront)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -216,6 +228,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_pass3_moderation
         e2e_paystack_webhook
         e2e_pass5_discovery_and_previews
+        e2e_pass6_web_storefront
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

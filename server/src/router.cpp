@@ -13,6 +13,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -31,18 +32,27 @@ namespace http = boost::beast::http;
 
 namespace {
 
+std::string get_env_or_empty(const char* name) {
+#if defined(_MSC_VER)
+    char* raw = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&raw, &len, name) == 0 && raw != nullptr) {
+        std::string value(raw);
+        std::free(raw);
+        return value;
+    }
+    return {};
+#else
+    if (const char* raw = std::getenv(name); raw != nullptr) {
+        return std::string(raw);
+    }
+    return {};
+#endif
+}
+
 std::string_view strip_query(std::string_view target) noexcept {
     const std::size_t q = target.find('?');
     return (q == std::string_view::npos) ? target : target.substr(0, q);
-}
-
-void apply_admin_cors_if_needed(const HttpRequest& req, HttpResponse& res) {
-    const std::string_view path = strip_query(req.target());
-    if (path == "/admin" || path.starts_with("/admin/")) {
-        res.set(http::field::access_control_allow_origin, "*");
-        res.set(http::field::access_control_allow_headers, "Content-Type, X-Admin-Key");
-        res.set(http::field::access_control_allow_methods, "GET, POST, OPTIONS");
-    }
 }
 
 template <class T>
@@ -53,7 +63,6 @@ HttpResponse make_json_response(
     HttpResponse res{status, req.version()};
     res.set(http::field::server, "kaarbit-control-plane/0.1");
     res.set(http::field::content_type, "application/json");
-    apply_admin_cors_if_needed(req, res);
     res.keep_alive(req.keep_alive());
 
     std::string serialized;
@@ -376,7 +385,23 @@ Router::Router(
       presence_(std::move(presence)),
       ban_cache_(std::move(ban_cache)),
       geoip_(geoip),
-      started_at_(started_at) {}
+      started_at_(started_at) {
+    if (!config_.cors_origin.empty()) {
+        cors_origin_ = config_.cors_origin;
+    } else {
+        std::string env_origin = get_env_or_empty("KAARBIT_CORS_ORIGIN");
+        cors_origin_ = env_origin.empty() ? std::string("*") : std::move(env_origin);
+    }
+}
+
+void Router::apply_cors_headers(HttpResponse& res) const {
+    res.set(http::field::access_control_allow_origin, cors_origin_);
+    res.set(http::field::access_control_allow_methods, "GET, POST, OPTIONS");
+    res.set(http::field::access_control_allow_headers, "Content-Type, Authorization, X-Admin-Key");
+    if (cors_origin_ != "*") {
+        res.set(http::field::vary, "Origin");
+    }
+}
 
 bool Router::verify_admin_key(const HttpRequest& req) const noexcept {
     if (config_.admin_key.empty()) {
@@ -392,6 +417,14 @@ bool Router::verify_admin_key(const HttpRequest& req) const noexcept {
 asio::awaitable<HttpResponse> Router::dispatch(
     const HttpRequest& req,
     std::string_view client_ip) {
+    HttpResponse res = co_await dispatch_impl(req, client_ip);
+    apply_cors_headers(res);
+    co_return res;
+}
+
+asio::awaitable<HttpResponse> Router::dispatch_impl(
+    const HttpRequest& req,
+    std::string_view client_ip) {
     using HandlerFn = asio::awaitable<HttpResponse> (Router::*)(const HttpRequest&);
     struct RouteEntry {
         http::verb method;
@@ -400,7 +433,11 @@ asio::awaitable<HttpResponse> Router::dispatch(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 26> kRoutes = {{
+    static constexpr std::array<RouteEntry, 30> kRoutes = {{
+        {http::verb::get, "/", &Router::handle_store_web_ui},
+        {http::verb::get, "/store", &Router::handle_store_web_ui},
+        {http::verb::get, "/store/", &Router::handle_store_web_ui},
+        {http::verb::get, "/api/config/public", &Router::handle_public_config},
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::post, "/webhook/paystack", &Router::handle_paystack_webhook},
         {http::verb::get, "/checkout/paystack", &Router::handle_paystack_checkout},
@@ -433,10 +470,9 @@ asio::awaitable<HttpResponse> Router::dispatch(
     const std::string_view path = strip_query(req.target());
     const http::verb method = req.method();
 
-    if (method == http::verb::options && (path == "/admin" || path.starts_with("/admin/"))) {
+    if (method == http::verb::options) {
         HttpResponse preflight{http::status::no_content, req.version()};
         preflight.set(http::field::server, "kaarbit-control-plane/0.1");
-        apply_admin_cors_if_needed(req, preflight);
         preflight.keep_alive(req.keep_alive());
         preflight.prepare_payload();
         co_return preflight;
@@ -1844,7 +1880,6 @@ asio::awaitable<HttpResponse> Router::handle_admin_web_ui(const HttpRequest& req
                 HttpResponse res{http::status::ok, req.version()};
                 res.set(http::field::server, "kaarbit-control-plane/0.1");
                 res.set(http::field::content_type, "text/html; charset=utf-8");
-                apply_admin_cors_if_needed(req, res);
                 res.keep_alive(req.keep_alive());
                 res.body() = std::move(html);
                 res.prepare_payload();
@@ -1855,6 +1890,73 @@ asio::awaitable<HttpResponse> Router::handle_admin_web_ui(const HttpRequest& req
 
     co_return make_error_response(
         http::status::not_found, req, "not_found", "Admin web panel HTML not found");
+}
+
+asio::awaitable<HttpResponse> Router::handle_public_config(const HttpRequest& req) {
+    std::string paystack_pk = !config_.paystack_public_key.empty()
+        ? config_.paystack_public_key
+        : get_env_or_empty("KAARBIT_PAYSTACK_PUBLIC_KEY");
+
+    std::string fx_rate_str = config_.default_fx_rate_ngn;
+    if (fx_rate_str.empty()) {
+        fx_rate_str = get_env_or_empty("KAARBIT_FX_RATE_NGN");
+    }
+    double fx_rate = 1600.0;
+    if (const auto fx_scaled = parse_fx_rate_scaled_1e4(fx_rate_str)) {
+        fx_rate = static_cast<double>(*fx_scaled) / 10000.0;
+    }
+
+    std::string download_url = config_.client_download_url;
+    if (download_url.empty()) {
+        download_url = get_env_or_empty("KAARBIT_CLIENT_DOWNLOAD_URL");
+    }
+    if (download_url.empty()) {
+        download_url = "https://github.com/kaarbit/kaarbit/releases/latest";
+    }
+
+    HttpResponse res = make_json_response(
+        http::status::ok,
+        req,
+        PublicConfigResponse{
+            .paystack_public_key = std::move(paystack_pk),
+            .fx_rate_ngn = fx_rate,
+            .client_download_url = std::move(download_url),
+        });
+    res.set(http::field::cache_control, "no-store");
+    co_return res;
+}
+
+asio::awaitable<HttpResponse> Router::handle_store_web_ui(const HttpRequest& req) {
+    std::vector<std::filesystem::path> candidates;
+    if (!config_.store_web_html_path.empty()) {
+        candidates.emplace_back(config_.store_web_html_path);
+    }
+    candidates.emplace_back("tools/store_web/index.html");
+    candidates.emplace_back("../tools/store_web/index.html");
+    candidates.emplace_back("../../tools/store_web/index.html");
+#ifdef KAARBIT_SOURCE_DIR
+    candidates.emplace_back(std::filesystem::path(KAARBIT_SOURCE_DIR) / "tools/store_web/index.html");
+#endif
+
+    for (const auto& p : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(p, ec)) {
+            std::ifstream in(p, std::ios::binary);
+            if (in) {
+                std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                HttpResponse res{http::status::ok, req.version()};
+                res.set(http::field::server, "kaarbit-control-plane/0.1");
+                res.set(http::field::content_type, "text/html; charset=utf-8");
+                res.keep_alive(req.keep_alive());
+                res.body() = std::move(html);
+                res.prepare_payload();
+                co_return res;
+            }
+        }
+    }
+
+    co_return make_error_response(
+        http::status::not_found, req, "not_found", "Web storefront HTML not found");
 }
 
 asio::awaitable<HttpResponse> Router::handle_admin_ban_user(const HttpRequest& req) {

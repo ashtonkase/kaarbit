@@ -69,6 +69,11 @@ int main() {
         config.admin_key = get_env_or("KAARBIT_ADMIN_KEY", "");
         config.geoip_db_path = get_env_or("KAARBIT_GEOIP_DB", "");
         config.admin_web_html_path = get_env_or("KAARBIT_ADMIN_WEB_PATH", "");
+        config.cors_origin = get_env_or("KAARBIT_CORS_ORIGIN", "*");
+        config.client_download_url = get_env_or(
+            "KAARBIT_CLIENT_DOWNLOAD_URL",
+            "https://github.com/kaarbit/kaarbit/releases/latest");
+        config.store_web_html_path = get_env_or("KAARBIT_STORE_WEB_PATH", "");
         {
             const std::string trust_proxy = get_env_or("KAARBIT_TRUST_PROXY", "");
             config.trust_forwarded_for = (trust_proxy == "1" || trust_proxy == "true");
