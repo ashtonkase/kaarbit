@@ -8,6 +8,7 @@
 #include <glaze/json.hpp>
 
 #include <array>
+#include <cctype>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -84,6 +85,51 @@ std::string_view extract_query_param(std::string_view target, std::string_view k
     return {};
 }
 
+std::string url_decode(std::string_view encoded) {
+    auto hex_val = [](char c) noexcept -> int {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return 10 + (c - 'a');
+        }
+        if (c >= 'A' && c <= 'F') {
+            return 10 + (c - 'A');
+        }
+        return -1;
+    };
+
+    std::string out;
+    out.reserve(encoded.size());
+    for (std::size_t i = 0; i < encoded.size(); ++i) {
+        const char c = encoded[i];
+        if (c == '+') {
+            out.push_back(' ');
+        } else if (c == '%' && i + 2U < encoded.size()) {
+            const int hi = hex_val(encoded[i + 1U]);
+            const int lo = hex_val(encoded[i + 2U]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2U;
+            } else {
+                out.push_back(c);
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string to_upper_ascii(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (const char c : sv) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
 } // namespace
 
 Router::Router(
@@ -103,7 +149,7 @@ asio::awaitable<HttpResponse> Router::dispatch(const HttpRequest& req) {
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 8> kRoutes = {{
+    static constexpr std::array<RouteEntry, 10> kRoutes = {{
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
         {http::verb::post, "/buy", &Router::handle_buy},
@@ -112,6 +158,8 @@ asio::awaitable<HttpResponse> Router::dispatch(const HttpRequest& req) {
         {http::verb::get, "/wallet/balance", &Router::handle_wallet_balance},
         {http::verb::get, "/seller/sales", &Router::handle_seller_sales},
         {http::verb::get, "/buyer/invoices", &Router::handle_buyer_invoices},
+        {http::verb::post, "/packs/publish", &Router::handle_publish_pack},
+        {http::verb::post, "/trailer/pull", &Router::handle_trailer_pull},
     }};
 
     const std::string_view path = strip_query(req.target());
@@ -201,7 +249,26 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
             "Presence service not initialized");
     }
 
-    const auto result = co_await presence_->list_online_stores();
+    const std::string media_type_raw = url_decode(extract_query_param(req.target(), "media_type"));
+    std::string media_type_norm = to_upper_ascii(media_type_raw);
+    if (media_type_norm == "ALL") {
+        media_type_norm.clear();
+    }
+    if (!media_type_norm.empty() && media_type_norm != "MUSIC" && media_type_norm != "MOVIE") {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "media_type query parameter must be MUSIC, MOVIE, or ALL");
+    }
+
+    std::string_view q_sv = extract_query_param(req.target(), "q");
+    if (q_sv.empty()) {
+        q_sv = extract_query_param(req.target(), "search");
+    }
+    const std::string search_decoded = url_decode(q_sv);
+
+    const auto result = co_await presence_->list_online_stores(media_type_norm, search_decoded);
     if (!result.ok) {
         co_return make_error_response(
             http::status::service_unavailable,
@@ -487,6 +554,120 @@ asio::awaitable<HttpResponse> Router::handle_buyer_invoices(const HttpRequest& r
             .total_spent_cents = result.total_spent_cents,
             .invoices = result.invoices,
         });
+}
+
+asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req) {
+    PublishPackRequest payload{};
+    const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body());
+    if (parse_err) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_json",
+            "Malformed /packs/publish JSON body");
+    }
+
+    const auto result = co_await ledger_db_.publish_pack_listing(PublishPackInput{
+        .pack_id = std::move(payload.pack_id),
+        .seller_id = std::move(payload.seller_id),
+        .title = std::move(payload.title),
+        .artist = std::move(payload.artist),
+        .media_type = std::move(payload.media_type),
+        .is_trailer = payload.is_trailer,
+        .trailer_pack_id = std::move(payload.trailer_pack_id),
+        .price_cents = payload.price_cents,
+        .cover_art_b64 = std::move(payload.cover_art_b64),
+        .has_inline_trailer = payload.has_inline_trailer,
+        .trailer_title = std::move(payload.trailer_title),
+    });
+
+    if (result.status == LedgerStatus::InvalidInput) {
+        const std::string_view code =
+            (result.error_message.find("require a trailer") != std::string::npos)
+                ? "trailer_required"
+                : "invalid_input";
+        co_return make_error_response(
+            http::status::bad_request, req, code, result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        PublishPackResponse{
+            .status = "published",
+            .pack_id = result.pack_id,
+            .media_type = result.media_type,
+            .is_trailer = result.is_trailer,
+            .trailer_pack_id = result.trailer_pack_id,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_trailer_pull(const HttpRequest& req) {
+    TrailerPullRequest payload{};
+    const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body());
+    if (parse_err) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_json",
+            "Malformed /trailer/pull JSON body");
+    }
+
+    const std::string fx_rate =
+        payload.fx_rate_ngn.empty() ? config_.default_fx_rate_ngn : payload.fx_rate_ngn;
+
+    std::string pack_title = payload.pack_title;
+    if (pack_title.empty() && presence_) {
+        if (const auto looked_up = presence_->lookup_pack_title(payload.trailer_pack_id)) {
+            pack_title = *looked_up;
+        }
+    }
+
+    const auto result = co_await ledger_db_.pull_trailer(
+        payload.buyer_id,
+        payload.seller_id,
+        payload.trailer_pack_id,
+        fx_rate,
+        pack_title);
+
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            if (presence_) {
+                presence_->notify_purchase_confirmed(
+                    "trailer",
+                    result.receipt.receipt_id,
+                    result.receipt.buyer_id,
+                    result.receipt.seller_id,
+                    result.receipt.pack_id,
+                    result.pack_title,
+                    result.fee_cents,
+                    result.pull_count);
+            }
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                TrailerPullResponse{
+                    .receipt_token = result.receipt,
+                    .pull_count = result.pull_count,
+                    .fee_cents = result.fee_cents,
+                    .buyer_balance_cents = result.buyer_balance_cents,
+                    .seller_payable_cents = result.seller_payable_cents,
+                    .platform_fee_cents = result.platform_fee_cents,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::InsufficientFunds:
+            co_return make_error_response(
+                http::status::payment_required, req, "insufficient_funds", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
 }
 
 } // namespace control_plane

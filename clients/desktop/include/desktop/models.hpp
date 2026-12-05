@@ -17,6 +17,12 @@ struct PackManifest {
     std::string pack_id;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
+    std::string store_name;
+    std::string store_icon_b64;
     std::int64_t price_cents{1000};
     std::string description;
     std::vector<PackMediaFile> files;
@@ -26,6 +32,10 @@ struct OnlinePackEntry {
     std::string pack_id;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
@@ -35,6 +45,8 @@ struct OnlineStoreEntry {
     std::string store_id;
     std::string seller_id;
     std::string peer_id;
+    std::string store_name;
+    std::string store_icon_b64;
     std::int64_t last_heartbeat_unix{0};
     std::vector<OnlinePackEntry> packs;
 };
@@ -152,10 +164,54 @@ struct ApiErrorPayload {
     std::string detail;
 };
 
+struct PublishPackApiRequest {
+    std::string pack_id;
+    std::string seller_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::int64_t price_cents{1000};
+    std::string cover_art_b64;
+    bool has_inline_trailer{false};
+    std::string trailer_title;
+};
+
+struct PublishPackApiResponse {
+    std::string status;
+    std::string pack_id;
+    std::string media_type;
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+};
+
+struct TrailerPullApiRequest {
+    std::string buyer_id;
+    std::string seller_id;
+    std::string trailer_pack_id;
+    std::string fx_rate_ngn{"1600.0000"};
+    std::string pack_title;
+};
+
+struct TrailerPullApiResponse {
+    ReceiptTokenDto receipt_token;
+    std::int32_t pull_count{0};
+    std::int64_t fee_cents{0};
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
 struct MountedPackView {
     std::string pack_id;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    std::string trailer_pack_id;
+    std::filesystem::path trailer_file_path;
+    std::filesystem::path cover_art_path;
+    std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string description;
     std::filesystem::path folder_path;
@@ -166,6 +222,11 @@ struct PersistedMountedPack {
     std::string pack_id;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    std::string trailer_pack_id;
+    std::string trailer_file_path;
+    std::string cover_art_path;
+    std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string description;
     std::string folder_path;
@@ -191,6 +252,8 @@ struct PersistedProfileState {
     std::string user_id;
     std::string user_handle{"Creator"};
     std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
+    std::string store_icon_path;
+    std::string store_icon_b64;
     PersistedRelayConfig relay{};
     std::vector<PersistedMountedPack> mounted_packs;
     std::vector<PersistedLibraryEntry> local_library;
@@ -229,6 +292,7 @@ struct LibraryTrack {
     std::string file_name;
     std::filesystem::path full_path;
     std::uint64_t size_bytes{0};
+    bool is_video{false};
 };
 
 struct WatermarkCheckResult {

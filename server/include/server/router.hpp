@@ -90,6 +90,45 @@ struct BuyerInvoicesResponse {
     std::vector<BuyerInvoiceRecord> invoices;
 };
 
+struct PublishPackRequest {
+    std::string pack_id;
+    std::string seller_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::int64_t price_cents{1000};
+    std::string cover_art_b64;
+    bool has_inline_trailer{false};
+    std::string trailer_title;
+};
+
+struct PublishPackResponse {
+    std::string status;
+    std::string pack_id;
+    std::string media_type;
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+};
+
+struct TrailerPullRequest {
+    std::string buyer_id;
+    std::string seller_id;
+    std::string trailer_pack_id;
+    std::string fx_rate_ngn;
+    std::string pack_title;
+};
+
+struct TrailerPullResponse {
+    SignedReceiptToken receipt_token;
+    std::int32_t pull_count{0};
+    std::int64_t fee_cents{0};
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
 struct RelayClaimRequest {
     std::string receipt_id;
     std::string relay_user_id;
@@ -129,6 +168,8 @@ private:
     boost::asio::awaitable<HttpResponse> handle_wallet_balance(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_seller_sales(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buyer_invoices(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_publish_pack(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_trailer_pull(const HttpRequest& req);
 
     const ServerConfig& config_;
     LedgerDb& ledger_db_;

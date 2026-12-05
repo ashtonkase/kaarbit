@@ -19,6 +19,17 @@
         "dx11-binding"
       ]
     },
-    "miniaudio"
+    "miniaudio",
+    "stb",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec",
+        "avformat",
+        "swscale",
+        "swresample"
+      ]
+    }
   ]
 }

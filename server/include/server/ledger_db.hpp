@@ -66,6 +66,41 @@ struct RedownloadResult {
     std::int64_t platform_fee_cents{0};
 };
 
+struct PublishPackInput {
+    std::string pack_id;
+    std::string seller_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::int64_t price_cents{1000};
+    std::string cover_art_b64;
+    bool has_inline_trailer{false};
+    std::string trailer_title;
+};
+
+struct PublishPackResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string pack_id;
+    std::string media_type;
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+};
+
+struct TrailerPullResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    SignedReceiptToken receipt;
+    std::string pack_title;
+    std::int32_t pull_count{0};
+    std::int64_t fee_cents{0};
+    std::int64_t buyer_balance_cents{0};
+    std::int64_t seller_payable_cents{0};
+    std::int64_t platform_fee_cents{0};
+};
+
 struct SellerSaleRecord {
     std::string receipt_id;
     std::string event_type;
@@ -157,6 +192,15 @@ public:
         std::string buyer_user_id,
         std::string pack_id,
         std::string fx_rate_ngn);
+
+    boost::asio::awaitable<PublishPackResult> publish_pack_listing(PublishPackInput input);
+
+    boost::asio::awaitable<TrailerPullResult> pull_trailer(
+        std::string buyer_user_id,
+        std::string seller_user_id,
+        std::string trailer_pack_id,
+        std::string fx_rate_ngn,
+        std::string pack_title = {});
 
     boost::asio::awaitable<SellerSalesQueryResult> get_seller_sales(std::string seller_user_id);
 

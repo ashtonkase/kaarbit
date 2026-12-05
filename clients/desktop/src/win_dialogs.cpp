@@ -75,6 +75,32 @@ bool pick_wav_file_dialog(HWND owner, std::filesystem::path& out_path) {
         out_path);
 }
 
+bool pick_video_file_dialog(HWND owner, std::filesystem::path& out_path) {
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"Video Files (*.mp4;*.mov;*.mkv;*.webm;*.avi)", L"*.mp4;*.mov;*.mkv;*.webm;*.avi"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    return run_open_dialog(
+        owner,
+        FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
+        kFilters,
+        2U,
+        out_path);
+}
+
+bool pick_image_file_dialog(HWND owner, std::filesystem::path& out_path) {
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"Image Files (*.png;*.jpg;*.jpeg;*.bmp)", L"*.png;*.jpg;*.jpeg;*.bmp"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    return run_open_dialog(
+        owner,
+        FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
+        kFilters,
+        2U,
+        out_path);
+}
+
 bool pick_save_csv_dialog(HWND owner, std::filesystem::path& out_path) {
     IFileSaveDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(

@@ -1,0 +1,70 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace desktop {
+
+struct VideoMediaInfo {
+    int width{0};
+    int height{0};
+    double duration_seconds{0.0};
+    double fps{0.0};
+    bool has_audio{false};
+};
+
+struct VideoPlaybackStatus {
+    bool loaded{false};
+    bool playing{false};
+    bool paused{false};
+    bool has_audio{false};
+    int width{0};
+    int height{0};
+    double position_seconds{0.0};
+    double duration_seconds{0.0};
+    float volume{0.85F};
+    std::string current_file_name;
+    std::filesystem::path current_path;
+};
+
+class VideoPlayer {
+public:
+    VideoPlayer();
+    ~VideoPlayer();
+
+    VideoPlayer(const VideoPlayer&) = delete;
+    VideoPlayer& operator=(const VideoPlayer&) = delete;
+
+    bool load_file(const std::filesystem::path& video_path, std::string& out_error);
+    void unload();
+
+    bool play();
+    void pause();
+    void stop();
+    bool seek(double seconds);
+    void set_volume(float volume);
+
+    VideoPlaybackStatus status() const;
+
+    // Copies the latest decoded RGBA frame if frame_serial > in_out_serial.
+    bool fetch_latest_frame_rgba(
+        std::uint64_t& in_out_serial,
+        std::vector<std::uint8_t>& out_rgba,
+        int& out_width,
+        int& out_height) const;
+
+    static bool verify_video_decodable(
+        const std::filesystem::path& video_path,
+        VideoMediaInfo& out_info,
+        std::string& out_error);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace desktop

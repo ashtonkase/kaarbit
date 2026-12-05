@@ -8,6 +8,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -89,6 +90,18 @@ std::optional<std::int64_t> parse_i64(std::string_view text) noexcept {
 
 bool is_retryable_sqlstate(std::string_view sqlstate) noexcept {
     return sqlstate == "40001" || sqlstate == "40P01";
+}
+
+std::string normalize_media_type(std::string_view raw) {
+    if (raw.empty()) {
+        return "MUSIC";
+    }
+    std::string out;
+    out.reserve(raw.size());
+    for (const char c : raw) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    return out;
 }
 
 constexpr int kMaxSerializableRetries = 40;
@@ -1194,6 +1207,20 @@ asio::awaitable<SellerSalesQueryResult> LedgerDb::get_seller_sales(std::string s
         "           re.created_at AS sort_ts "
         "    FROM redownload_events re "
         "    WHERE re.seller_id = $1::uuid AND re.fee_cents > 0 "
+        "    UNION ALL "
+        "    SELECT te.receipt_id::text AS receipt_id, "
+        "           'TRAILER_FEE'::text AS event_type, "
+        "           te.buyer_id::text AS buyer_id, "
+        "           te.trailer_pack_id::text AS pack_id, "
+        "           te.pack_title AS pack_title, "
+        "           te.fee_cents AS gross_amount_cents, "
+        "           te.seller_cents AS seller_payable_cents, "
+        "           te.platform_fee_cents AS platform_fee_cents, "
+        "           te.pull_number AS download_count, "
+        "           TO_CHAR(te.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at_utc, "
+        "           te.created_at AS sort_ts "
+        "    FROM trailer_download_events te "
+        "    WHERE te.seller_id = $1::uuid AND te.fee_cents > 0 "
         ") combined "
         "ORDER BY sort_ts DESC",
         {PgParam::text(seller_user_id)});
@@ -1278,6 +1305,19 @@ asio::awaitable<BuyerInvoicesQueryResult> LedgerDb::get_buyer_invoices(std::stri
         "           re.created_at AS sort_ts "
         "    FROM redownload_events re "
         "    WHERE re.buyer_id = $1::uuid "
+        "    UNION ALL "
+        "    SELECT te.receipt_id::text AS receipt_id, "
+        "           CASE WHEN te.fee_cents > 0 THEN 'TRAILER_FEE' ELSE 'TRAILER_FREE' END AS event_type, "
+        "           te.seller_id::text AS seller_id, "
+        "           te.trailer_pack_id::text AS pack_id, "
+        "           te.pack_title AS pack_title, "
+        "           te.fee_cents AS amount_cents, "
+        "           te.pull_number AS download_count, "
+        "           0 AS remaining_free_downloads, "
+        "           TO_CHAR(te.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at_utc, "
+        "           te.created_at AS sort_ts "
+        "    FROM trailer_download_events te "
+        "    WHERE te.buyer_id = $1::uuid "
         ") combined "
         "ORDER BY sort_ts DESC",
         {PgParam::text(buyer_user_id)});
@@ -1654,6 +1694,490 @@ asio::awaitable<LedgerAuditSummary> LedgerDb::audit_global_ledger() {
     out.ok = true;
     out.global_sum_cents = *global_sum;
     out.unbalanced_journal_count = *unbalanced;
+    co_return out;
+}
+
+asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInput input) {
+    PublishPackResult out{};
+    out.pack_id = input.pack_id;
+    out.is_trailer = input.is_trailer;
+    out.trailer_pack_id = input.trailer_pack_id;
+
+    const std::string media_type = normalize_media_type(input.media_type);
+    out.media_type = media_type;
+
+    if (!is_valid_uuid(input.pack_id) || !is_valid_uuid(input.seller_id) ||
+        input.title.empty() || input.title.size() > 256U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid pack_id, seller_id, or title";
+        co_return out;
+    }
+    if (media_type != "MUSIC" && media_type != "MOVIE") {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "media_type must be MUSIC or MOVIE";
+        co_return out;
+    }
+    if (input.cover_art_b64.size() > 131072U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "cover_art_b64 exceeds 128 KiB limit";
+        co_return out;
+    }
+    if (input.price_cents < 0 || (!input.is_trailer && input.price_cents <= 0)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = input.is_trailer
+            ? "Trailer price_cents cannot be negative"
+            : "Main pack price_cents must be greater than 0";
+        co_return out;
+    }
+
+    if (media_type == "MOVIE" && !input.is_trailer) {
+        if (!is_valid_uuid(input.trailer_pack_id) || input.trailer_pack_id == input.pack_id) {
+            out.status = LedgerStatus::InvalidInput;
+            out.error_message = "MOVIE listings require a trailer (is_trailer=true) and valid trailer_pack_id";
+            co_return out;
+        }
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    auto begin = co_await conn->async_exec("BEGIN");
+    if (!begin.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = begin.error;
+        conn->close();
+        co_return out;
+    }
+
+    if (media_type == "MOVIE" && !input.is_trailer) {
+        if (input.has_inline_trailer) {
+            const std::string tr_title = input.trailer_title.empty()
+                ? (input.title + " (Trailer)")
+                : input.trailer_title;
+            auto tr_ins = co_await conn->async_exec_params(
+                "INSERT INTO pack_listings "
+                "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64) "
+                "VALUES ($1::uuid, $2::uuid, $3, $4, 'MOVIE', TRUE, NULL, 0, $5) "
+                "ON CONFLICT (pack_id) DO UPDATE SET "
+                "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
+                "media_type = 'MOVIE', is_trailer = TRUE, trailer_pack_id = NULL, price_cents = 0, "
+                "cover_art_b64 = EXCLUDED.cover_art_b64, updated_at = NOW()",
+                {
+                    PgParam::text(input.trailer_pack_id),
+                    PgParam::text(input.seller_id),
+                    PgParam::text(tr_title),
+                    PgParam::text(input.artist),
+                    PgParam::text(input.cover_art_b64),
+                });
+            if (!tr_ins.ok) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::DatabaseError;
+                out.error_message = tr_ins.error;
+                co_return out;
+            }
+        } else {
+            auto tr_chk = co_await conn->async_exec_params(
+                "SELECT 1 FROM pack_listings "
+                "WHERE pack_id = $1::uuid AND seller_id = $2::uuid AND is_trailer = TRUE",
+                {PgParam::text(input.trailer_pack_id), PgParam::text(input.seller_id)});
+            if (!tr_chk.ok) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::DatabaseError;
+                out.error_message = tr_chk.error;
+                co_return out;
+            }
+            if (PQntuples(tr_chk.result.get()) == 0) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::InvalidInput;
+                out.error_message = "MOVIE listings require a trailer (is_trailer=true) and valid trailer_pack_id";
+                co_return out;
+            }
+        }
+    }
+
+    QueryOutcome up;
+    if (is_valid_uuid(input.trailer_pack_id) && !input.is_trailer) {
+        up = co_await conn->async_exec_params(
+            "INSERT INTO pack_listings "
+            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, $7::uuid, $8::bigint, $9) "
+            "ON CONFLICT (pack_id) DO UPDATE SET "
+            "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
+            "media_type = EXCLUDED.media_type, is_trailer = EXCLUDED.is_trailer, "
+            "trailer_pack_id = EXCLUDED.trailer_pack_id, price_cents = EXCLUDED.price_cents, "
+            "cover_art_b64 = EXCLUDED.cover_art_b64, updated_at = NOW()",
+            {
+                PgParam::text(input.pack_id),
+                PgParam::text(input.seller_id),
+                PgParam::text(input.title),
+                PgParam::text(input.artist),
+                PgParam::text(media_type),
+                PgParam::text(input.is_trailer ? "true" : "false"),
+                PgParam::text(input.trailer_pack_id),
+                PgParam::text(std::to_string(input.price_cents)),
+                PgParam::text(input.cover_art_b64),
+            });
+    } else {
+        up = co_await conn->async_exec_params(
+            "INSERT INTO pack_listings "
+            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, NULL, $7::bigint, $8) "
+            "ON CONFLICT (pack_id) DO UPDATE SET "
+            "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
+            "media_type = EXCLUDED.media_type, is_trailer = EXCLUDED.is_trailer, "
+            "trailer_pack_id = NULL, price_cents = EXCLUDED.price_cents, "
+            "cover_art_b64 = EXCLUDED.cover_art_b64, updated_at = NOW()",
+            {
+                PgParam::text(input.pack_id),
+                PgParam::text(input.seller_id),
+                PgParam::text(input.title),
+                PgParam::text(input.artist),
+                PgParam::text(media_type),
+                PgParam::text(input.is_trailer ? "true" : "false"),
+                PgParam::text(std::to_string(input.is_trailer ? 0 : input.price_cents)),
+                PgParam::text(input.cover_art_b64),
+            });
+    }
+
+    if (!up.ok) {
+        (void)co_await conn->async_exec("ROLLBACK");
+        release_connection(std::move(conn));
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = up.error;
+        co_return out;
+    }
+
+    auto commit = co_await conn->async_exec("COMMIT");
+    if (!commit.ok) {
+        (void)co_await conn->async_exec("ROLLBACK");
+        release_connection(std::move(conn));
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = commit.error;
+        co_return out;
+    }
+
+    release_connection(std::move(conn));
+    out.status = LedgerStatus::Ok;
+    co_return out;
+}
+
+asio::awaitable<TrailerPullResult> LedgerDb::pull_trailer(
+    std::string buyer_user_id,
+    std::string seller_user_id,
+    std::string trailer_pack_id,
+    std::string fx_rate_ngn,
+    std::string pack_title) {
+    TrailerPullResult out{};
+    out.pack_title = pack_title;
+    if (!is_valid_uuid(buyer_user_id) || !is_valid_uuid(seller_user_id) ||
+        !is_valid_uuid(trailer_pack_id) || buyer_user_id == seller_user_id ||
+        !is_valid_decimal_rate(fx_rate_ngn)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid trailer pull parameters";
+        co_return out;
+    }
+
+    const std::string buyer_wallet_code = "USER_WALLET_" + buyer_user_id;
+    const std::string seller_payable_code = "CREATOR_PAYABLE_" + seller_user_id;
+
+    for (int attempt = 0; attempt < kMaxSerializableRetries; ++attempt) {
+        auto conn = co_await acquire_connection();
+        if (!conn) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = "Failed to connect to PostgreSQL";
+            co_return out;
+        }
+
+        std::string sqlstate;
+        auto begin = co_await conn->async_exec("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        if (!begin.ok) {
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = begin.error;
+            conn->close();
+            co_return out;
+        }
+
+        const auto rollback_and_check_retry = [&](const std::string& err, const std::string& state) -> asio::awaitable<bool> {
+            (void)co_await conn->async_exec("ROLLBACK");
+            if (is_retryable_sqlstate(state) && attempt + 1 < kMaxSerializableRetries) {
+                serializable_retry_count_.fetch_add(1, std::memory_order_relaxed);
+                release_connection(std::move(conn));
+                const std::uint32_t max_ms =
+                    std::min<std::uint32_t>(50U, 2U * static_cast<std::uint32_t>(attempt + 1));
+                const std::uint32_t delay_ms = 1U + randombytes_uniform(max_ms);
+                asio::steady_timer timer(executor_);
+                timer.expires_after(std::chrono::milliseconds{delay_ms});
+                (void)co_await timer.async_wait(asio::as_tuple(asio::use_awaitable));
+                co_return true;
+            }
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = err;
+            release_connection(std::move(conn));
+            co_return false;
+        };
+
+        auto dl_sel = co_await conn->async_exec_params(
+            "SELECT download_count FROM trailer_downloads "
+            "WHERE buyer_id = $1::uuid AND trailer_pack_id = $2::uuid FOR UPDATE",
+            {PgParam::text(buyer_user_id), PgParam::text(trailer_pack_id)});
+        if (!dl_sel.ok) {
+            if (co_await rollback_and_check_retry(dl_sel.error, dl_sel.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        std::int32_t pull_number = 1;
+        const bool existing_row = (PQntuples(dl_sel.result.get()) > 0);
+        if (existing_row) {
+            const auto cur_cnt = parse_i64(PQgetvalue(dl_sel.result.get(), 0, 0));
+            if (!cur_cnt || *cur_cnt < 1) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::DatabaseError;
+                out.error_message = "Corrupted trailer_downloads record";
+                co_return out;
+            }
+            pull_number = static_cast<std::int32_t>(*cur_cnt + 1LL);
+        }
+
+        std::int64_t fee_cents = 0;
+        std::int64_t seller_cents = 0;
+        std::int64_t platform_fee_cents = 0;
+        std::int64_t buyer_balance_after = 0;
+        std::string journal_entry_id;
+        std::string helper_err;
+
+        if (!existing_row) {
+            // 1st trailer pull per user is free (0 cents). Do not require positive wallet balance.
+            auto bal_sel = co_await conn->async_exec_params(
+                "SELECT COALESCE(-SUM(ll.amount_cents), 0) "
+                "FROM accounts a LEFT JOIN ledger_lines ll ON ll.account_id = a.id "
+                "WHERE a.code = $1",
+                {PgParam::text(buyer_wallet_code)});
+            if (!bal_sel.ok) {
+                if (co_await rollback_and_check_retry(bal_sel.error, bal_sel.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+            if (PQntuples(bal_sel.result.get()) == 1) {
+                buyer_balance_after = parse_i64(PQgetvalue(bal_sel.result.get(), 0, 0)).value_or(0);
+            }
+
+            auto ins_dl = co_await conn->async_exec_params(
+                "INSERT INTO trailer_downloads (buyer_id, trailer_pack_id, seller_id, download_count) "
+                "VALUES ($1::uuid, $2::uuid, $3::uuid, 1)",
+                {PgParam::text(buyer_user_id), PgParam::text(trailer_pack_id), PgParam::text(seller_user_id)});
+            if (!ins_dl.ok) {
+                if (co_await rollback_and_check_retry(ins_dl.error, ins_dl.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+        } else {
+            // Subsequent trailer re-download: flat $0.10 (10 cents) split 85/15 (8 Seller / 2 SYS_REV_FEE).
+            fee_cents = 10;
+            seller_cents = (fee_cents * 85LL) / 100LL; // 8
+            platform_fee_cents = fee_cents - seller_cents; // 2
+
+            const auto buyer_wallet_id = co_await ensure_account_id(
+                *conn, buyer_user_id, buyer_wallet_code, "LIABILITY", helper_err, sqlstate);
+            if (!buyer_wallet_id) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            const auto current_balance = co_await query_credit_balance_cents(
+                *conn, *buyer_wallet_id, helper_err, sqlstate);
+            if (!current_balance) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            if (*current_balance < fee_cents) {
+                (void)co_await conn->async_exec("ROLLBACK");
+                release_connection(std::move(conn));
+                out.status = LedgerStatus::InsufficientFunds;
+                out.error_message = "Insufficient wallet balance for $0.10 trailer re-download fee";
+                out.buyer_balance_cents = *current_balance;
+                co_return out;
+            }
+
+            const auto seller_payable_id = co_await ensure_account_id(
+                *conn, seller_user_id, seller_payable_code, "LIABILITY", helper_err, sqlstate);
+            if (!seller_payable_id) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            const auto sys_rev_fee_id = co_await ensure_account_id(
+                *conn, std::nullopt, "SYS_REV_FEE", "REVENUE", helper_err, sqlstate);
+            if (!sys_rev_fee_id) {
+                if (co_await rollback_and_check_retry(helper_err, sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            const std::string ref_id =
+                "trailer:" + buyer_user_id + ":" + trailer_pack_id + ":" + std::to_string(pull_number);
+            auto je_ins = co_await conn->async_exec_params(
+                "INSERT INTO journal_entries (reference_type, reference_id, fx_rate_ngn, description) "
+                "VALUES ('TRAILER_FEE', $1, $2::numeric(12,4), $3) "
+                "RETURNING id::text",
+                {
+                    PgParam::text(ref_id),
+                    PgParam::text(fx_rate_ngn),
+                    PgParam::text("Trailer re-download #" + std::to_string(pull_number) + " for " + trailer_pack_id),
+                });
+            if (!je_ins.ok || PQntuples(je_ins.result.get()) != 1) {
+                if (co_await rollback_and_check_retry(
+                        je_ins.ok ? "Missing journal_entry_id" : je_ins.error, je_ins.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            journal_entry_id = PQgetvalue(je_ins.result.get(), 0, 0);
+
+            auto lines_ins = co_await conn->async_exec_params(
+                "INSERT INTO ledger_lines (journal_entry_id, account_id, amount_cents) VALUES "
+                "($1::uuid, $2::bigint, $3::bigint), "
+                "($1::uuid, $4::bigint, $5::bigint), "
+                "($1::uuid, $6::bigint, $7::bigint)",
+                {
+                    PgParam::text(journal_entry_id),
+                    PgParam::text(std::to_string(*buyer_wallet_id)),
+                    PgParam::text(std::to_string(fee_cents)),
+                    PgParam::text(std::to_string(*seller_payable_id)),
+                    PgParam::text(std::to_string(-seller_cents)),
+                    PgParam::text(std::to_string(*sys_rev_fee_id)),
+                    PgParam::text(std::to_string(-platform_fee_cents)),
+                });
+            if (!lines_ins.ok) {
+                if (co_await rollback_and_check_retry(lines_ins.error, lines_ins.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            auto upd_dl = co_await conn->async_exec_params(
+                "UPDATE trailer_downloads SET download_count = $3::integer, last_pulled_at = NOW() "
+                "WHERE buyer_id = $1::uuid AND trailer_pack_id = $2::uuid",
+                {
+                    PgParam::text(buyer_user_id),
+                    PgParam::text(trailer_pack_id),
+                    PgParam::text(std::to_string(pull_number)),
+                });
+            if (!upd_dl.ok) {
+                if (co_await rollback_and_check_retry(upd_dl.error, upd_dl.sqlstate)) {
+                    continue;
+                }
+                co_return out;
+            }
+
+            buyer_balance_after = *current_balance - fee_cents;
+        }
+
+        const std::string receipt_id = generate_uuid_v4();
+        const std::int64_t issued_at_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const ReceiptPayload payload{
+            .receipt_id = receipt_id,
+            .buyer_id = buyer_user_id,
+            .seller_id = seller_user_id,
+            .pack_id = trailer_pack_id,
+            .amount_cents = fee_cents,
+            .issued_at_unix = issued_at_unix,
+        };
+        const auto signature = sign_receipt_payload(payload, ed25519_secret_key_);
+
+        QueryOutcome ev_ins;
+        if (journal_entry_id.empty()) {
+            ev_ins = co_await conn->async_exec_params(
+                "INSERT INTO trailer_download_events "
+                "(receipt_id, buyer_id, seller_id, trailer_pack_id, pack_title, pull_number, fee_cents, seller_cents, platform_fee_cents, journal_entry_id) "
+                "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::integer, $7::bigint, $8::bigint, $9::bigint, NULL)",
+                {
+                    PgParam::text(receipt_id),
+                    PgParam::text(buyer_user_id),
+                    PgParam::text(seller_user_id),
+                    PgParam::text(trailer_pack_id),
+                    PgParam::text(pack_title),
+                    PgParam::text(std::to_string(pull_number)),
+                    PgParam::text(std::to_string(fee_cents)),
+                    PgParam::text(std::to_string(seller_cents)),
+                    PgParam::text(std::to_string(platform_fee_cents)),
+                });
+        } else {
+            ev_ins = co_await conn->async_exec_params(
+                "INSERT INTO trailer_download_events "
+                "(receipt_id, buyer_id, seller_id, trailer_pack_id, pack_title, pull_number, fee_cents, seller_cents, platform_fee_cents, journal_entry_id) "
+                "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::integer, $7::bigint, $8::bigint, $9::bigint, $10::uuid)",
+                {
+                    PgParam::text(receipt_id),
+                    PgParam::text(buyer_user_id),
+                    PgParam::text(seller_user_id),
+                    PgParam::text(trailer_pack_id),
+                    PgParam::text(pack_title),
+                    PgParam::text(std::to_string(pull_number)),
+                    PgParam::text(std::to_string(fee_cents)),
+                    PgParam::text(std::to_string(seller_cents)),
+                    PgParam::text(std::to_string(platform_fee_cents)),
+                    PgParam::text(journal_entry_id),
+                });
+        }
+        if (!ev_ins.ok) {
+            if (co_await rollback_and_check_retry(ev_ins.error, ev_ins.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        auto commit = co_await conn->async_exec("COMMIT");
+        if (!commit.ok) {
+            if (co_await rollback_and_check_retry(commit.error, commit.sqlstate)) {
+                continue;
+            }
+            co_return out;
+        }
+
+        out.status = LedgerStatus::Ok;
+        out.pull_count = pull_number;
+        out.fee_cents = fee_cents;
+        out.buyer_balance_cents = buyer_balance_after;
+        out.seller_payable_cents = seller_cents;
+        out.platform_fee_cents = platform_fee_cents;
+        out.receipt = SignedReceiptToken{
+            .receipt_id = receipt_id,
+            .buyer_id = buyer_user_id,
+            .seller_id = seller_user_id,
+            .pack_id = trailer_pack_id,
+            .amount_cents = fee_cents,
+            .issued_at_unix = issued_at_unix,
+            .signature_hex = bytes_to_hex(signature),
+            .public_key_hex = bytes_to_hex(ed25519_public_key_),
+        };
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::DatabaseError;
+    out.error_message = "Exceeded SERIALIZABLE retry limit";
     co_return out;
 }
 

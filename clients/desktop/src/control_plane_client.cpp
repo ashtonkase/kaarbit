@@ -15,6 +15,7 @@
 #include <sodium.h>
 
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <mutex>
 #include <string_view>
@@ -64,6 +65,24 @@ std::string compute_paddle_sig(
     std::array<unsigned char, crypto_auth_hmacsha256_BYTES> mac{};
     crypto_auth_hmacsha256_final(&state, mac.data());
     return "ts=" + ts + ";h1=" + bytes_to_hex(mac.data(), mac.size());
+}
+
+std::string url_encode(std::string_view value) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(value.size() * 2U);
+    for (const unsigned char c : value) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            out.push_back('+');
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4U) & 0x0FU]);
+            out.push_back(kHex[c & 0x0FU]);
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -177,10 +196,24 @@ bool ControlPlaneClient::send_http(
 
 bool ControlPlaneClient::fetch_online_stores(
     std::vector<OnlineStoreEntry>& out_stores,
-    std::string& out_error) const {
+    std::string& out_error,
+    const std::string& media_type,
+    const std::string& search_query) const {
+    std::string target = "/stores/online";
+    char sep = '?';
+    if (!media_type.empty() && media_type != "ALL") {
+        target += sep;
+        target += "media_type=" + url_encode(media_type);
+        sep = '&';
+    }
+    if (!search_query.empty()) {
+        target += sep;
+        target += "q=" + url_encode(search_query);
+    }
+
     int status = 0;
     std::string body;
-    if (!send_http("GET", "/stores/online", {}, {}, status, body, out_error)) {
+    if (!send_http("GET", target, {}, {}, status, body, out_error)) {
         return false;
     }
     if (status != 200) {
@@ -199,6 +232,65 @@ bool ControlPlaneClient::fetch_online_stores(
         return false;
     }
     out_stores = std::move(parsed.stores);
+    return true;
+}
+
+bool ControlPlaneClient::publish_pack(
+    const PublishPackApiRequest& req,
+    PublishPackApiResponse& out_response,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/packs/publish", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.error + ": " + err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /packs/publish";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /packs/publish response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::pull_trailer(
+    const TrailerPullApiRequest& req,
+    TrailerPullApiResponse& out_response,
+    std::string& out_receipt_json,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/trailer/pull", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.error + ": " + err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /trailer/pull";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /trailer/pull response JSON";
+        return false;
+    }
+    out_receipt_json.clear();
+    (void)glz::write_json(out_response.receipt_token, out_receipt_json);
     return true;
 }
 

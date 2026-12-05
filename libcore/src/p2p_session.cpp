@@ -46,6 +46,8 @@ struct WsOutboundHeartbeat {
     std::string type{"heartbeat"};
     std::string store_id;
     std::string seller_id;
+    std::string store_name;
+    std::string store_icon_b64;
 };
 
 struct WsOutboundStoreClose {
@@ -59,6 +61,10 @@ struct WsOutboundAnnouncePack {
     std::string role;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
@@ -77,6 +83,12 @@ struct PackManifestJson {
     std::string pack_id;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
+    std::string store_name;
+    std::string store_icon_b64;
     std::int64_t price_cents{1000};
     std::string description;
 };
@@ -386,11 +398,17 @@ std::string lowercase_extension(const std::filesystem::path& p) {
     return ext;
 }
 
+bool is_video_extension(std::string_view ext_lower) noexcept {
+    return ext_lower == ".mp4" || ext_lower == ".mov" ||
+           ext_lower == ".mkv" || ext_lower == ".webm";
+}
+
 bool scan_media_files_in_path(
     const std::filesystem::path& input_path,
     std::vector<std::filesystem::path>& out_media_files,
     std::filesystem::path& out_primary_path,
-    std::string& out_file_name) {
+    std::string& out_file_name,
+    std::string_view preferred_media_type = "MUSIC") {
     out_media_files.clear();
     std::error_code ec;
     if (!std::filesystem::exists(input_path, ec)) {
@@ -419,12 +437,21 @@ bool scan_media_files_in_path(
     }
     std::sort(out_media_files.begin(), out_media_files.end());
 
-    // Prefer the first .wav file as primary transfer/watermark asset, otherwise first media file.
+    // Prefer a video file when media_type == "MOVIE", otherwise prefer .wav.
     out_primary_path = out_media_files.front();
-    for (const auto& candidate : out_media_files) {
-        if (lowercase_extension(candidate) == ".wav") {
-            out_primary_path = candidate;
-            break;
+    if (preferred_media_type == "MOVIE") {
+        for (const auto& candidate : out_media_files) {
+            if (is_video_extension(lowercase_extension(candidate))) {
+                out_primary_path = candidate;
+                break;
+            }
+        }
+    } else {
+        for (const auto& candidate : out_media_files) {
+            if (lowercase_extension(candidate) == ".wav") {
+                out_primary_path = candidate;
+                break;
+            }
         }
     }
     out_file_name = out_primary_path.filename().string();
@@ -1442,18 +1469,68 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
         return -1;
     }
 
+    std::error_code ec;
+    std::string title;
+    std::string artist;
+    std::string media_type = "MUSIC";
+    bool is_trailer = false;
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
+    std::string manifest_store_name;
+    std::string manifest_store_icon_b64;
+    std::int64_t price_cents = 1000;
+
+    {
+        std::filesystem::path manifest_path = storage_dir_ / "seller_manifests" / (pack_id + ".json");
+        if (!std::filesystem::exists(manifest_path, ec)) {
+            if (std::filesystem::is_directory(folder_path, ec)) {
+                manifest_path = folder_path / "pack_manifest.json";
+            } else {
+                manifest_path = folder_path.parent_path() / "pack_manifest.json";
+            }
+        }
+        if (std::filesystem::exists(manifest_path, ec)) {
+            std::ifstream mfs(manifest_path, std::ios::binary);
+            if (mfs) {
+                std::string raw((std::istreambuf_iterator<char>(mfs)), std::istreambuf_iterator<char>());
+                wire_detail::PackManifestJson pm{};
+                if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(pm, raw)) {
+                    if (!pm.title.empty()) {
+                        title = pm.title;
+                    }
+                    artist = pm.artist;
+                    if (!pm.media_type.empty()) {
+                        media_type = pm.media_type;
+                    }
+                    is_trailer = pm.is_trailer;
+                    trailer_pack_id = pm.trailer_pack_id;
+                    cover_art_b64 = pm.cover_art_b64;
+                    manifest_store_name = pm.store_name;
+                    manifest_store_icon_b64 = pm.store_icon_b64;
+                    if (is_trailer) {
+                        price_cents = pm.price_cents >= 0 ? pm.price_cents : 0;
+                    } else if (pm.price_cents > 0) {
+                        price_cents = pm.price_cents;
+                    }
+                }
+            }
+        }
+    }
+
     std::vector<std::filesystem::path> media_files;
     std::filesystem::path wav_path;
     std::string file_name;
-    if (!scan_media_files_in_path(folder_path, media_files, wav_path, file_name)) {
+    if (!scan_media_files_in_path(folder_path, media_files, wav_path, file_name, media_type)) {
         return -2;
+    }
+    if (title.empty()) {
+        title = file_name;
     }
     const auto file_count = static_cast<std::uint32_t>(media_files.size());
 
     // Persist or load deterministic per-pack canonical encryption key in seller storage.
     CanonicalKey key{};
     const auto key_path = storage_dir_ / "seller_canonical" / (pack_id + ".key");
-    std::error_code ec;
     std::filesystem::create_directories(storage_dir_ / "seller_canonical", ec);
     std::filesystem::create_directories(storage_dir_ / "seller_watermarked", ec);
     if (std::filesystem::exists(key_path, ec)) {
@@ -1471,32 +1548,15 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
         }
     }
 
-    std::string title = file_name;
-    std::string artist;
-    std::int64_t price_cents = 1000;
-    {
-        const auto manifest_path = folder_path / "pack_manifest.json";
-        if (std::filesystem::exists(manifest_path, ec)) {
-            std::ifstream mfs(manifest_path, std::ios::binary);
-            if (mfs) {
-                std::string raw((std::istreambuf_iterator<char>(mfs)), std::istreambuf_iterator<char>());
-                wire_detail::PackManifestJson pm{};
-                if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(pm, raw)) {
-                    if (!pm.title.empty()) {
-                        title = pm.title;
-                    }
-                    artist = pm.artist;
-                    if (pm.price_cents > 0) {
-                        price_cents = pm.price_cents;
-                    }
-                }
-            }
-        }
-    }
-
     bool should_announce = false;
     {
         std::lock_guard lock(state_mutex_);
+        if (!manifest_store_name.empty()) {
+            store_name_ = manifest_store_name;
+        }
+        if (!manifest_store_icon_b64.empty()) {
+            store_icon_b64_ = manifest_store_icon_b64;
+        }
         mounted_packs_[pack_id] = MountedPack{
             .pack_id = pack_id,
             .folder_path = folder_path,
@@ -1504,6 +1564,10 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .file_name = file_name,
             .title = title,
             .artist = artist,
+            .media_type = media_type,
+            .is_trailer = is_trailer,
+            .trailer_pack_id = trailer_pack_id,
+            .cover_art_b64 = cover_art_b64,
             .price_cents = price_cents,
             .file_count = file_count,
             .media_files = std::move(media_files),
@@ -1524,6 +1588,10 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .role = "seller",
             .title = title,
             .artist = artist,
+            .media_type = media_type,
+            .is_trailer = is_trailer,
+            .trailer_pack_id = trailer_pack_id,
+            .cover_art_b64 = cover_art_b64,
             .price_cents = price_cents,
             .file_name = file_name,
             .file_count = file_count,
@@ -1534,15 +1602,20 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
 }
 
 void NodeEngine::announce_all_seller_packs() {
-    std::vector<MountedPack> packs;
+    std::vector<MountedPack> trailers;
+    std::vector<MountedPack> mains;
     {
         std::lock_guard lock(state_mutex_);
         for (const auto& [k, p] : mounted_packs_) {
             (void)k;
-            packs.push_back(p);
+            if (p.is_trailer) {
+                trailers.push_back(p);
+            } else {
+                mains.push_back(p);
+            }
         }
     }
-    for (const auto& p : packs) {
+    auto announce_one = [this](const MountedPack& p) {
         (void)send_ws_text(to_json(WsOutboundPublishRelayKey{
             .type = "publish_relay_key",
             .pack_id = p.pack_id,
@@ -1554,19 +1627,34 @@ void NodeEngine::announce_all_seller_packs() {
             .role = "seller",
             .title = p.title,
             .artist = p.artist,
+            .media_type = p.media_type,
+            .is_trailer = p.is_trailer,
+            .trailer_pack_id = p.trailer_pack_id,
+            .cover_art_b64 = p.cover_art_b64,
             .price_cents = p.price_cents,
             .file_name = p.file_name,
             .file_count = p.file_count > 0U ? p.file_count : 1U,
         }));
+    };
+    // Announce trailers FIRST so Control Plane's mandatory MOVIE trailer check passes.
+    for (const auto& p : trailers) {
+        announce_one(p);
+    }
+    for (const auto& p : mains) {
+        announce_one(p);
     }
 }
 
 void NodeEngine::heartbeat_loop() {
     while (!stopping_.load(std::memory_order_acquire)) {
         bool open_now = false;
+        std::string s_name;
+        std::string s_icon;
         {
             std::lock_guard lock(state_mutex_);
             open_now = store_open_;
+            s_name = store_name_;
+            s_icon = store_icon_b64_;
         }
         if (!open_now) {
             break;
@@ -1577,6 +1665,8 @@ void NodeEngine::heartbeat_loop() {
                 .type = "heartbeat",
                 .store_id = peer_id_,
                 .seller_id = peer_id_,
+                .store_name = s_name,
+                .store_icon_b64 = s_icon,
             }));
         }
 
@@ -1596,9 +1686,13 @@ int NodeEngine::seller_set_store_open(bool is_open) {
         return -1;
     }
 
+    std::string s_name;
+    std::string s_icon;
     {
         std::lock_guard lock(state_mutex_);
         store_open_ = is_open;
+        s_name = store_name_;
+        s_icon = store_icon_b64_;
     }
 
     if (is_open) {
@@ -1611,6 +1705,8 @@ int NodeEngine::seller_set_store_open(bool is_open) {
             .type = "heartbeat",
             .store_id = peer_id_,
             .seller_id = peer_id_,
+            .store_name = s_name,
+            .store_icon_b64 = s_icon,
         }));
         announce_all_seller_packs();
 

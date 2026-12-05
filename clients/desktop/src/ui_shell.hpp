@@ -1,10 +1,14 @@
 #pragma once
 
 #include "desktop/desktop_controller.hpp"
+#include "dx11_textures.hpp"
 
 #include <Windows.h>
+#include <d3d11.h>
 #include <array>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace desktop::ui {
 
@@ -16,8 +20,15 @@ enum class ActiveTab {
     Inspector = 4
 };
 
+enum class BuyerMediaFilter {
+    All = 0,
+    Music = 1,
+    Movies = 2
+};
+
 struct UiState {
     ActiveTab active_tab{ActiveTab::Buyer};
+    Dx11TextureManager textures;
 
     // Connection settings buffer
     std::array<char, 256> server_url_buf{};
@@ -35,13 +46,25 @@ struct UiState {
     std::array<char, 128> artist_buf{};
     float price_usd{10.00F};
     std::array<char, 256> desc_buf{};
+    int media_type_idx{0}; // 0 = MUSIC, 1 = MOVIE
+    std::array<char, 512> cover_art_path_buf{};
+    std::array<char, 512> trailer_path_buf{};
     std::vector<PackMediaFile> scanned_folder_preview;
     std::string seller_feedback;
     bool seller_feedback_error{false};
 
-    // Buyer feedback
+    // Buyer filter, search & feedback
+    BuyerMediaFilter buyer_filter{BuyerMediaFilter::All};
+    std::array<char, 128> buyer_search_buf{};
     std::string buyer_feedback;
     bool buyer_feedback_error{false};
+
+    // Embedded Video Player UI state
+    bool video_pane_open{false};
+    std::uint64_t video_frame_serial{0};
+    int video_tex_w{0};
+    int video_tex_h{0};
+    std::vector<std::uint8_t> video_rgba_scratch;
 
     // Sales & Invoices feedback
     std::string ledger_feedback;
@@ -60,7 +83,12 @@ struct UiState {
 };
 
 void apply_kaarbit_dark_theme();
-void init_ui_state(UiState& state, const DesktopController& controller);
+void init_ui_state(
+    UiState& state,
+    const DesktopController& controller,
+    ID3D11Device* device,
+    ID3D11DeviceContext* context);
+void shutdown_ui_state(UiState& state);
 void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state);
 
 } // namespace desktop::ui

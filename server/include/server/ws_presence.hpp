@@ -28,6 +28,10 @@ struct OnlinePackInfo {
     std::string pack_id;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
@@ -37,6 +41,8 @@ struct OnlineStoreInfo {
     std::string store_id;
     std::string seller_id;
     std::string peer_id;
+    std::string store_name;
+    std::string store_icon_b64;
     std::int64_t last_heartbeat_unix{0};
     std::vector<OnlinePackInfo> packs;
 };
@@ -52,6 +58,10 @@ struct PackSeederInfo {
     std::string role;
     std::string title;
     std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::string cover_art_b64;
     std::int64_t price_cents{1000};
     std::string file_name;
     std::uint32_t file_count{1};
@@ -91,11 +101,15 @@ public:
     boost::asio::awaitable<bool> refresh_store_heartbeat(
         std::string store_id,
         std::string seller_id,
-        std::string peer_id);
+        std::string peer_id,
+        std::string store_name = {},
+        std::string store_icon_b64 = {});
 
     boost::asio::awaitable<bool> remove_store_online(std::string store_id);
 
-    boost::asio::awaitable<OnlineStoresResult> list_online_stores();
+    boost::asio::awaitable<OnlineStoresResult> list_online_stores(
+        std::string_view media_type_filter = {},
+        std::string_view search_query = {});
 
     boost::asio::awaitable<void> handle_websocket(
         boost::beast::websocket::stream<boost::beast::tcp_stream> ws,
@@ -118,6 +132,7 @@ public:
     bool publish_relay_key(const std::string& pack_id, const std::string& seller_id, const std::string& canonical_key_hex);
     std::optional<std::string> get_relay_key(const std::string& pack_id);
     std::optional<std::string> lookup_pack_title(const std::string& pack_id);
+    bool has_seller_trailer(const std::string& trailer_pack_id, const std::string& peer_id) const;
 
     void notify_purchase_confirmed(
         const std::string& event_kind,
@@ -148,7 +163,10 @@ private:
         std::chrono::steady_clock::time_point expires_at;
     };
 
-    void populate_store_packs_locked(OnlineStoreInfo& store) const;
+    void populate_store_packs_locked(
+        OnlineStoreInfo& store,
+        std::string_view media_type_filter,
+        std::string_view search_query) const;
 
     boost::asio::any_io_executor executor_;
     std::string redis_host_;
@@ -162,7 +180,7 @@ private:
     std::shared_ptr<boost::redis::connection> redis_conn_;
     std::unique_ptr<boost::redis::config> redis_cfg_;
 
-    std::mutex sessions_mutex_;
+    mutable std::mutex sessions_mutex_;
     std::unordered_map<std::string, std::weak_ptr<WsSession>> peer_sessions_;
     std::unordered_map<std::string, std::vector<PackSeederInfo>> pack_seeders_;
     std::unordered_map<std::string, RelayKeyEntry> pack_relay_keys_;

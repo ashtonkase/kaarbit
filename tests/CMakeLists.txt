@@ -92,6 +92,27 @@ endif()
 
 add_test(NAME e2e_pass1_hardening COMMAND e2e_pass1_hardening)
 
+add_executable(e2e_pass2_media
+    e2e_pass2_media.cpp
+)
+
+target_link_libraries(e2e_pass2_media
+    PRIVATE
+        server_core
+        project_options
+)
+if(WIN32)
+    find_package(FFMPEG REQUIRED)
+    target_include_directories(e2e_pass2_media SYSTEM PRIVATE "${FFMPEG_INCLUDE_DIRS}")
+    target_link_libraries(e2e_pass2_media
+        PRIVATE
+            desktop_core
+            libcore
+    )
+endif()
+
+add_test(NAME e2e_pass2_media COMMAND e2e_pass2_media)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -100,6 +121,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_stress_test
         e2e_nrs_export
         e2e_pass1_hardening
+        e2e_pass2_media
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

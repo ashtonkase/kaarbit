@@ -3,6 +3,7 @@
 #include "desktop/audio_player.hpp"
 #include "desktop/control_plane_client.hpp"
 #include "desktop/models.hpp"
+#include "desktop/video_player.hpp"
 #include "libcore.h"
 
 #include <atomic>
@@ -25,6 +26,20 @@ struct DesktopConfig {
     std::string profile_name{"default"};
     std::filesystem::path state_file_path;
     std::string dev_paddle_secret{"dev_paddle_webhook_secret"};
+};
+
+struct SellerMountPackRequest {
+    std::string pack_id;
+    std::filesystem::path folder_path;
+    std::string title;
+    std::string artist;
+    std::int64_t price_cents{1000};
+    std::string description;
+    std::string media_type{"MUSIC"};
+    std::string trailer_pack_id;
+    std::filesystem::path trailer_file_path;
+    std::filesystem::path cover_art_path;
+    std::string cover_art_b64;
 };
 
 class DesktopController {
@@ -66,6 +81,11 @@ public:
         std::int64_t price_cents,
         const std::string& description,
         std::string& out_error);
+    bool seller_mount_pack(
+        const SellerMountPackRequest& req,
+        std::string& out_error);
+    bool set_store_icon(const std::filesystem::path& image_path, std::string& out_error);
+    std::string store_icon_b64() const;
     bool seller_set_store_open(bool is_open, std::string& out_error);
     bool is_store_open() const noexcept {
         return store_open_.load(std::memory_order_acquire);
@@ -96,6 +116,11 @@ public:
     bool start_redownload_and_pull(
         const std::string& pack_id,
         std::string& out_error);
+    bool start_trailer_pull(
+        const std::string& seller_id,
+        const std::string& trailer_pack_id,
+        const std::string& pack_title,
+        std::string& out_error);
     bool wait_for_pull_completion(std::chrono::milliseconds timeout);
 
     bool refresh_sales_and_invoices_now(std::string& out_error);
@@ -118,6 +143,10 @@ public:
     // Audio Player (miniaudio)
     AudioPlayer& audio_player() noexcept { return audio_player_; }
     const AudioPlayer& audio_player() const noexcept { return audio_player_; }
+
+    // Video Player (FFmpeg + miniaudio)
+    VideoPlayer& video_player() noexcept { return video_player_; }
+    const VideoPlayer& video_player() const noexcept { return video_player_; }
 
     // Relay Mode
     bool configure_relay(
@@ -146,13 +175,9 @@ private:
     void set_status_banner(std::string msg);
     void save_profile_state_best_effort() const;
     bool seller_mount_pack_internal(
-        const std::string& pack_id,
-        const std::filesystem::path& folder_path,
-        const std::string& title,
-        const std::string& artist,
-        std::int64_t price_cents,
-        const std::string& description,
+        const SellerMountPackRequest& req,
         bool write_manifest,
+        bool publish_to_server,
         bool persist_after,
         std::string& out_error);
 
@@ -177,6 +202,8 @@ private:
     std::vector<ToastNotification> toasts_;
     std::uint64_t next_toast_id_{1};
     std::atomic<bool> force_refresh_ledger_{false};
+    std::filesystem::path store_icon_path_;
+    std::string store_icon_b64_;
 
     mutable std::mutex pull_mu_;
     std::condition_variable pull_cv_;
@@ -188,6 +215,7 @@ private:
     std::thread poller_thread_;
 
     AudioPlayer audio_player_;
+    VideoPlayer video_player_;
 };
 
 } // namespace desktop

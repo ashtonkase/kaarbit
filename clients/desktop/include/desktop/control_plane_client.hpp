@@ -23,7 +23,22 @@ public:
     std::string base_url() const { return base_http_url_; }
     std::string derive_ws_url() const;
 
-    bool fetch_online_stores(std::vector<OnlineStoreEntry>& out_stores, std::string& out_error) const;
+    bool fetch_online_stores(
+        std::vector<OnlineStoreEntry>& out_stores,
+        std::string& out_error,
+        const std::string& media_type = {},
+        const std::string& search_query = {}) const;
+
+    bool publish_pack(
+        const PublishPackApiRequest& req,
+        PublishPackApiResponse& out_response,
+        std::string& out_error) const;
+
+    bool pull_trailer(
+        const TrailerPullApiRequest& req,
+        TrailerPullApiResponse& out_response,
+        std::string& out_receipt_json,
+        std::string& out_error) const;
 
     bool fetch_wallet_balance(
         const std::string& user_id,

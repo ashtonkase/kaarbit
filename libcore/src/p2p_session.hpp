@@ -65,6 +65,10 @@ public:
         std::string file_name;
         std::string title;
         std::string artist;
+        std::string media_type{"MUSIC"};
+        bool is_trailer{false};
+        std::string trailer_pack_id;
+        std::string cover_art_b64;
         std::int64_t price_cents{1000};
         std::uint32_t file_count{1};
         std::vector<std::filesystem::path> media_files;
@@ -160,6 +164,8 @@ private:
     mutable std::mutex state_mutex_;
     std::mutex canonical_prep_mutex_;
     bool store_open_{false};
+    std::string store_name_;
+    std::string store_icon_b64_;
     std::unordered_map<std::string, MountedPack> mounted_packs_;
 
     bool relay_enabled_{false};

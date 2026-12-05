@@ -303,7 +303,7 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     (void)controller.connect(initial_cfg, connect_err);
 
     desktop::ui::UiState ui_state{};
-    desktop::ui::init_ui_state(ui_state, controller);
+    desktop::ui::init_ui_state(ui_state, controller, g_pd3dDevice, g_pd3dDeviceContext);
 
     bool done = false;
     while (!done) {
@@ -342,6 +342,7 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     }
 
     controller.disconnect();
+    desktop::ui::shutdown_ui_state(ui_state);
 
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
