@@ -433,10 +433,11 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 30> kRoutes = {{
+    static constexpr std::array<RouteEntry, 31> kRoutes = {{
         {http::verb::get, "/", &Router::handle_store_web_ui},
         {http::verb::get, "/store", &Router::handle_store_web_ui},
         {http::verb::get, "/store/", &Router::handle_store_web_ui},
+        {http::verb::get, "/kaarbit-icon.png", &Router::handle_brand_icon},
         {http::verb::get, "/api/config/public", &Router::handle_public_config},
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::post, "/webhook/paystack", &Router::handle_paystack_webhook},
@@ -1957,6 +1958,38 @@ asio::awaitable<HttpResponse> Router::handle_store_web_ui(const HttpRequest& req
 
     co_return make_error_response(
         http::status::not_found, req, "not_found", "Web storefront HTML not found");
+}
+
+asio::awaitable<HttpResponse> Router::handle_brand_icon(const HttpRequest& req) {
+    std::vector<std::filesystem::path> candidates;
+    candidates.emplace_back("assets/kaarbit-icon.png");
+    candidates.emplace_back("../assets/kaarbit-icon.png");
+    candidates.emplace_back("../../assets/kaarbit-icon.png");
+    candidates.emplace_back("../../../assets/kaarbit-icon.png");
+#ifdef KAARBIT_SOURCE_DIR
+    candidates.emplace_back(std::filesystem::path(KAARBIT_SOURCE_DIR) / "assets/kaarbit-icon.png");
+#endif
+
+    for (const auto& p : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(p, ec)) {
+            std::ifstream in(p, std::ios::binary);
+            if (in) {
+                std::string png_bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                HttpResponse res{http::status::ok, req.version()};
+                res.set(http::field::server, "kaarbit-control-plane/0.1");
+                res.set(http::field::content_type, "image/png");
+                res.set(http::field::cache_control, "public, max-age=86400");
+                res.keep_alive(req.keep_alive());
+                res.body() = std::move(png_bytes);
+                res.prepare_payload();
+                co_return res;
+            }
+        }
+    }
+
+    co_return make_error_response(
+        http::status::not_found, req, "not_found", "Brand icon PNG not found");
 }
 
 asio::awaitable<HttpResponse> Router::handle_admin_ban_user(const HttpRequest& req) {

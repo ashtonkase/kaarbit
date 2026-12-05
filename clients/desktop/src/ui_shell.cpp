@@ -292,6 +292,34 @@ std::string lookup_pack_cover_b64(const DesktopController& controller, const std
     return {};
 }
 
+std::filesystem::path find_brand_icon_path() {
+    std::vector<std::filesystem::path> candidates;
+
+    std::array<wchar_t, 1024> exe_buf{};
+    const DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf.data(), static_cast<DWORD>(exe_buf.size()));
+    if (exe_len > 0U && exe_len < exe_buf.size()) {
+        const std::filesystem::path exe_dir = std::filesystem::path(exe_buf.data()).parent_path();
+        candidates.emplace_back(exe_dir / "assets" / "kaarbit-icon.png");
+        candidates.emplace_back(exe_dir / "kaarbit-icon.png");
+    }
+
+    candidates.emplace_back("assets/kaarbit-icon.png");
+    candidates.emplace_back("../assets/kaarbit-icon.png");
+    candidates.emplace_back("../../assets/kaarbit-icon.png");
+    candidates.emplace_back("../../../assets/kaarbit-icon.png");
+#ifdef KAARBIT_SOURCE_DIR
+    candidates.emplace_back(std::filesystem::path(KAARBIT_SOURCE_DIR) / "assets" / "kaarbit-icon.png");
+#endif
+
+    std::error_code ec;
+    for (const auto& p : candidates) {
+        if (std::filesystem::is_regular_file(p, ec)) {
+            return p;
+        }
+    }
+    return {};
+}
+
 void open_rate_modal(UiState& state, const std::string& receipt_id, const std::string& pack_title) {
     state.show_rate_modal = true;
     state.rate_receipt_id = receipt_id;
@@ -1066,19 +1094,34 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
 
     // Brand Header
     {
-        ScopedFont f(state.fonts.title);
-        ImGui::TextColored(kVecText, "KAARBIT");
+        const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+        const float icon_sz = 38.0F * scale;
+        if (state.brand_icon_tex != 0) {
+            ImGui::Image(state.brand_icon_tex, ImVec2(icon_sz, icon_sz));
+            ImGui::SameLine(0.0F, 10.0F * scale);
+        }
+        ImGui::BeginGroup();
+        {
+            ScopedFont f(state.fonts.title);
+            ImGui::TextColored(kVecText, "KAARBIT");
+        }
+        {
+            ScopedFont sf(state.fonts.caption);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float line_h = ImGui::GetTextLineHeight();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            icons::draw_status_dot(
+                dl,
+                ImVec2(p.x + 5.0F * scale, p.y + line_h * 0.5F),
+                4.0F * scale,
+                connected ? kColGreen : kColRed);
+            ImGui::Dummy(ImVec2(12.0F * scale, line_h));
+            ImGui::SameLine(0.0F, 4.0F * scale);
+            ImGui::TextColored(connected ? kVecGreen : kVecRed, "%s", connected ? "ONLINE" : "OFFLINE");
+        }
+        ImGui::EndGroup();
     }
-    ImGui::SameLine();
-    {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        icons::draw_status_dot(dl, ImVec2(p.x + 8.0F, p.y + 11.0F), 4.5F, connected ? kColGreen : kColRed);
-        ImGui::Dummy(ImVec2(14.0F, 20.0F));
-        ImGui::SameLine(0.0F, 4.0F);
-        ScopedFont sf(state.fonts.caption);
-        ImGui::TextColored(connected ? kVecGreen : kVecRed, "%s", connected ? "ONLINE" : "OFFLINE");
-    }
+    ImGui::Spacing();
     ImGui::TextColored(kVecMuted, "Profile: %s", cfg.profile_name.c_str());
     ImGui::Spacing();
 
@@ -4038,6 +4081,9 @@ void init_ui_state(
     ID3D11Device* device,
     ID3D11DeviceContext* context) {
     state.textures.init(device, context);
+    if (const auto icon_path = find_brand_icon_path(); !icon_path.empty()) {
+        state.brand_icon_tex = state.textures.get_or_load_file(icon_path);
+    }
     sync_ui_buffers_from_controller(state, controller);
     state.video_hud_last_activity = std::chrono::steady_clock::now();
     copy_to_buf(state.pack_id_buf.data(), state.pack_id_buf.size(), DesktopController::generate_uuid_v4());
@@ -4046,6 +4092,7 @@ void init_ui_state(
 }
 
 void shutdown_ui_state(UiState& state) {
+    state.brand_icon_tex = 0;
     state.textures.shutdown();
 }
 

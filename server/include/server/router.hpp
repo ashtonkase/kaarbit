@@ -356,6 +356,7 @@ private:
     bool verify_admin_key(const HttpRequest& req) const noexcept;
     boost::asio::awaitable<HttpResponse> handle_public_config(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_store_web_ui(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_brand_icon(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paddle_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paystack_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_paystack_checkout(const HttpRequest& req);

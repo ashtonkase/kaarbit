@@ -6,6 +6,7 @@
   <!-- Set content="https://api.kaarbit.ng" before deploying to Firebase Hosting -->
   <meta name="kaarbit-api-base" content="" />
   <title>KAARBIT — P2P Music &amp; Film Storefront</title>
+  <link rel="icon" type="image/png" href="/kaarbit-icon.png" />
   <script src="https://js.paystack.co/v1/inline.js" defer></script>
   <style>
     :root {
@@ -77,18 +78,14 @@
       white-space: nowrap;
     }
 
-    .brand-mark {
-      width: 30px;
-      height: 30px;
+    .brand-icon {
+      width: 32px;
+      height: 32px;
       border-radius: 8px;
-      background: linear-gradient(135deg, #3B82F6 0%, #8B5CF6 100%);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: 900;
-      font-size: 15px;
-      color: #fff;
-      box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+      object-fit: cover;
+      display: block;
+      flex-shrink: 0;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
     }
 
     .nav-controls {
@@ -714,7 +711,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark">K</span>
+        <img class="brand-icon" src="/kaarbit-icon.png" alt="KAARBIT" width="32" height="32" />
         <span>KAARBIT</span>
       </div>
 

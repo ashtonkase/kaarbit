@@ -1,4 +1,5 @@
 #include "desktop/desktop_controller.hpp"
+#include "resource.h"
 #include "ui_shell.hpp"
 
 #include <Windows.h>
@@ -263,6 +264,20 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     wc.style = CS_CLASSDC;
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = hinstance;
+    wc.hIcon = static_cast<HICON>(LoadImageW(
+        hinstance,
+        MAKEINTRESOURCEW(IDI_KAARBIT_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON),
+        LR_DEFAULTCOLOR | LR_SHARED));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(
+        hinstance,
+        MAKEINTRESOURCEW(IDI_KAARBIT_ICON),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR | LR_SHARED));
     wc.lpszClassName = L"KaarbitDesktopClass";
     RegisterClassExW(&wc);
 
@@ -301,6 +316,7 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     desktop::ui::apply_kaarbit_dark_theme(dpi_scale);
 
     desktop::ui::UiState ui_state{};
+    ui_state.dpi_scale = dpi_scale;
     desktop::ui::load_kaarbit_fonts(dpi_scale, ui_state.fonts);
 
     ImGui_ImplWin32_Init(hwnd);

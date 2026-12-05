@@ -185,12 +185,33 @@ asio::awaitable<void> run_default_cors_and_storefront_checks(std::uint16_t port)
 
         require(res.body().find("KAARBIT") != std::string::npos,
                 "Storefront HTML missing KAARBIT branding");
+        require(res.body().find("href=\"/kaarbit-icon.png\"") != std::string::npos,
+                "Storefront HTML missing favicon link for /kaarbit-icon.png");
+        require(res.body().find("src=\"/kaarbit-icon.png\"") != std::string::npos,
+                "Storefront HTML missing navbar img for /kaarbit-icon.png");
         require(res.body().find("kaarbit-api-base") != std::string::npos,
                 "Storefront HTML missing kaarbit-api-base meta tag");
         require(res.body().find("kaarbit://open") != std::string::npos,
                 "Storefront HTML missing kaarbit://open deep link");
         require(res.body().find("Buy Now with Paystack") != std::string::npos,
                 "Storefront HTML missing Paystack purchase CTA");
+    }
+
+    // 2b. GET /kaarbit-icon.png serves the PNG brand icon
+    {
+        const auto res = co_await send_http_request(port, http::verb::get, "/kaarbit-icon.png");
+        require(res.result() == http::status::ok,
+                "Expected 200 OK for GET /kaarbit-icon.png");
+        assert_cors_headers(res, "*");
+
+        const auto ct = res.find(http::field::content_type);
+        require(ct != res.end() && ct->value().find("image/png") != std::string::npos,
+                "Expected image/png Content-Type on /kaarbit-icon.png");
+
+        static constexpr std::string_view kPngMagic = "\x89PNG\r\n\x1a\n";
+        require(res.body().size() > kPngMagic.size() &&
+                    res.body().compare(0, kPngMagic.size(), kPngMagic) == 0,
+                "Expected valid PNG signature in /kaarbit-icon.png response body");
     }
 
     // 3. GET /api/config/public returns safe config without leaking secrets

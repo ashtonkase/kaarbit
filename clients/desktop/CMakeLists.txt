@@ -55,6 +55,12 @@ add_executable(kaarbit-desktop WIN32
     src/dx11_textures.cpp
     src/ui_shell.cpp
     src/win_dialogs.cpp
+    src/kaarbit_desktop.rc
+)
+
+target_compile_definitions(kaarbit-desktop
+    PRIVATE
+        KAARBIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 target_link_libraries(kaarbit-desktop
@@ -65,4 +71,11 @@ target_link_libraries(kaarbit-desktop
         dxgi
         ole32
         shell32
+)
+
+add_custom_command(TARGET kaarbit-desktop POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:kaarbit-desktop>/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/assets/kaarbit-icon.png"
+        "$<TARGET_FILE_DIR:kaarbit-desktop>/assets/kaarbit-icon.png"
 )

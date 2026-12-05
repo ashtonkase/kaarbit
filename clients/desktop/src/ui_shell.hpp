@@ -50,6 +50,7 @@ struct UiFonts {
 struct UiState {
     ActiveTab active_tab{ActiveTab::Storefront};
     Dx11TextureManager textures;
+    ImTextureID brand_icon_tex{0};
     UiFonts fonts{};
     float dpi_scale{1.0F};
 
