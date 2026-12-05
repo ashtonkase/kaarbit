@@ -1,5 +1,6 @@
 #pragma once
 
+#include "server/ban_cache.hpp"
 #include "server/crypto.hpp"
 
 #include <boost/asio/any_io_executor.hpp>
@@ -23,6 +24,7 @@ enum class LedgerStatus {
     InsufficientFunds,
     NotFound,
     AlreadyClaimed,
+    Conflict,
     DatabaseError,
 };
 
@@ -159,6 +161,137 @@ struct AccountBalanceResult {
     std::int64_t debit_balance_cents{0};
 };
 
+struct SellerReputationInfo {
+    std::string seller_id;
+    std::string reputation_tag{"New Seller"};
+    double avg_rating{0.0};
+    std::int32_t rating_count{0};
+    std::int32_t open_report_count{0};
+    bool is_banned{false};
+};
+
+struct CreateRatingResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string rating_id;
+    std::string seller_id;
+    SellerReputationInfo seller_reputation;
+};
+
+struct CreateReportResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string report_id;
+};
+
+struct AbuseReportRecord {
+    std::string id;
+    std::string reporter_id;
+    std::string target_user_id;
+    std::string pack_id;
+    std::string receipt_id;
+    std::string category;
+    std::string details;
+    std::string status;
+    std::string resolution_note;
+    std::string resolved_at_utc;
+    std::string created_at_utc;
+};
+
+struct AdminReportsQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<AbuseReportRecord> reports;
+};
+
+struct ResolveReportResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string report_id;
+    std::string resolved_status;
+};
+
+struct AdminMessageRecord {
+    std::string id;
+    std::string target_user_id;
+    bool is_broadcast{false};
+    std::string title;
+    std::string body;
+    std::string created_at_utc;
+};
+
+struct CreateAdminMessageResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    AdminMessageRecord message;
+};
+
+struct UserMessagesQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<AdminMessageRecord> messages;
+};
+
+struct BanMutationResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string target;
+    std::int64_t expires_at_unix{0};
+};
+
+struct ActiveIpBanRecord {
+    std::string network;
+    std::string reason;
+    std::string expires_at_utc;
+    std::int64_t expires_at_unix{0};
+    std::string created_at_utc;
+};
+
+struct ActiveUserBanRecord {
+    std::string user_id;
+    std::string reason;
+    std::string expires_at_utc;
+    std::int64_t expires_at_unix{0};
+    std::string created_at_utc;
+};
+
+struct LoadedBansResult {
+    bool ok{false};
+    std::string error_message;
+    std::vector<IpBanEntry> ip_bans;
+    std::vector<UserBanEntry> user_bans;
+};
+
+struct DbTelemetryStats {
+    bool pg_ok{false};
+    double pg_ping_ms{0.0};
+    std::int64_t volume_24h_cents{0};
+    std::int64_t revenue_24h_cents{0};
+    std::int64_t volume_all_time_cents{0};
+    std::int64_t revenue_all_time_cents{0};
+    std::int64_t open_reports_count{0};
+    std::vector<ActiveIpBanRecord> active_ip_bans;
+    std::vector<ActiveUserBanRecord> active_user_bans;
+    std::string error_message;
+};
+
+inline std::string compute_reputation_tag(
+    bool is_banned,
+    std::int32_t open_report_count,
+    double avg_rating,
+    std::int32_t rating_count) {
+    if (is_banned) {
+        return "Suspended";
+    }
+    if (open_report_count >= 2 || (rating_count >= 1 && avg_rating < 3.0)) {
+        return "Caution";
+    }
+    if (rating_count >= 3 && avg_rating >= 4.0 && open_report_count == 0) {
+        return "Trusted";
+    }
+    return "New Seller";
+}
+
 class AsyncPgConnection;
 
 class LedgerDb {
@@ -216,6 +349,57 @@ public:
     boost::asio::awaitable<AccountBalanceResult> get_relay_earnings(std::string user_id);
 
     boost::asio::awaitable<LedgerAuditSummary> audit_global_ledger();
+
+    boost::asio::awaitable<LoadedBansResult> load_active_bans();
+
+    boost::asio::awaitable<BanMutationResult> ban_user(
+        std::string user_id,
+        std::string reason,
+        std::int64_t duration_seconds = 0);
+
+    boost::asio::awaitable<BanMutationResult> unban_user(std::string user_id);
+
+    boost::asio::awaitable<BanMutationResult> ban_ip(
+        std::string canonical_cidr,
+        std::string reason,
+        std::int64_t duration_seconds = 0);
+
+    boost::asio::awaitable<BanMutationResult> unban_ip(std::string canonical_cidr);
+
+    boost::asio::awaitable<CreateRatingResult> create_user_rating(
+        std::string receipt_id,
+        std::string buyer_id,
+        std::int32_t stars,
+        std::string comment);
+
+    boost::asio::awaitable<SellerReputationInfo> get_seller_reputation(std::string seller_id);
+
+    boost::asio::awaitable<std::vector<SellerReputationInfo>> get_sellers_reputation(
+        std::vector<std::string> seller_ids);
+
+    boost::asio::awaitable<CreateReportResult> create_abuse_report(
+        std::string reporter_id,
+        std::string target_user_id,
+        std::string pack_id,
+        std::string receipt_id,
+        std::string category,
+        std::string details);
+
+    boost::asio::awaitable<AdminReportsQueryResult> list_abuse_reports(std::string status_filter = {});
+
+    boost::asio::awaitable<ResolveReportResult> resolve_abuse_report(
+        std::string report_id,
+        std::string new_status,
+        std::string resolution_note);
+
+    boost::asio::awaitable<CreateAdminMessageResult> create_admin_message(
+        std::string target_user_id,
+        std::string title,
+        std::string body);
+
+    boost::asio::awaitable<UserMessagesQueryResult> get_user_messages(std::string user_id);
+
+    boost::asio::awaitable<DbTelemetryStats> get_telemetry_stats();
 
     std::span<const std::uint8_t, 32> ed25519_public_key() const noexcept {
         return ed25519_public_key_;

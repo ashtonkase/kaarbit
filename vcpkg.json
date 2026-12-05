@@ -12,6 +12,7 @@
     "glaze",
     "blake3",
     "libdatachannel",
+    "libmaxminddb",
     {
       "name": "imgui",
       "features": [

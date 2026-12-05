@@ -113,6 +113,26 @@ endif()
 
 add_test(NAME e2e_pass2_media COMMAND e2e_pass2_media)
 
+add_executable(e2e_pass3_moderation
+    e2e_pass3_moderation.cpp
+)
+
+target_link_libraries(e2e_pass3_moderation
+    PRIVATE
+        server_core
+        PostgreSQL::PostgreSQL
+        project_options
+)
+if(WIN32)
+    target_link_libraries(e2e_pass3_moderation
+        PRIVATE
+            desktop_core
+            libcore
+    )
+endif()
+
+add_test(NAME e2e_pass3_moderation COMMAND e2e_pass3_moderation)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -122,6 +142,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_nrs_export
         e2e_pass1_hardening
         e2e_pass2_media
+        e2e_pass3_moderation
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

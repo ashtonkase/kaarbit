@@ -1,5 +1,8 @@
 #pragma once
 
+#include "server/ban_cache.hpp"
+#include "server/geoip.hpp"
+
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/beast/core/tcp_stream.hpp>
@@ -44,7 +47,30 @@ struct OnlineStoreInfo {
     std::string store_name;
     std::string store_icon_b64;
     std::int64_t last_heartbeat_unix{0};
+    std::string reputation_tag{"New Seller"};
+    double avg_rating{0.0};
+    std::int32_t rating_count{0};
     std::vector<OnlinePackInfo> packs;
+};
+
+struct RegionalNodeBreakdown {
+    std::string region;
+    std::string country_code;
+    std::uint64_t active_nodes{0};
+    std::uint64_t sellers{0};
+    std::uint64_t buyers{0};
+    std::uint64_t relays{0};
+    double percentage{0.0};
+};
+
+struct NodeTelemetrySnapshot {
+    std::uint64_t active_ws_connections{0};
+    std::uint64_t active_nodes{0};
+    std::uint64_t active_sellers{0};
+    std::uint64_t active_buyers{0};
+    std::uint64_t active_relays{0};
+    std::uint64_t online_stores_count{0};
+    std::vector<RegionalNodeBreakdown> regional_breakdown;
 };
 
 struct OnlineStoresResult {
@@ -80,7 +106,8 @@ public:
         std::string redis_port,
         std::chrono::milliseconds redis_timeout,
         bool enable_redis,
-        std::array<std::uint8_t, 32> ed25519_public_key = {});
+        std::array<std::uint8_t, 32> ed25519_public_key = {},
+        std::shared_ptr<BanCache> ban_cache = {});
 
     ~PresenceService();
 
@@ -113,7 +140,30 @@ public:
 
     boost::asio::awaitable<void> handle_websocket(
         boost::beast::websocket::stream<boost::beast::tcp_stream> ws,
-        boost::beast::http::request<boost::beast::http::string_body> upgrade_req);
+        boost::beast::http::request<boost::beast::http::string_body> upgrade_req,
+        std::string remote_ip = {});
+
+    void register_active_session(const std::shared_ptr<WsSession>& session);
+    void unregister_active_session(const WsSession* session);
+
+    boost::asio::awaitable<std::size_t> disconnect_user(
+        const std::string& user_id,
+        const std::string& reason);
+
+    boost::asio::awaitable<std::size_t> disconnect_banned_ips(
+        const BanCache& ban_cache,
+        const std::string& reason);
+
+    std::size_t push_admin_message(
+        const std::string& message_id,
+        const std::string& target_user_id,
+        const std::string& title,
+        const std::string& body,
+        const std::string& created_at_utc);
+
+    boost::asio::awaitable<std::string> check_redis_status();
+
+    NodeTelemetrySnapshot collect_node_telemetry(const GeoIpService& geoip) const;
 
     bool relay_signal_to_peer(const std::string& target_peer_id, std::string payload);
 
@@ -176,11 +226,13 @@ private:
     bool started_{false};
     std::array<std::uint8_t, 32> ed25519_public_key_{};
     std::string public_key_hex_;
+    std::shared_ptr<BanCache> ban_cache_;
 
     std::shared_ptr<boost::redis::connection> redis_conn_;
     std::unique_ptr<boost::redis::config> redis_cfg_;
 
     mutable std::mutex sessions_mutex_;
+    std::unordered_map<const WsSession*, std::weak_ptr<WsSession>> active_sessions_;
     std::unordered_map<std::string, std::weak_ptr<WsSession>> peer_sessions_;
     std::unordered_map<std::string, std::vector<PackSeederInfo>> pack_seeders_;
     std::unordered_map<std::string, RelayKeyEntry> pack_relay_keys_;

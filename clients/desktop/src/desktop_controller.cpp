@@ -39,6 +39,16 @@ struct WsDownloadCompletedPayload {
     std::string file_name;
 };
 
+struct WsAdminMessagePayload {
+    std::string type;
+    std::string message_id;
+    std::string target_user_id;
+    bool is_broadcast{false};
+    std::string title;
+    std::string body;
+    std::string created_at_utc;
+};
+
 } // namespace ws_event_detail
 
 namespace {
@@ -1653,6 +1663,47 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
             self->force_refresh_ledger_.store(true, std::memory_order_release);
             self->poller_cv_.notify_all();
         }
+        return;
+    }
+
+    if (type_sv == "admin_message") {
+        ws_event_detail::WsAdminMessagePayload ev{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, json_sv)) {
+            if (!ev.title.empty() && !ev.body.empty()) {
+                {
+                    std::lock_guard lock(self->state_mu_);
+                    const bool dismissed = !ev.message_id.empty() &&
+                        self->dismissed_notice_ids_.contains(ev.message_id);
+                    if (!dismissed) {
+                        bool exists = false;
+                        for (const auto& existing : self->admin_notices_) {
+                            if (!ev.message_id.empty() && existing.id == ev.message_id) {
+                                exists = true;
+                                break;
+                            }
+                        }
+                        if (!exists) {
+                            self->admin_notices_.insert(
+                                self->admin_notices_.begin(),
+                                AdminNoticeEntry{
+                                    .id = ev.message_id,
+                                    .target_user_id = ev.target_user_id,
+                                    .is_broadcast = ev.is_broadcast,
+                                    .title = ev.title,
+                                    .body = ev.body,
+                                    .created_at_utc = ev.created_at_utc,
+                                });
+                            if (self->admin_notices_.size() > 10U) {
+                                self->admin_notices_.resize(10U);
+                            }
+                        }
+                    }
+                }
+                const std::string toast_title =
+                    std::string(ev.is_broadcast ? "[ADMIN BROADCAST] " : "[ADMIN NOTICE] ") + ev.title;
+                self->push_toast("admin_message", toast_title, ev.body, 12.0F);
+            }
+        }
     }
 }
 
@@ -1704,6 +1755,117 @@ void DesktopController::dismiss_toast(std::uint64_t toast_id) {
             return t.id == toast_id;
         }),
         toasts_.end());
+}
+
+bool DesktopController::submit_rating(
+    const std::string& receipt_id,
+    std::int32_t stars,
+    const std::string& comment,
+    std::string& out_error) {
+    ControlPlaneClient client;
+    std::string buyer_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        buyer_id = config_.user_id;
+    }
+    CreateRatingApiResponse resp{};
+    if (!client.submit_rating(
+            CreateRatingApiRequest{
+                .receipt_id = receipt_id,
+                .buyer_id = buyer_id,
+                .stars = stars,
+                .comment = comment,
+            },
+            resp,
+            out_error)) {
+        return false;
+    }
+    std::string err_ignored;
+    (void)refresh_online_stores_now(err_ignored);
+    return true;
+}
+
+bool DesktopController::submit_abuse_report(
+    const std::string& target_user_id,
+    const std::string& pack_id,
+    const std::string& receipt_id,
+    const std::string& category,
+    const std::string& details,
+    std::string& out_error) {
+    ControlPlaneClient client;
+    std::string reporter_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        reporter_id = config_.user_id;
+    }
+    CreateReportApiResponse resp{};
+    if (!client.submit_abuse_report(
+            CreateReportApiRequest{
+                .reporter_id = reporter_id,
+                .target_user_id = target_user_id,
+                .pack_id = pack_id,
+                .receipt_id = receipt_id,
+                .category = category,
+                .details = details,
+            },
+            resp,
+            out_error)) {
+        return false;
+    }
+    std::string err_ignored;
+    (void)refresh_online_stores_now(err_ignored);
+    return true;
+}
+
+bool DesktopController::refresh_admin_messages_now(std::string& out_error) {
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+    if (user_id.empty()) {
+        return true;
+    }
+    UserMessagesApiResponse resp{};
+    if (!client.fetch_user_messages(user_id, resp, out_error)) {
+        return false;
+    }
+
+    std::lock_guard lock(state_mu_);
+    std::vector<AdminNoticeEntry> filtered;
+    filtered.reserve(resp.messages.size());
+    for (auto& msg : resp.messages) {
+        if (!msg.id.empty() && dismissed_notice_ids_.contains(msg.id)) {
+            continue;
+        }
+        filtered.push_back(std::move(msg));
+        if (filtered.size() >= 5U) {
+            break;
+        }
+    }
+    admin_notices_ = std::move(filtered);
+    return true;
+}
+
+std::vector<AdminNoticeEntry> DesktopController::active_admin_notices() const {
+    std::lock_guard lock(state_mu_);
+    return admin_notices_;
+}
+
+void DesktopController::dismiss_admin_notice(const std::string& notice_id) {
+    std::lock_guard lock(state_mu_);
+    if (!notice_id.empty()) {
+        dismissed_notice_ids_.insert(notice_id);
+    }
+    admin_notices_.erase(
+        std::remove_if(admin_notices_.begin(), admin_notices_.end(), [&](const AdminNoticeEntry& n) {
+            return n.id == notice_id;
+        }),
+        admin_notices_.end());
 }
 
 std::vector<OnlineStoreEntry> DesktopController::online_stores() const {
@@ -1874,6 +2036,9 @@ void DesktopController::poller_loop() {
         }
         if (forced || (tick % 4U) == 0U) {
             (void)refresh_sales_and_invoices_now(err);
+        }
+        if (forced || (tick % 8U) == 0U) {
+            (void)refresh_admin_messages_now(err);
         }
         ++tick;
 

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace desktop {
@@ -128,10 +129,26 @@ public:
     BuyerInvoicesApiResponse buyer_invoices() const;
     bool export_ledger_csv(const std::filesystem::path& output_path, std::string& out_error) const;
 
-    // Live Toast Notifications
+    // Live Toast Notifications & Trust/Safety
     void push_toast(std::string event_type, std::string title, std::string message, float duration_seconds = 6.0F);
     std::vector<ToastNotification> active_toasts() const;
     void dismiss_toast(std::uint64_t toast_id);
+
+    bool submit_rating(
+        const std::string& receipt_id,
+        std::int32_t stars,
+        const std::string& comment,
+        std::string& out_error);
+    bool submit_abuse_report(
+        const std::string& target_user_id,
+        const std::string& pack_id,
+        const std::string& receipt_id,
+        const std::string& category,
+        const std::string& details,
+        std::string& out_error);
+    bool refresh_admin_messages_now(std::string& out_error);
+    std::vector<AdminNoticeEntry> active_admin_notices() const;
+    void dismiss_admin_notice(const std::string& notice_id);
 
     std::vector<OnlineStoreEntry> online_stores() const;
     WalletBalanceInfo wallet_balance() const;
@@ -201,6 +218,8 @@ private:
     std::vector<DuplicatePackWarning> duplicate_warnings_;
     std::vector<ToastNotification> toasts_;
     std::uint64_t next_toast_id_{1};
+    std::vector<AdminNoticeEntry> admin_notices_;
+    std::unordered_set<std::string> dismissed_notice_ids_;
     std::atomic<bool> force_refresh_ledger_{false};
     std::filesystem::path store_icon_path_;
     std::string store_icon_b64_;

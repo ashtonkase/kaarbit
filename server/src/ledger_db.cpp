@@ -38,14 +38,19 @@ using PgResultPtr = std::unique_ptr<PGresult, PgResultDeleter>;
 struct PgParam {
     std::string data;
     bool is_binary{false};
+    bool is_null{false};
 
     static PgParam text(std::string value) {
-        return PgParam{std::move(value), false};
+        return PgParam{std::move(value), false, false};
     }
 
     static PgParam binary(std::span<const std::uint8_t> bytes) {
         std::string raw(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        return PgParam{std::move(raw), true};
+        return PgParam{std::move(raw), true, false};
+    }
+
+    static PgParam null_val() {
+        return PgParam{{}, false, true};
     }
 };
 
@@ -210,9 +215,15 @@ public:
         formats.reserve(params.size());
 
         for (const auto& p : params) {
-            values.push_back(p.data.c_str());
-            lengths.push_back(static_cast<int>(p.data.size()));
-            formats.push_back(p.is_binary ? 1 : 0);
+            if (p.is_null) {
+                values.push_back(nullptr);
+                lengths.push_back(0);
+                formats.push_back(0);
+            } else {
+                values.push_back(p.data.c_str());
+                lengths.push_back(static_cast<int>(p.data.size()));
+                formats.push_back(p.is_binary ? 1 : 0);
+            }
         }
 
         const int sent = PQsendQueryParams(
@@ -2178,6 +2189,771 @@ asio::awaitable<TrailerPullResult> LedgerDb::pull_trailer(
 
     out.status = LedgerStatus::DatabaseError;
     out.error_message = "Exceeded SERIALIZABLE retry limit";
+    co_return out;
+}
+
+namespace {
+
+std::optional<double> parse_f64(std::string_view text) noexcept {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    double val = 0.0;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), val);
+    if (ec != std::errc{} || ptr != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+std::string pg_cell_str(PGresult* res, int row, int col) {
+    if (res == nullptr || PQgetisnull(res, row, col) != 0) {
+        return {};
+    }
+    const char* raw = PQgetvalue(res, row, col);
+    return raw ? std::string(raw) : std::string{};
+}
+
+} // namespace
+
+asio::awaitable<LoadedBansResult> LedgerDb::load_active_bans() {
+    LoadedBansResult out{};
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto ip_q = co_await conn->async_exec(
+        "SELECT host(network) || '/' || masklen(network), reason, "
+        "COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0) "
+        "FROM ip_bans "
+        "WHERE active = TRUE AND (expires_at IS NULL OR expires_at > NOW())");
+    if (!ip_q.ok) {
+        out.error_message = ip_q.error;
+        co_return out;
+    }
+    const int ip_rows = PQntuples(ip_q.result.get());
+    out.ip_bans.reserve(static_cast<std::size_t>(ip_rows));
+    for (int i = 0; i < ip_rows; ++i) {
+        const auto exp_opt = parse_i64(pg_cell_str(ip_q.result.get(), i, 2));
+        out.ip_bans.push_back(IpBanEntry{
+            .network = pg_cell_str(ip_q.result.get(), i, 0),
+            .reason = pg_cell_str(ip_q.result.get(), i, 1),
+            .expires_at_unix = exp_opt.value_or(0),
+            .active = true,
+        });
+    }
+
+    const auto user_q = co_await conn->async_exec(
+        "SELECT user_id::text, reason, "
+        "COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0) "
+        "FROM user_bans "
+        "WHERE active = TRUE AND (expires_at IS NULL OR expires_at > NOW())");
+    if (!user_q.ok) {
+        out.error_message = user_q.error;
+        co_return out;
+    }
+    const int user_rows = PQntuples(user_q.result.get());
+    out.user_bans.reserve(static_cast<std::size_t>(user_rows));
+    for (int i = 0; i < user_rows; ++i) {
+        const auto exp_opt = parse_i64(pg_cell_str(user_q.result.get(), i, 2));
+        out.user_bans.push_back(UserBanEntry{
+            .user_id = pg_cell_str(user_q.result.get(), i, 0),
+            .reason = pg_cell_str(user_q.result.get(), i, 1),
+            .expires_at_unix = exp_opt.value_or(0),
+            .active = true,
+        });
+    }
+
+    out.ok = true;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<BanMutationResult> LedgerDb::ban_user(
+    std::string user_id,
+    std::string reason,
+    std::int64_t duration_seconds) {
+    BanMutationResult out{};
+    if (!is_valid_uuid(user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "user_id must be a valid UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    QueryOutcome q;
+    if (duration_seconds > 0) {
+        q = co_await conn->async_exec_params(
+            "INSERT INTO user_bans (user_id, reason, expires_at, active, created_at, updated_at) "
+            "VALUES ($1::uuid, $2, NOW() + ($3::bigint * INTERVAL '1 second'), TRUE, NOW(), NOW()) "
+            "ON CONFLICT (user_id) DO UPDATE "
+            "SET reason = EXCLUDED.reason, expires_at = EXCLUDED.expires_at, active = TRUE, updated_at = NOW() "
+            "RETURNING COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0)",
+            {
+                PgParam::text(user_id),
+                PgParam::text(reason),
+                PgParam::text(std::to_string(duration_seconds)),
+            });
+    } else {
+        q = co_await conn->async_exec_params(
+            "INSERT INTO user_bans (user_id, reason, expires_at, active, created_at, updated_at) "
+            "VALUES ($1::uuid, $2, NULL, TRUE, NOW(), NOW()) "
+            "ON CONFLICT (user_id) DO UPDATE "
+            "SET reason = EXCLUDED.reason, expires_at = NULL, active = TRUE, updated_at = NOW() "
+            "RETURNING COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0)",
+            {
+                PgParam::text(user_id),
+                PgParam::text(reason),
+            });
+    }
+
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.target = std::move(user_id);
+    if (PQntuples(q.result.get()) > 0) {
+        out.expires_at_unix = parse_i64(pg_cell_str(q.result.get(), 0, 0)).value_or(0);
+    }
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<BanMutationResult> LedgerDb::unban_user(std::string user_id) {
+    BanMutationResult out{};
+    if (!is_valid_uuid(user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "user_id must be a valid UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "UPDATE user_bans SET active = FALSE, updated_at = NOW() WHERE user_id = $1::uuid",
+        {PgParam::text(user_id)});
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.target = std::move(user_id);
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<BanMutationResult> LedgerDb::ban_ip(
+    std::string canonical_cidr,
+    std::string reason,
+    std::int64_t duration_seconds) {
+    BanMutationResult out{};
+    const auto normalized = BanCache::normalize_cidr(canonical_cidr);
+    if (!normalized) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid IP or CIDR network";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    QueryOutcome q;
+    if (duration_seconds > 0) {
+        q = co_await conn->async_exec_params(
+            "INSERT INTO ip_bans (network, reason, expires_at, active, created_at, updated_at) "
+            "VALUES ($1::cidr, $2, NOW() + ($3::bigint * INTERVAL '1 second'), TRUE, NOW(), NOW()) "
+            "ON CONFLICT (network) DO UPDATE "
+            "SET reason = EXCLUDED.reason, expires_at = EXCLUDED.expires_at, active = TRUE, updated_at = NOW() "
+            "RETURNING COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0)",
+            {
+                PgParam::text(*normalized),
+                PgParam::text(reason),
+                PgParam::text(std::to_string(duration_seconds)),
+            });
+    } else {
+        q = co_await conn->async_exec_params(
+            "INSERT INTO ip_bans (network, reason, expires_at, active, created_at, updated_at) "
+            "VALUES ($1::cidr, $2, NULL, TRUE, NOW(), NOW()) "
+            "ON CONFLICT (network) DO UPDATE "
+            "SET reason = EXCLUDED.reason, expires_at = NULL, active = TRUE, updated_at = NOW() "
+            "RETURNING COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0)",
+            {
+                PgParam::text(*normalized),
+                PgParam::text(reason),
+            });
+    }
+
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.target = *normalized;
+    if (PQntuples(q.result.get()) > 0) {
+        out.expires_at_unix = parse_i64(pg_cell_str(q.result.get(), 0, 0)).value_or(0);
+    }
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<BanMutationResult> LedgerDb::unban_ip(std::string canonical_cidr) {
+    BanMutationResult out{};
+    const auto normalized = BanCache::normalize_cidr(canonical_cidr);
+    if (!normalized) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "Invalid IP or CIDR network";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "UPDATE ip_bans SET active = FALSE, updated_at = NOW() WHERE network = $1::cidr",
+        {PgParam::text(*normalized)});
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.target = *normalized;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<SellerReputationInfo> LedgerDb::get_seller_reputation(std::string seller_id) {
+    SellerReputationInfo info{};
+    info.seller_id = seller_id;
+    if (!is_valid_uuid(seller_id)) {
+        co_return info;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        co_return info;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "SELECT "
+        "  (SELECT COUNT(*)::int FROM user_ratings WHERE seller_id = $1::uuid), "
+        "  (SELECT COALESCE(ROUND(AVG(stars)::numeric, 2), 0)::text FROM user_ratings WHERE seller_id = $1::uuid), "
+        "  (SELECT COUNT(*)::int FROM abuse_reports WHERE target_user_id = $1::uuid AND status = 'OPEN'), "
+        "  EXISTS (SELECT 1 FROM user_bans WHERE user_id = $1::uuid AND active = TRUE "
+        "          AND (expires_at IS NULL OR expires_at > NOW()))",
+        {PgParam::text(seller_id)});
+
+    if (q.ok && PQntuples(q.result.get()) > 0) {
+        info.rating_count = static_cast<std::int32_t>(
+            parse_i64(pg_cell_str(q.result.get(), 0, 0)).value_or(0));
+        info.avg_rating = parse_f64(pg_cell_str(q.result.get(), 0, 1)).value_or(0.0);
+        info.open_report_count = static_cast<std::int32_t>(
+            parse_i64(pg_cell_str(q.result.get(), 0, 2)).value_or(0));
+        info.is_banned = (pg_cell_str(q.result.get(), 0, 3) == "t");
+        info.reputation_tag = compute_reputation_tag(
+            info.is_banned, info.open_report_count, info.avg_rating, info.rating_count);
+    }
+
+    release_connection(std::move(conn));
+    co_return info;
+}
+
+asio::awaitable<std::vector<SellerReputationInfo>> LedgerDb::get_sellers_reputation(
+    std::vector<std::string> seller_ids) {
+    std::vector<SellerReputationInfo> results;
+    results.reserve(seller_ids.size());
+    for (auto& sid : seller_ids) {
+        results.push_back(co_await get_seller_reputation(std::move(sid)));
+    }
+    co_return results;
+}
+
+asio::awaitable<CreateRatingResult> LedgerDb::create_user_rating(
+    std::string receipt_id,
+    std::string buyer_id,
+    std::int32_t stars,
+    std::string comment) {
+    CreateRatingResult out{};
+    if (!is_valid_uuid(receipt_id) || !is_valid_uuid(buyer_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "receipt_id and buyer_id must be valid UUIDs";
+        co_return out;
+    }
+    if (stars < 1 || stars > 5) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "stars must be between 1 and 5";
+        co_return out;
+    }
+    if (comment.size() > 1000U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "comment exceeds 1000 characters";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto rec_q = co_await conn->async_exec_params(
+        "SELECT seller_id::text FROM receipts WHERE receipt_id = $1::uuid AND buyer_id = $2::uuid",
+        {PgParam::text(receipt_id), PgParam::text(buyer_id)});
+    if (!rec_q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = rec_q.error;
+        co_return out;
+    }
+    if (PQntuples(rec_q.result.get()) == 0) {
+        out.status = LedgerStatus::NotFound;
+        out.error_message = "Verified purchase receipt not found for buyer";
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const std::string seller_id = pg_cell_str(rec_q.result.get(), 0, 0);
+    const auto ins_q = co_await conn->async_exec_params(
+        "INSERT INTO user_ratings (receipt_id, buyer_id, seller_id, stars, comment) "
+        "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::int, $5) "
+        "RETURNING id::text",
+        {
+            PgParam::text(receipt_id),
+            PgParam::text(buyer_id),
+            PgParam::text(seller_id),
+            PgParam::text(std::to_string(stars)),
+            PgParam::text(comment),
+        });
+
+    if (!ins_q.ok) {
+        if (ins_q.sqlstate == "23505") {
+            out.status = LedgerStatus::Conflict;
+            out.error_message = "This receipt has already been rated";
+            release_connection(std::move(conn));
+            co_return out;
+        }
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = ins_q.error;
+        co_return out;
+    }
+
+    out.rating_id = pg_cell_str(ins_q.result.get(), 0, 0);
+    out.seller_id = seller_id;
+    release_connection(std::move(conn));
+
+    out.seller_reputation = co_await get_seller_reputation(seller_id);
+    out.status = LedgerStatus::Ok;
+    co_return out;
+}
+
+asio::awaitable<CreateReportResult> LedgerDb::create_abuse_report(
+    std::string reporter_id,
+    std::string target_user_id,
+    std::string pack_id,
+    std::string receipt_id,
+    std::string category,
+    std::string details) {
+    CreateReportResult out{};
+    if (!is_valid_uuid(reporter_id) || !is_valid_uuid(target_user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "reporter_id and target_user_id must be valid UUIDs";
+        co_return out;
+    }
+    if (!pack_id.empty() && !is_valid_uuid(pack_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "pack_id must be a valid UUID when provided";
+        co_return out;
+    }
+    if (!receipt_id.empty() && !is_valid_uuid(receipt_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "receipt_id must be a valid UUID when provided";
+        co_return out;
+    }
+    if (category.empty() || category.size() > 64U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "category must be 1..64 characters";
+        co_return out;
+    }
+    if (details.size() > 2000U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "details exceeds 2000 characters";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "INSERT INTO abuse_reports (reporter_id, target_user_id, pack_id, receipt_id, category, details) "
+        "VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6) "
+        "RETURNING id::text",
+        {
+            PgParam::text(reporter_id),
+            PgParam::text(target_user_id),
+            pack_id.empty() ? PgParam::null_val() : PgParam::text(pack_id),
+            receipt_id.empty() ? PgParam::null_val() : PgParam::text(receipt_id),
+            PgParam::text(category),
+            PgParam::text(details),
+        });
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.report_id = pg_cell_str(q.result.get(), 0, 0);
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<AdminReportsQueryResult> LedgerDb::list_abuse_reports(std::string status_filter) {
+    AdminReportsQueryResult out{};
+    const std::string upper_filter = normalize_media_type(status_filter.empty() ? "ALL" : status_filter);
+    if (status_filter.empty()) {
+        // Default: return all when empty
+    } else if (upper_filter != "OPEN" && upper_filter != "RESOLVED" &&
+               upper_filter != "DISMISSED" && upper_filter != "ALL") {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "status filter must be OPEN, RESOLVED, DISMISSED, or ALL";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    QueryOutcome q;
+    const bool apply_filter = !status_filter.empty() && upper_filter != "ALL";
+    if (apply_filter) {
+        q = co_await conn->async_exec_params(
+            "SELECT id::text, reporter_id::text, target_user_id::text, "
+            "COALESCE(pack_id::text, ''), COALESCE(receipt_id::text, ''), "
+            "category, details, status, resolution_note, "
+            "COALESCE(to_char(resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), ''), "
+            "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+            "FROM abuse_reports "
+            "WHERE status = $1 "
+            "ORDER BY created_at DESC LIMIT 200",
+            {PgParam::text(upper_filter)});
+    } else {
+        q = co_await conn->async_exec(
+            "SELECT id::text, reporter_id::text, target_user_id::text, "
+            "COALESCE(pack_id::text, ''), COALESCE(receipt_id::text, ''), "
+            "category, details, status, resolution_note, "
+            "COALESCE(to_char(resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), ''), "
+            "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+            "FROM abuse_reports "
+            "ORDER BY created_at DESC LIMIT 200");
+    }
+
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    const int rows = PQntuples(q.result.get());
+    out.reports.reserve(static_cast<std::size_t>(rows));
+    for (int i = 0; i < rows; ++i) {
+        out.reports.push_back(AbuseReportRecord{
+            .id = pg_cell_str(q.result.get(), i, 0),
+            .reporter_id = pg_cell_str(q.result.get(), i, 1),
+            .target_user_id = pg_cell_str(q.result.get(), i, 2),
+            .pack_id = pg_cell_str(q.result.get(), i, 3),
+            .receipt_id = pg_cell_str(q.result.get(), i, 4),
+            .category = pg_cell_str(q.result.get(), i, 5),
+            .details = pg_cell_str(q.result.get(), i, 6),
+            .status = pg_cell_str(q.result.get(), i, 7),
+            .resolution_note = pg_cell_str(q.result.get(), i, 8),
+            .resolved_at_utc = pg_cell_str(q.result.get(), i, 9),
+            .created_at_utc = pg_cell_str(q.result.get(), i, 10),
+        });
+    }
+
+    out.status = LedgerStatus::Ok;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<ResolveReportResult> LedgerDb::resolve_abuse_report(
+    std::string report_id,
+    std::string new_status,
+    std::string resolution_note) {
+    ResolveReportResult out{};
+    if (!is_valid_uuid(report_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "report_id must be a valid UUID";
+        co_return out;
+    }
+    const std::string status_upper = normalize_media_type(new_status);
+    if (status_upper != "RESOLVED" && status_upper != "DISMISSED") {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "status must be RESOLVED or DISMISSED";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "UPDATE abuse_reports "
+        "SET status = $2, resolution_note = $3, resolved_at = NOW() "
+        "WHERE id = $1::uuid "
+        "RETURNING id::text",
+        {
+            PgParam::text(report_id),
+            PgParam::text(status_upper),
+            PgParam::text(resolution_note),
+        });
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+    if (PQntuples(q.result.get()) == 0) {
+        out.status = LedgerStatus::NotFound;
+        out.error_message = "Abuse report not found";
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.report_id = pg_cell_str(q.result.get(), 0, 0);
+    out.resolved_status = status_upper;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<CreateAdminMessageResult> LedgerDb::create_admin_message(
+    std::string target_user_id,
+    std::string title,
+    std::string body) {
+    CreateAdminMessageResult out{};
+    if (!target_user_id.empty() && !is_valid_uuid(target_user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "target_user_id must be empty (broadcast) or a valid UUID";
+        co_return out;
+    }
+    if (title.empty() || body.empty()) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "title and body must not be empty";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "INSERT INTO admin_messages (target_user_id, title, body) "
+        "VALUES ($1::uuid, $2, $3) "
+        "RETURNING id::text, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+        {
+            target_user_id.empty() ? PgParam::null_val() : PgParam::text(target_user_id),
+            PgParam::text(title),
+            PgParam::text(body),
+        });
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.message = AdminMessageRecord{
+        .id = pg_cell_str(q.result.get(), 0, 0),
+        .target_user_id = target_user_id,
+        .is_broadcast = target_user_id.empty(),
+        .title = std::move(title),
+        .body = std::move(body),
+        .created_at_utc = pg_cell_str(q.result.get(), 0, 1),
+    };
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<UserMessagesQueryResult> LedgerDb::get_user_messages(std::string user_id) {
+    UserMessagesQueryResult out{};
+    if (!is_valid_uuid(user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "user_id must be a valid UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "SELECT id::text, COALESCE(target_user_id::text, ''), title, body, "
+        "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+        "FROM admin_messages "
+        "WHERE target_user_id = $1::uuid OR target_user_id IS NULL "
+        "ORDER BY created_at DESC LIMIT 50",
+        {PgParam::text(user_id)});
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        co_return out;
+    }
+
+    const int rows = PQntuples(q.result.get());
+    out.messages.reserve(static_cast<std::size_t>(rows));
+    for (int i = 0; i < rows; ++i) {
+        std::string target = pg_cell_str(q.result.get(), i, 1);
+        const bool is_bc = target.empty();
+        out.messages.push_back(AdminMessageRecord{
+            .id = pg_cell_str(q.result.get(), i, 0),
+            .target_user_id = std::move(target),
+            .is_broadcast = is_bc,
+            .title = pg_cell_str(q.result.get(), i, 2),
+            .body = pg_cell_str(q.result.get(), i, 3),
+            .created_at_utc = pg_cell_str(q.result.get(), i, 4),
+        });
+    }
+
+    out.status = LedgerStatus::Ok;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<DbTelemetryStats> LedgerDb::get_telemetry_stats() {
+    DbTelemetryStats out{};
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.pg_ok = false;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto ping_q = co_await conn->async_exec("SELECT 1");
+    const auto t1 = std::chrono::steady_clock::now();
+    out.pg_ping_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (!ping_q.ok) {
+        out.pg_ok = false;
+        out.error_message = ping_q.error;
+        co_return out;
+    }
+    out.pg_ok = true;
+
+    const auto vol_q = co_await conn->async_exec(
+        "SELECT "
+        "  COALESCE((SELECT SUM(ll.amount_cents)::bigint FROM ledger_lines ll "
+        "            JOIN accounts a ON a.id = ll.account_id "
+        "            WHERE a.code LIKE 'USER_WALLET_%' AND ll.amount_cents > 0 "
+        "              AND ll.created_at >= NOW() - INTERVAL '24 hours'), 0), "
+        "  COALESCE((SELECT (-SUM(ll.amount_cents))::bigint FROM ledger_lines ll "
+        "            JOIN accounts a ON a.id = ll.account_id "
+        "            WHERE a.code = 'SYS_REV_FEE' "
+        "              AND ll.created_at >= NOW() - INTERVAL '24 hours'), 0), "
+        "  COALESCE((SELECT SUM(ll.amount_cents)::bigint FROM ledger_lines ll "
+        "            JOIN accounts a ON a.id = ll.account_id "
+        "            WHERE a.code LIKE 'USER_WALLET_%' AND ll.amount_cents > 0), 0), "
+        "  COALESCE((SELECT (-SUM(ll.amount_cents))::bigint FROM ledger_lines ll "
+        "            JOIN accounts a ON a.id = ll.account_id "
+        "            WHERE a.code = 'SYS_REV_FEE'), 0), "
+        "  COALESCE((SELECT COUNT(*)::bigint FROM abuse_reports WHERE status = 'OPEN'), 0)");
+    if (vol_q.ok && PQntuples(vol_q.result.get()) > 0) {
+        out.volume_24h_cents = parse_i64(pg_cell_str(vol_q.result.get(), 0, 0)).value_or(0);
+        out.revenue_24h_cents = parse_i64(pg_cell_str(vol_q.result.get(), 0, 1)).value_or(0);
+        out.volume_all_time_cents = parse_i64(pg_cell_str(vol_q.result.get(), 0, 2)).value_or(0);
+        out.revenue_all_time_cents = parse_i64(pg_cell_str(vol_q.result.get(), 0, 3)).value_or(0);
+        out.open_reports_count = parse_i64(pg_cell_str(vol_q.result.get(), 0, 4)).value_or(0);
+    }
+
+    const auto ip_q = co_await conn->async_exec(
+        "SELECT host(network) || '/' || masklen(network), reason, "
+        "COALESCE(to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), ''), "
+        "COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0), "
+        "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+        "FROM ip_bans "
+        "WHERE active = TRUE AND (expires_at IS NULL OR expires_at > NOW()) "
+        "ORDER BY created_at DESC");
+    if (ip_q.ok) {
+        const int rows = PQntuples(ip_q.result.get());
+        out.active_ip_bans.reserve(static_cast<std::size_t>(rows));
+        for (int i = 0; i < rows; ++i) {
+            out.active_ip_bans.push_back(ActiveIpBanRecord{
+                .network = pg_cell_str(ip_q.result.get(), i, 0),
+                .reason = pg_cell_str(ip_q.result.get(), i, 1),
+                .expires_at_utc = pg_cell_str(ip_q.result.get(), i, 2),
+                .expires_at_unix = parse_i64(pg_cell_str(ip_q.result.get(), i, 3)).value_or(0),
+                .created_at_utc = pg_cell_str(ip_q.result.get(), i, 4),
+            });
+        }
+    }
+
+    const auto user_q = co_await conn->async_exec(
+        "SELECT user_id::text, reason, "
+        "COALESCE(to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), ''), "
+        "COALESCE(EXTRACT(EPOCH FROM expires_at)::BIGINT, 0), "
+        "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+        "FROM user_bans "
+        "WHERE active = TRUE AND (expires_at IS NULL OR expires_at > NOW()) "
+        "ORDER BY created_at DESC");
+    if (user_q.ok) {
+        const int rows = PQntuples(user_q.result.get());
+        out.active_user_bans.reserve(static_cast<std::size_t>(rows));
+        for (int i = 0; i < rows; ++i) {
+            out.active_user_bans.push_back(ActiveUserBanRecord{
+                .user_id = pg_cell_str(user_q.result.get(), i, 0),
+                .reason = pg_cell_str(user_q.result.get(), i, 1),
+                .expires_at_utc = pg_cell_str(user_q.result.get(), i, 2),
+                .expires_at_unix = parse_i64(pg_cell_str(user_q.result.get(), i, 3)).value_or(0),
+                .created_at_utc = pg_cell_str(user_q.result.get(), i, 4),
+            });
+        }
+    }
+
+    release_connection(std::move(conn));
     co_return out;
 }
 

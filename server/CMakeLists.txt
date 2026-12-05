@@ -5,6 +5,7 @@ find_package(OpenSSL REQUIRED)
 find_package(PostgreSQL REQUIRED)
 find_package(unofficial-sodium CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
+find_package(maxminddb CONFIG REQUIRED)
 
 add_library(server_core STATIC
     src/router.cpp
@@ -12,11 +13,18 @@ add_library(server_core STATIC
     src/redis_src.cpp
     src/ledger_db.cpp
     src/paddle_webhook.cpp
+    src/geoip.cpp
+    src/ban_cache.cpp
 )
 
 target_include_directories(server_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+target_compile_definitions(server_core
+    PRIVATE
+        KAARBIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 target_link_libraries(server_core
@@ -31,6 +39,8 @@ target_link_libraries(server_core
         PostgreSQL::PostgreSQL
         unofficial-sodium::sodium
         glaze::glaze
+    PRIVATE
+        maxminddb::maxminddb
 )
 
 if(WIN32)

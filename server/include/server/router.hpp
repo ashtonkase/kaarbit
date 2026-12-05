@@ -1,7 +1,9 @@
 #pragma once
 
+#include "server/ban_cache.hpp"
 #include "server/config.hpp"
 #include "server/crypto.hpp"
+#include "server/geoip.hpp"
 #include "server/ledger_db.hpp"
 #include "server/ws_presence.hpp"
 
@@ -9,9 +11,11 @@
 #include <boost/beast/http/message.hpp>
 #include <boost/beast/http/string_body.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace control_plane {
@@ -150,16 +154,136 @@ struct WalletBalanceResponse {
     std::int64_t relay_earnings_cents{0};
 };
 
+struct CreateRatingRequest {
+    std::string receipt_id;
+    std::string buyer_id;
+    std::int32_t stars{0};
+    std::string comment;
+};
+
+struct CreateRatingResponse {
+    std::string status;
+    std::string rating_id;
+    std::string seller_id;
+    SellerReputationInfo seller_reputation;
+};
+
+struct CreateReportRequest {
+    std::string reporter_id;
+    std::string target_user_id;
+    std::string pack_id;
+    std::string receipt_id;
+    std::string category;
+    std::string details;
+};
+
+struct CreateReportResponse {
+    std::string status;
+    std::string report_id;
+};
+
+struct UserMessagesResponse {
+    std::string user_id;
+    std::vector<AdminMessageRecord> messages;
+};
+
+struct AdminBanUserRequest {
+    std::string user_id;
+    std::string reason;
+    std::int64_t duration_seconds{0};
+};
+
+struct AdminUnbanUserRequest {
+    std::string user_id;
+};
+
+struct AdminBanIpRequest {
+    std::string network;
+    std::string reason;
+    std::int64_t duration_seconds{0};
+};
+
+struct AdminUnbanIpRequest {
+    std::string network;
+};
+
+struct AdminBanResponse {
+    std::string status;
+    std::string target;
+    std::int64_t expires_at_unix{0};
+    std::size_t disconnected_sessions{0};
+};
+
+struct AdminSendMessageRequest {
+    std::string target_user_id;
+    std::string title;
+    std::string body;
+};
+
+struct AdminSendMessageResponse {
+    std::string status;
+    AdminMessageRecord message;
+    std::size_t delivered_live_sessions{0};
+};
+
+struct AdminReportsResponse {
+    std::vector<AbuseReportRecord> reports;
+};
+
+struct AdminResolveReportRequest {
+    std::string report_id;
+    std::string status;
+    std::string resolution_note;
+};
+
+struct AdminResolveReportResponse {
+    std::string status;
+    std::string report_id;
+    std::string resolved_status;
+};
+
+struct AdminTelemetryResponse {
+    std::string status{"ok"};
+    std::int64_t uptime_seconds{0};
+    bool pg_ok{false};
+    double pg_ping_ms{0.0};
+    std::string redis_status;
+    std::uint64_t active_ws_connections{0};
+    std::uint64_t active_nodes{0};
+    std::uint64_t active_sellers{0};
+    std::uint64_t active_buyers{0};
+    std::uint64_t active_relays{0};
+    std::uint64_t online_stores_count{0};
+    std::uint64_t serializable_retry_count{0};
+    bool geoip_loaded{false};
+    std::vector<RegionalNodeBreakdown> regional_breakdown;
+    std::int64_t volume_24h_cents{0};
+    std::int64_t revenue_24h_cents{0};
+    std::int64_t volume_all_time_cents{0};
+    std::int64_t revenue_all_time_cents{0};
+    std::int64_t open_reports_count{0};
+    std::size_t active_user_bans_count{0};
+    std::size_t active_ip_bans_count{0};
+    std::vector<ActiveUserBanRecord> active_user_bans;
+    std::vector<ActiveIpBanRecord> active_ip_bans;
+};
+
 class Router {
 public:
     Router(
         const ServerConfig& config,
         LedgerDb& ledger_db,
-        std::shared_ptr<PresenceService> presence);
+        std::shared_ptr<PresenceService> presence,
+        std::shared_ptr<BanCache> ban_cache,
+        const GeoIpService& geoip,
+        std::chrono::steady_clock::time_point started_at);
 
-    boost::asio::awaitable<HttpResponse> dispatch(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> dispatch(
+        const HttpRequest& req,
+        std::string_view client_ip = {});
 
 private:
+    bool verify_admin_key(const HttpRequest& req) const noexcept;
     boost::asio::awaitable<HttpResponse> handle_paddle_webhook(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_online(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buy(const HttpRequest& req);
@@ -170,10 +294,25 @@ private:
     boost::asio::awaitable<HttpResponse> handle_buyer_invoices(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_publish_pack(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_trailer_pull(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_create_rating(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_create_report(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_messages(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_web_ui(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_ban_user(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_unban_user(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_ban_ip(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_unban_ip(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_message(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_reports(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_resolve_report(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_admin_telemetry(const HttpRequest& req);
 
     const ServerConfig& config_;
     LedgerDb& ledger_db_;
     std::shared_ptr<PresenceService> presence_;
+    std::shared_ptr<BanCache> ban_cache_;
+    const GeoIpService& geoip_;
+    std::chrono::steady_clock::time_point started_at_;
 };
 
 } // namespace control_plane

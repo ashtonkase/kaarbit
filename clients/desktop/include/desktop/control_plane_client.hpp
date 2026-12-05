@@ -75,6 +75,21 @@ public:
         std::int64_t& out_balance_cents,
         std::string& out_error) const;
 
+    bool submit_rating(
+        const CreateRatingApiRequest& req,
+        CreateRatingApiResponse& out_response,
+        std::string& out_error) const;
+
+    bool submit_abuse_report(
+        const CreateReportApiRequest& req,
+        CreateReportApiResponse& out_response,
+        std::string& out_error) const;
+
+    bool fetch_user_messages(
+        const std::string& user_id,
+        UserMessagesApiResponse& out_messages,
+        std::string& out_error) const;
+
     static ParsedEndpoint parse_http_url(const std::string& url);
 
 private:

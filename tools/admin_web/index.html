@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KAARBIT Control Plane — Admin Panel</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --surface: #121722;
+      --surface-2: #181f2e;
+      --border: #273145;
+      --text: #eef2f8;
+      --muted: #8b9bb4;
+      --green: #2ecc71;
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.4px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--muted);
+      display: inline-block;
+    }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(46,204,113,.6); }
+    .dot.err { background: var(--red); box-shadow: 0 0 8px rgba(239,68,68,.6); }
+    .auth-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    input, select, textarea, button {
+      font: inherit;
+      color: var(--text);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--blue);
+    }
+    button {
+      cursor: pointer;
+      background: #1f3b6e;
+      border-color: #2f5599;
+      font-weight: 600;
+      transition: background 0.15s;
+    }
+    button:hover { background: #294e8f; }
+    button.btn-danger { background: #6b1d1d; border-color: #992b2b; }
+    button.btn-danger:hover { background: #8c2626; }
+    button.btn-warn { background: #6b460d; border-color: #996515; }
+    button.btn-warn:hover { background: #8a5b12; }
+    button.btn-ok { background: #175c36; border-color: #21854e; }
+    button.btn-ok:hover { background: #1e7545; }
+    button.btn-muted { background: var(--surface-2); border-color: var(--border); }
+    main {
+      padding: 18px 20px 32px;
+      max-width: 1520px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .health-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .stat-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .stat-value {
+      font-size: 20px;
+      font-weight: 700;
+    }
+    .stat-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 1080px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--blue);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .map-wrap {
+      position: relative;
+      background: #0d121c;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    svg.world-map {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .region-shape {
+      fill: #1b2436;
+      stroke: #32415c;
+      stroke-width: 1.2;
+      cursor: pointer;
+      transition: fill 0.2s, stroke 0.2s;
+    }
+    .region-shape:hover { fill: #263550; stroke: var(--blue); }
+    .region-shape.active { fill: #1c3d5a; stroke: var(--green); stroke-width: 1.8; }
+    .region-shape.selected { fill: #254b73; stroke: var(--amber); stroke-width: 2; }
+    .badge-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+    .pill-green { background: rgba(46,204,113,.15); color: var(--green); border-color: rgba(46,204,113,.4); }
+    .pill-amber { background: rgba(245,158,11,.15); color: var(--amber); border-color: rgba(245,158,11,.4); }
+    .pill-red { background: rgba(239,68,68,.15); color: var(--red); border-color: rgba(239,68,68,.4); }
+    .pill-blue { background: rgba(59,130,246,.15); color: var(--blue); border-color: rgba(59,130,246,.4); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+    .row-actions button { padding: 3px 8px; font-size: 11px; }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .form-full { grid-column: 1 / -1; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .scroll-box { max-height: 310px; overflow-y: auto; }
+    .notice-bar {
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      display: none;
+    }
+    .notice-bar.show { display: block; }
+    .notice-bar.ok { background: rgba(46,204,113,.15); border: 1px solid rgba(46,204,113,.4); color: var(--green); }
+    .notice-bar.err { background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.4); color: var(--red); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="connDot" class="dot"></span>
+      <span>KAARBIT ADMIN CONTROL PANEL</span>
+      <span id="connBadge" class="badge-pill pill-amber">LOCKED</span>
+    </div>
+    <div class="auth-bar">
+      <input id="serverUrl" type="text" size="24" placeholder="http://127.0.0.1:8080" title="Control Plane Base URL" />
+      <input id="adminKey" type="password" size="22" placeholder="X-Admin-Key" title="KAARBIT_ADMIN_KEY" />
+      <button id="btnConnect">Unlock</button>
+      <button id="btnRefresh" class="btn-muted">Refresh</button>
+      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+        <input id="autoRefresh" type="checkbox" checked /> Auto 5s
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <div id="feedbackBar" class="notice-bar"></div>
+
+    <!-- Top Health Strip -->
+    <section class="health-strip">
+      <div class="card">
+        <div class="stat-label">Control Plane</div>
+        <div id="hControlPlane" class="stat-value">--</div>
+        <div id="hUptime" class="stat-sub">Uptime: -- | Retries: --</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">PostgreSQL</div>
+        <div id="hPostgres" class="stat-value">--</div>
+        <div id="hPgPing" class="stat-sub">Latency: -- ms</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Redis Presence</div>
+        <div id="hRedis" class="stat-value">--</div>
+        <div id="hGeoip" class="stat-sub">GeoIP DB: --</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Active Nodes</div>
+        <div id="hActiveNodes" class="stat-value">0</div>
+        <div id="hNodeRoles" class="stat-sub">Sellers: 0 | Buyers: 0 | Relays: 0</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Open Issues &amp; Bans</div>
+        <div id="hOpenIssues" class="stat-value">0</div>
+        <div id="hBansSummary" class="stat-sub">User Bans: 0 | IP Bans: 0</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Ledger Volume / Revenue</div>
+        <div id="hVolume24h" class="stat-value">$0.00</div>
+        <div id="hRevenueAll" class="stat-sub">24h Rev: $0.00 | All-Time: $0.00</div>
+      </div>
+    </section>
+
+    <!-- Interactive World Region Map + Regional Breakdown -->
+    <section class="grid-2">
+      <div class="card">
+        <h2>
+          <span>Interactive World Region Map</span>
+          <span id="selectedRegionLabel" class="badge-pill pill-blue">All Regions</span>
+        </h2>
+        <div class="map-wrap">
+          <svg class="world-map" viewBox="0 0 900 420" xmlns="http://www.w3.org/2000/svg">
+            <rect x="0" y="0" width="900" height="420" fill="#0b1018" rx="6" />
+            <g stroke="#172030" stroke-width="0.7">
+              <line x1="0" y1="105" x2="900" y2="105" />
+              <line x1="0" y1="210" x2="900" y2="210" />
+              <line x1="0" y1="315" x2="900" y2="315" />
+              <line x1="225" y1="0" x2="225" y2="420" />
+              <line x1="450" y1="0" x2="450" y2="420" />
+              <line x1="675" y1="0" x2="675" y2="420" />
+            </g>
+            <!-- North America -->
+            <path id="reg-NA" data-region="North America" class="region-shape"
+              d="M70,55 L260,45 L300,90 L255,145 L215,175 L165,190 L130,155 L85,120 Z" />
+            <!-- South America -->
+            <path id="reg-SA" data-region="South America" class="region-shape"
+              d="M205,215 L275,215 L315,265 L285,355 L245,390 L220,340 L195,265 Z" />
+            <!-- Europe -->
+            <path id="reg-EU" data-region="Europe" class="region-shape"
+              d="M395,55 L525,45 L540,105 L495,135 L415,130 L390,95 Z" />
+            <!-- Africa -->
+            <path id="reg-AF" data-region="Africa" class="region-shape"
+              d="M405,155 L515,150 L555,210 L520,320 L465,335 L430,255 L395,205 Z" />
+            <!-- Asia -->
+            <path id="reg-AS" data-region="Asia" class="region-shape"
+              d="M545,50 L795,60 L825,135 L765,205 L675,220 L585,180 L550,120 Z" />
+            <!-- Oceania -->
+            <path id="reg-OC" data-region="Oceania" class="region-shape"
+              d="M695,265 L815,260 L835,335 L750,355 L700,320 Z" />
+            <!-- Pinned region badges rendered by JS -->
+            <g id="mapBadges"></g>
+          </svg>
+        </div>
+        <div class="toolbar" style="margin-top:10px;margin-bottom:0;">
+          <span class="stat-sub">Click a continent or pill:</span>
+          <button class="btn-muted" onclick="selectRegion('Local')">Local / Private</button>
+          <button class="btn-muted" onclick="selectRegion('UNKNOWN')">UNKNOWN</button>
+          <button class="btn-muted" onclick="selectRegion('')">Show All</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Regional Breakdown</span>
+          <span id="onlineStoresBadge" class="badge-pill pill-green">0 Online Stores</span>
+        </h2>
+        <div class="scroll-box">
+          <table>
+            <thead>
+              <tr>
+                <th>Region</th>
+                <th>Country</th>
+                <th>Nodes</th>
+                <th>Share</th>
+                <th>S / B / R</th>
+              </tr>
+            </thead>
+            <tbody id="regionsBody">
+              <tr><td colspan="5" class="stat-sub">No active nodes</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Issues & Reports Queue -->
+    <section class="card">
+      <h2>
+        <span>Issues &amp; Abuse Reports Queue</span>
+        <span id="reportsCountBadge" class="badge-pill pill-amber">0</span>
+      </h2>
+      <div class="toolbar">
+        <select id="reportStatusFilter">
+          <option value="OPEN">OPEN</option>
+          <option value="ALL">ALL</option>
+          <option value="RESOLVED">RESOLVED</option>
+          <option value="DISMISSED">DISMISSED</option>
+        </select>
+        <input id="reportSearch" type="text" placeholder="Filter by user, pack, category..." style="min-width:260px;" />
+      </div>
+      <div class="scroll-box">
+        <table>
+          <thead>
+            <tr>
+              <th>Created (UTC)</th>
+              <th>Status</th>
+              <th>Category</th>
+              <th>Target User</th>
+              <th>Reporter</th>
+              <th>Details</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="reportsBody">
+            <tr><td colspan="7" class="stat-sub">Unlock with X-Admin-Key to load reports.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Ban Manager & Network Broadcast -->
+    <section class="grid-2">
+      <div class="card">
+        <h2><span>Ban Manager (Users &amp; IP/CIDR)</span></h2>
+        <div class="form-grid">
+          <input id="banUserUuid" type="text" placeholder="User UUID to ban" />
+          <input id="banUserReason" type="text" placeholder="Reason (e.g. Fraud / DMCA)" />
+          <input id="banUserDuration" type="number" min="0" placeholder="Duration sec (0 = permanent)" />
+          <button class="btn-danger" onclick="submitBanUser()">Ban User</button>
+        </div>
+        <div class="form-grid">
+          <input id="banIpCidr" type="text" placeholder="IP or CIDR (e.g. 203.0.113.0/24)" />
+          <input id="banIpReason" type="text" placeholder="Reason (e.g. Abuse / DDoS)" />
+          <input id="banIpDuration" type="number" min="0" placeholder="Duration sec (0 = permanent)" />
+          <button class="btn-danger" onclick="submitBanIp()">Ban IP / CIDR</button>
+        </div>
+        <div class="scroll-box">
+          <table>
+            <thead>
+              <tr><th>Type</th><th>Target</th><th>Reason</th><th>Expires</th><th>Action</th></tr>
+            </thead>
+            <tbody id="bansBody">
+              <tr><td colspan="5" class="stat-sub">No active bans</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span>Admin Notice &amp; Network Broadcast</span></h2>
+        <div class="form-grid">
+          <input id="msgTargetUser" class="form-full" type="text" placeholder="Target User UUID (leave blank for NETWORK-WIDE BROADCAST)" />
+          <input id="msgTitle" class="form-full" type="text" placeholder="Notice Title (e.g. Maintenance or Policy Warning)" />
+          <textarea id="msgBody" class="form-full" rows="4" placeholder="Message body pushed live via WebSocket and stored in PostgreSQL..."></textarea>
+          <button class="btn-warn form-full" onclick="submitAdminMessage()">Send Admin Message</button>
+        </div>
+        <div id="msgDeliveryResult" class="stat-sub"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const REGION_ANCHORS = {
+      "North America": { x: 180, y: 112, shapeId: "reg-NA" },
+      "South America": { x: 255, y: 290, shapeId: "reg-SA" },
+      "Europe":        { x: 465, y: 92,  shapeId: "reg-EU" },
+      "Africa":        { x: 475, y: 225, shapeId: "reg-AF" },
+      "Asia":          { x: 675, y: 132, shapeId: "reg-AS" },
+      "Oceania":       { x: 765, y: 308, shapeId: "reg-OC" },
+      "Local":         { x: 92,  y: 365, shapeId: null },
+      "UNKNOWN":       { x: 92,  y: 398, shapeId: null }
+    };
+
+    let selectedRegion = "";
+    let lastTelemetry = null;
+    let lastReports = [];
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function fmtUsdCents(cents) {
+      const n = Number(cents || 0);
+      const sign = n < 0 ? "-" : "";
+      const abs = Math.abs(n);
+      const d = Math.floor(abs / 100);
+      const r = abs % 100;
+      return sign + "$" + d.toLocaleString() + "." + String(r).padStart(2, "0");
+    }
+
+    function fmtUptime(sec) {
+      const s = Math.max(0, Number(sec || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const rem = s % 60;
+      return `${h}h ${m}m ${rem}s`;
+    }
+
+    function showFeedback(msg, isError) {
+      const el = document.getElementById("feedbackBar");
+      el.textContent = msg;
+      el.className = "notice-bar show " + (isError ? "err" : "ok");
+    }
+
+    function baseUrl() {
+      return document.getElementById("serverUrl").value.trim().replace(/\/+$/, "");
+    }
+
+    function adminKey() {
+      return document.getElementById("adminKey").value.trim();
+    }
+
+    async function apiFetch(path, options = {}) {
+      const key = adminKey();
+      if (!key) {
+        throw new Error("Enter X-Admin-Key to unlock admin controls.");
+      }
+      const headers = Object.assign({ "X-Admin-Key": key }, options.headers || {});
+      if (options.body) {
+        headers["Content-Type"] = "application/json";
+      }
+      const res = await fetch(baseUrl() + path, Object.assign({}, options, { headers }));
+      const text = await res.text();
+      let json = {};
+      try { json = text ? JSON.parse(text) : {}; } catch {}
+      if (!res.ok) {
+        throw new Error(json.detail || json.error || `HTTP ${res.status}`);
+      }
+      return json;
+    }
+
+    function selectRegion(region) {
+      selectedRegion = region;
+      document.getElementById("selectedRegionLabel").textContent = region || "All Regions";
+      renderMapAndRegions();
+    }
+
+    function renderMapAndRegions() {
+      if (!lastTelemetry) return;
+      const list = lastTelemetry.regional_breakdown || [];
+      for (const meta of Object.values(REGION_ANCHORS)) {
+        if (meta.shapeId) {
+          const el = document.getElementById(meta.shapeId);
+          if (el) el.classList.remove("active", "selected");
+        }
+      }
+
+      const badges = document.getElementById("mapBadges");
+      badges.innerHTML = "";
+
+      const aggByRegion = {};
+      for (const item of list) {
+        if (!aggByRegion[item.region]) {
+          aggByRegion[item.region] = { active_nodes: 0, sellers: 0, buyers: 0, relays: 0, percentage: 0 };
+        }
+        aggByRegion[item.region].active_nodes += Number(item.active_nodes || 0);
+        aggByRegion[item.region].sellers += Number(item.sellers || 0);
+        aggByRegion[item.region].buyers += Number(item.buyers || 0);
+        aggByRegion[item.region].relays += Number(item.relays || 0);
+        aggByRegion[item.region].percentage += Number(item.percentage || 0);
+      }
+
+      for (const [region, st] of Object.entries(aggByRegion)) {
+        const anchor = REGION_ANCHORS[region] || REGION_ANCHORS["UNKNOWN"];
+        if (anchor.shapeId) {
+          const el = document.getElementById(anchor.shapeId);
+          if (el) {
+            el.classList.add("active");
+            if (selectedRegion === region) el.classList.add("selected");
+          }
+        }
+        const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        g.style.cursor = "pointer";
+        g.addEventListener("click", () => selectRegion(region));
+        const label = `${region}: ${st.percentage.toFixed(1)}% (${st.active_nodes})`;
+        const w = Math.max(115, label.length * 6.8 + 14);
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", anchor.x - w / 2);
+        rect.setAttribute("y", anchor.y - 12);
+        rect.setAttribute("width", w);
+        rect.setAttribute("height", 22);
+        rect.setAttribute("rx", 11);
+        rect.setAttribute("fill", selectedRegion === region ? "#7c4a03" : "#10243e");
+        rect.setAttribute("stroke", selectedRegion === region ? "#f59e0b" : "#2ecc71");
+        rect.setAttribute("stroke-width", "1.3");
+        const txt = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        txt.setAttribute("x", anchor.x);
+        txt.setAttribute("y", anchor.y + 3);
+        txt.setAttribute("text-anchor", "middle");
+        txt.setAttribute("fill", "#eef2f8");
+        txt.setAttribute("font-size", "11");
+        txt.setAttribute("font-weight", "700");
+        txt.textContent = label;
+        g.appendChild(rect);
+        g.appendChild(txt);
+        badges.appendChild(g);
+      }
+
+      const tbody = document.getElementById("regionsBody");
+      const filtered = selectedRegion ? list.filter(r => r.region === selectedRegion) : list;
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="stat-sub">No active nodes in selection</td></tr>';
+        return;
+      }
+      tbody.innerHTML = filtered.map(r => `
+        <tr style="cursor:pointer;" onclick="selectRegion('${esc(r.region)}')">
+          <td><strong>${esc(r.region)}</strong></td>
+          <td class="mono">${esc(r.country_code)}</td>
+          <td>${Number(r.active_nodes)}</td>
+          <td><span class="badge-pill pill-green">${Number(r.percentage).toFixed(1)}%</span></td>
+          <td class="mono">${Number(r.sellers)} / ${Number(r.buyers)} / ${Number(r.relays)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function renderTelemetry(t) {
+      lastTelemetry = t;
+      document.getElementById("connDot").className = "dot ok";
+      const badge = document.getElementById("connBadge");
+      badge.className = "badge-pill pill-green";
+      badge.textContent = "CONNECTED";
+
+      document.getElementById("hControlPlane").textContent = (t.status || "ok").toUpperCase();
+      document.getElementById("hUptime").textContent = `Uptime: ${fmtUptime(t.uptime_seconds)} | Retries: ${t.serializable_retry_count || 0}`;
+      document.getElementById("hPostgres").textContent = t.pg_ok ? "HEALTHY" : "ERROR";
+      document.getElementById("hPostgres").style.color = t.pg_ok ? "var(--green)" : "var(--red)";
+      document.getElementById("hPgPing").textContent = `Latency: ${Number(t.pg_ping_ms || 0).toFixed(2)} ms`;
+      document.getElementById("hRedis").textContent = String(t.redis_status || "unknown").toUpperCase();
+      document.getElementById("hGeoip").textContent = `GeoIP DB: ${t.geoip_loaded ? "Loaded (.mmdb)" : "Fallback (Local/UNKNOWN)"}`;
+      document.getElementById("hActiveNodes").textContent = String(t.active_nodes || 0);
+      document.getElementById("hNodeRoles").textContent = `Sellers: ${t.active_sellers || 0} | Buyers: ${t.active_buyers || 0} | Relays: ${t.active_relays || 0}`;
+      document.getElementById("onlineStoresBadge").textContent = `${t.online_stores_count || 0} Online Stores`;
+      document.getElementById("hOpenIssues").textContent = String(t.open_reports_count || 0);
+      document.getElementById("hOpenIssues").style.color = (t.open_reports_count > 0) ? "var(--amber)" : "var(--green)";
+      document.getElementById("hBansSummary").textContent = `User Bans: ${t.active_user_bans_count || 0} | IP Bans: ${t.active_ip_bans_count || 0}`;
+      document.getElementById("hVolume24h").textContent = fmtUsdCents(t.volume_24h_cents);
+      document.getElementById("hRevenueAll").textContent = `24h Rev: ${fmtUsdCents(t.revenue_24h_cents)} | All-Time Vol: ${fmtUsdCents(t.volume_all_time_cents)}`;
+
+      renderMapAndRegions();
+
+      const bans = [];
+      for (const ub of (t.active_user_bans || [])) {
+        bans.push({ kind: "USER", target: ub.user_id, reason: ub.reason, expires: ub.expires_at_utc || "Permanent" });
+      }
+      for (const ib of (t.active_ip_bans || [])) {
+        bans.push({ kind: "IP/CIDR", target: ib.network, reason: ib.reason, expires: ib.expires_at_utc || "Permanent" });
+      }
+      const bansBody = document.getElementById("bansBody");
+      if (bans.length === 0) {
+        bansBody.innerHTML = '<tr><td colspan="5" class="stat-sub">No active bans</td></tr>';
+      } else {
+        bansBody.innerHTML = bans.map(b => `
+          <tr>
+            <td><span class="badge-pill ${b.kind === "USER" ? "pill-red" : "pill-amber"}">${b.kind}</span></td>
+            <td class="mono">${esc(b.target)}</td>
+            <td>${esc(b.reason || "-")}</td>
+            <td class="mono">${esc(b.expires)}</td>
+            <td><button class="btn-ok" onclick="${b.kind === "USER" ? `unbanUser('${esc(b.target)}')` : `unbanIp('${esc(b.target)}')`}">Unban</button></td>
+          </tr>
+        `).join("");
+      }
+    }
+
+    function renderReports() {
+      const q = document.getElementById("reportSearch").value.trim().toLowerCase();
+      const filtered = lastReports.filter(r => {
+        if (!q) return true;
+        return [r.target_user_id, r.reporter_id, r.pack_id, r.category, r.details, r.status]
+          .some(v => String(v || "").toLowerCase().includes(q));
+      });
+      document.getElementById("reportsCountBadge").textContent = String(filtered.length);
+      const tbody = document.getElementById("reportsBody");
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="stat-sub">No matching reports</td></tr>';
+        return;
+      }
+      tbody.innerHTML = filtered.map(r => {
+        const pill = r.status === "OPEN" ? "pill-amber" : (r.status === "RESOLVED" ? "pill-green" : "pill-blue");
+        return `
+          <tr>
+            <td class="mono">${esc(r.created_at_utc)}</td>
+            <td><span class="badge-pill ${pill}">${esc(r.status)}</span></td>
+            <td>${esc(r.category)}</td>
+            <td class="mono">${esc(r.target_user_id)}</td>
+            <td class="mono">${esc(r.reporter_id)}</td>
+            <td>${esc(r.details)}</td>
+            <td>
+              <div class="row-actions">
+                <button class="btn-danger" onclick="quickBanUser('${esc(r.target_user_id)}', '${esc(r.id)}')">Ban User</button>
+                <button class="btn-warn" onclick="promptBanIpForReport('${esc(r.target_user_id)}')">Ban IP</button>
+                <button class="btn-ok" onclick="resolveReport('${esc(r.id)}', 'RESOLVED')">Resolve</button>
+                <button class="btn-muted" onclick="resolveReport('${esc(r.id)}', 'DISMISSED')">Dismiss</button>
+                <button onclick="prefillMessage('${esc(r.target_user_id)}')">Message User</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function refreshAll() {
+      if (!adminKey()) return;
+      try {
+        const statusFilter = document.getElementById("reportStatusFilter").value;
+        const [telemetry, reportsResp] = await Promise.all([
+          apiFetch("/admin/telemetry"),
+          apiFetch("/admin/reports?status=" + encodeURIComponent(statusFilter))
+        ]);
+        renderTelemetry(telemetry);
+        lastReports = reportsResp.reports || [];
+        renderReports();
+      } catch (err) {
+        document.getElementById("connDot").className = "dot err";
+        const badge = document.getElementById("connBadge");
+        badge.className = "badge-pill pill-red";
+        badge.textContent = "ERROR";
+        showFeedback(err.message, true);
+      }
+    }
+
+    async function submitBanUser() {
+      try {
+        const user_id = document.getElementById("banUserUuid").value.trim();
+        const reason = document.getElementById("banUserReason").value.trim() || "Admin moderation ban";
+        const duration_seconds = Number(document.getElementById("banUserDuration").value || 0);
+        const res = await apiFetch("/admin/ban-user", {
+          method: "POST",
+          body: JSON.stringify({ user_id, reason, duration_seconds })
+        });
+        showFeedback(`Banned user ${res.target} (disconnected ${res.disconnected_sessions} live WS).`, false);
+        await refreshAll();
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    async function unbanUser(user_id) {
+      try {
+        const res = await apiFetch("/admin/unban-user", {
+          method: "POST",
+          body: JSON.stringify({ user_id })
+        });
+        showFeedback(`Unbanned user ${res.target}.`, false);
+        await refreshAll();
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    async function submitBanIp() {
+      try {
+        const network = document.getElementById("banIpCidr").value.trim();
+        const reason = document.getElementById("banIpReason").value.trim() || "Admin IP ban";
+        const duration_seconds = Number(document.getElementById("banIpDuration").value || 0);
+        const res = await apiFetch("/admin/ban-ip", {
+          method: "POST",
+          body: JSON.stringify({ network, reason, duration_seconds })
+        });
+        showFeedback(`Banned IP/CIDR ${res.target} (disconnected ${res.disconnected_sessions} live WS).`, false);
+        await refreshAll();
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    async function unbanIp(network) {
+      try {
+        const res = await apiFetch("/admin/unban-ip", {
+          method: "POST",
+          body: JSON.stringify({ network })
+        });
+        showFeedback(`Unbanned IP/CIDR ${res.target}.`, false);
+        await refreshAll();
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    async function quickBanUser(user_id, report_id) {
+      try {
+        await apiFetch("/admin/ban-user", {
+          method: "POST",
+          body: JSON.stringify({ user_id, reason: `Banned from report ${report_id}`, duration_seconds: 0 })
+        });
+        await apiFetch("/admin/reports/resolve", {
+          method: "POST",
+          body: JSON.stringify({ report_id, status: "RESOLVED", resolution_note: "User banned" })
+        });
+        showFeedback(`User ${user_id} banned and report resolved.`, false);
+        await refreshAll();
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    function promptBanIpForReport(target_user_id) {
+      const ip = prompt(`Enter IP or CIDR to ban for user ${target_user_id}:`);
+      if (!ip) return;
+      document.getElementById("banIpCidr").value = ip.trim();
+      document.getElementById("banIpReason").value = `Linked to report against ${target_user_id}`;
+      submitBanIp();
+    }
+
+    async function resolveReport(report_id, status) {
+      try {
+        await apiFetch("/admin/reports/resolve", {
+          method: "POST",
+          body: JSON.stringify({ report_id, status, resolution_note: status })
+        });
+        showFeedback(`Report ${report_id} marked ${status}.`, false);
+        await refreshAll();
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    function prefillMessage(user_id) {
+      document.getElementById("msgTargetUser").value = user_id;
+      document.getElementById("msgTitle").focus();
+    }
+
+    async function submitAdminMessage() {
+      try {
+        const target_user_id = document.getElementById("msgTargetUser").value.trim();
+        const title = document.getElementById("msgTitle").value.trim();
+        const body = document.getElementById("msgBody").value.trim();
+        const res = await apiFetch("/admin/message", {
+          method: "POST",
+          body: JSON.stringify({ target_user_id, title, body })
+        });
+        const scope = res.message.is_broadcast ? "NETWORK BROADCAST" : `User ${res.message.target_user_id}`;
+        document.getElementById("msgDeliveryResult").textContent =
+          `Delivered [${scope}] to ${res.delivered_live_sessions} live WS session(s) at ${res.message.created_at_utc}.`;
+        showFeedback(`Sent admin message (${scope}).`, false);
+      } catch (err) { showFeedback(err.message, true); }
+    }
+
+    (function init() {
+      const urlInput = document.getElementById("serverUrl");
+      urlInput.value = window.location.protocol.startsWith("http")
+        ? window.location.origin
+        : "http://127.0.0.1:8080";
+
+      const savedKey = sessionStorage.getItem("kaarbit_admin_key") || "";
+      if (savedKey) {
+        document.getElementById("adminKey").value = savedKey;
+      }
+
+      for (const meta of Object.values(REGION_ANCHORS)) {
+        if (meta.shapeId) {
+          const el = document.getElementById(meta.shapeId);
+          if (el) {
+            el.addEventListener("click", () => selectRegion(el.dataset.region));
+          }
+        }
+      }
+
+      document.getElementById("btnConnect").addEventListener("click", () => {
+        sessionStorage.setItem("kaarbit_admin_key", adminKey());
+        refreshAll();
+      });
+      document.getElementById("btnRefresh").addEventListener("click", refreshAll);
+      document.getElementById("reportStatusFilter").addEventListener("change", refreshAll);
+      document.getElementById("reportSearch").addEventListener("input", renderReports);
+
+      if (savedKey) refreshAll();
+      setInterval(() => {
+        if (document.getElementById("autoRefresh").checked && adminKey()) {
+          refreshAll();
+        }
+      }, 5000);
+    })();
+  </script>
+</body>
+</html>

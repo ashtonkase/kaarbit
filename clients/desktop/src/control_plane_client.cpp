@@ -490,4 +490,89 @@ bool ControlPlaneClient::simulate_paddle_topup(
     return true;
 }
 
+bool ControlPlaneClient::submit_rating(
+    const CreateRatingApiRequest& req,
+    CreateRatingApiResponse& out_response,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/ratings", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /ratings";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /ratings response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::submit_abuse_report(
+    const CreateReportApiRequest& req,
+    CreateReportApiResponse& out_response,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/reports", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /reports";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /reports response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::fetch_user_messages(
+    const std::string& user_id,
+    UserMessagesApiResponse& out_messages,
+    std::string& out_error) const {
+    if (user_id.empty()) {
+        out_error = "Missing user_id";
+        return false;
+    }
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", "/messages?user_id=" + url_encode(user_id), {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /messages";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_messages, body)) {
+        out_error = "Failed to parse /messages response JSON";
+        return false;
+    }
+    return true;
+}
+
 } // namespace desktop

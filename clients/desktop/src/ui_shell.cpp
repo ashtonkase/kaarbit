@@ -63,6 +63,202 @@ std::string short_uuid(const std::string& id) {
     return id.size() <= 10U ? id : (id.substr(0, 8U) + "...");
 }
 
+ImVec4 reputation_tag_color(std::string_view tag) noexcept {
+    if (tag == "Trusted") {
+        return ImVec4(0.18F, 0.80F, 0.44F, 1.0F);
+    }
+    if (tag == "Caution") {
+        return ImVec4(0.96F, 0.62F, 0.04F, 1.0F);
+    }
+    if (tag == "Suspended") {
+        return ImVec4(0.90F, 0.30F, 0.24F, 1.0F);
+    }
+    return ImVec4(0.23F, 0.51F, 0.96F, 1.0F);
+}
+
+void open_rate_modal(UiState& state, const std::string& receipt_id, const std::string& pack_title) {
+    state.show_rate_modal = true;
+    state.rate_receipt_id = receipt_id;
+    state.rate_pack_title = pack_title;
+    state.rate_stars = 5;
+    state.rate_comment_buf.fill('\0');
+    state.rate_feedback.clear();
+    state.rate_feedback_error = false;
+}
+
+void open_report_modal(
+    UiState& state,
+    const std::string& target_user_id,
+    const std::string& pack_id,
+    const std::string& receipt_id,
+    const std::string& pack_title) {
+    state.show_report_modal = true;
+    state.report_target_user_id = target_user_id;
+    state.report_pack_id = pack_id;
+    state.report_receipt_id = receipt_id;
+    state.report_pack_title = pack_title;
+    state.report_category_idx = 0;
+    state.report_details_buf.fill('\0');
+    state.report_feedback.clear();
+    state.report_feedback_error = false;
+}
+
+void render_admin_notice_banners(DesktopController& controller) {
+    const auto notices = controller.active_admin_notices();
+    if (notices.empty()) {
+        return;
+    }
+
+    for (std::size_t i = 0; i < notices.size() && i < 2U; ++i) {
+        const auto& n = notices[i];
+        ImGui::PushID(n.id.empty() ? static_cast<int>(i) : static_cast<int>(std::hash<std::string>{}(n.id)));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.96F, 0.62F, 0.04F, 0.95F));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.18F, 0.13F, 0.08F, 0.96F));
+        ImGui::BeginChild("##admin_notice_banner", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        if (ImGui::BeginTable("##an_tbl", 2, ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("msg", ImGuiTableColumnFlags_WidthStretch, 1.0F);
+            ImGui::TableSetupColumn("btn", ImGuiTableColumnFlags_WidthFixed, 80.0F);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextColored(
+                ImVec4(0.96F, 0.68F, 0.12F, 1.0F),
+                "%s  |  %s",
+                n.is_broadcast ? "[NETWORK NOTICE]" : "[ADMIN NOTICE]",
+                n.title.c_str());
+            ImGui::TextWrapped("%s", n.body.c_str());
+            ImGui::TableSetColumnIndex(1);
+            if (ImGui::Button("Dismiss", ImVec2(-FLT_MIN, 26.0F))) {
+                controller.dismiss_admin_notice(n.id);
+            }
+            ImGui::EndTable();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+        ImGui::PopID();
+    }
+}
+
+void render_rate_and_report_modals(DesktopController& controller, UiState& state) {
+    if (state.show_rate_modal) {
+        ImGui::OpenPopup("Rate Seller");
+    }
+    if (ImGui::BeginPopupModal("Rate Seller", &state.show_rate_modal, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Pack: %s", state.rate_pack_title.c_str());
+        ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "Receipt: %s", short_uuid(state.rate_receipt_id).c_str());
+        ImGui::Separator();
+        ImGui::TextUnformatted("Select Star Rating:");
+        for (int s = 1; s <= 5; ++s) {
+            if (s > 1) {
+                ImGui::SameLine();
+            }
+            const bool selected = (state.rate_stars == s);
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.96F, 0.62F, 0.04F, 1.0F));
+            }
+            char star_lbl[16]{};
+            std::snprintf(star_lbl, sizeof(star_lbl), "%d Star%s", s, s == 1 ? "" : "s");
+            if (ImGui::Button(star_lbl)) {
+                state.rate_stars = s;
+            }
+            if (selected) {
+                ImGui::PopStyleColor();
+            }
+        }
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Comment (optional):");
+        ImGui::SetNextItemWidth(360.0F);
+        ImGui::InputText("##rate_comment", state.rate_comment_buf.data(), state.rate_comment_buf.size());
+
+        if (!state.rate_feedback.empty()) {
+            ImGui::PushStyleColor(
+                ImGuiCol_Text,
+                state.rate_feedback_error ? ImVec4(0.90F, 0.30F, 0.24F, 1.0F) : ImVec4(0.18F, 0.80F, 0.44F, 1.0F));
+            ImGui::TextWrapped("%s", state.rate_feedback.c_str());
+            ImGui::PopStyleColor();
+        }
+
+        if (ImGui::Button("Submit Rating", ImVec2(140.0F, 30.0F))) {
+            std::string err;
+            const bool ok = controller.submit_rating(
+                state.rate_receipt_id, state.rate_stars, state.rate_comment_buf.data(), err);
+            if (ok) {
+                state.show_rate_modal = false;
+                state.ledger_feedback_error = false;
+                state.ledger_feedback = "Rating submitted (" + std::to_string(state.rate_stars) + " stars).";
+                ImGui::CloseCurrentPopup();
+            } else {
+                state.rate_feedback_error = true;
+                state.rate_feedback = err;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(90.0F, 30.0F))) {
+            state.show_rate_modal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (state.show_report_modal) {
+        ImGui::OpenPopup("Report Abuse");
+    }
+    if (ImGui::BeginPopupModal("Report Abuse", &state.show_report_modal, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Pack: %s", state.report_pack_title.c_str());
+        ImGui::TextColored(
+            ImVec4(0.58F, 0.64F, 0.72F, 1.0F),
+            "Target Seller: %s",
+            short_uuid(state.report_target_user_id).c_str());
+        ImGui::Separator();
+
+        static constexpr const char* kCategories[] = {
+            "DMCA / Copyright",
+            "Corrupt or Fake Media",
+            "Fraud / Scam",
+            "Harassment / Policy Violation",
+        };
+        ImGui::SetNextItemWidth(360.0F);
+        ImGui::Combo("Category", &state.report_category_idx, kCategories, 4);
+        ImGui::TextUnformatted("Details:");
+        ImGui::SetNextItemWidth(360.0F);
+        ImGui::InputTextMultiline("##report_details", state.report_details_buf.data(), state.report_details_buf.size(), ImVec2(360.0F, 84.0F));
+
+        if (!state.report_feedback.empty()) {
+            ImGui::PushStyleColor(
+                ImGuiCol_Text,
+                state.report_feedback_error ? ImVec4(0.90F, 0.30F, 0.24F, 1.0F) : ImVec4(0.18F, 0.80F, 0.44F, 1.0F));
+            ImGui::TextWrapped("%s", state.report_feedback.c_str());
+            ImGui::PopStyleColor();
+        }
+
+        if (ImGui::Button("Submit Report", ImVec2(140.0F, 30.0F))) {
+            std::string err;
+            const int idx = std::clamp(state.report_category_idx, 0, 3);
+            const bool ok = controller.submit_abuse_report(
+                state.report_target_user_id,
+                state.report_pack_id,
+                state.report_receipt_id,
+                kCategories[idx],
+                state.report_details_buf.data(),
+                err);
+            if (ok) {
+                state.show_report_modal = false;
+                state.ledger_feedback_error = false;
+                state.ledger_feedback = "Abuse report submitted to Trust & Safety.";
+                ImGui::CloseCurrentPopup();
+            } else {
+                state.report_feedback_error = true;
+                state.report_feedback = err;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(90.0F, 30.0F))) {
+            state.show_report_modal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 bool icontains(std::string_view haystack, std::string_view needle) noexcept {
     if (needle.empty()) {
         return true;
@@ -827,7 +1023,20 @@ void render_buyer_view(DesktopController& controller, UiState& state) {
                 const std::string store_label = !st.store_name.empty()
                     ? st.store_name
                     : ("Store " + short_uuid(st.store_id));
+                const std::string rep_tag = st.reputation_tag.empty() ? std::string("New Seller") : st.reputation_tag;
                 ImGui::Text("OPEN  |  %s", store_label.c_str());
+                ImGui::SameLine();
+                ImGui::TextColored(reputation_tag_color(rep_tag), "[%s]", rep_tag.c_str());
+                ImGui::SameLine();
+                if (st.rating_count > 0) {
+                    ImGui::TextColored(
+                        ImVec4(0.96F, 0.76F, 0.22F, 1.0F),
+                        "%.1f/5 (%d)",
+                        st.avg_rating,
+                        st.rating_count);
+                } else {
+                    ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "No ratings");
+                }
 
                 if (matching_packs.empty()) {
                     ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "  Store online (no packs mounted)");
@@ -935,16 +1144,18 @@ void render_buyer_view(DesktopController& controller, UiState& state) {
         ImGui::Separator();
 
         const auto tracks = controller.library_tracks();
+        const auto buyer_inv = controller.buyer_invoices();
         if (tracks.empty()) {
             ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "No pulled packs in library yet.");
         } else if (ImGui::BeginTable(
                        "##lib_tbl",
-                       3,
+                       4,
                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 56.0F);
-            ImGui::TableSetupColumn("Media", ImGuiTableColumnFlags_WidthStretch, 0.72F);
-            ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 80.0F);
+            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 54.0F);
+            ImGui::TableSetupColumn("Media", ImGuiTableColumnFlags_WidthStretch, 0.68F);
+            ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 76.0F);
+            ImGui::TableSetupColumn("Trust", ImGuiTableColumnFlags_WidthFixed, 108.0F);
             ImGui::TableHeadersRow();
             const auto current_audio_path = controller.audio_player().status().current_path;
             const auto current_video_path = v_st.current_path;
@@ -960,7 +1171,7 @@ void render_buyer_view(DesktopController& controller, UiState& state) {
                 const bool is_selected = tr.is_video
                     ? (current_video_path == tr.full_path)
                     : (current_audio_path == tr.full_path);
-                if (ImGui::Selectable(tr.file_name.c_str(), is_selected, ImGuiSelectableFlags_SpanAllColumns)) {
+                if (ImGui::Selectable(tr.file_name.c_str(), is_selected)) {
                     std::string err;
                     if (tr.is_video) {
                         controller.audio_player().stop();
@@ -986,6 +1197,33 @@ void render_buyer_view(DesktopController& controller, UiState& state) {
                 }
                 ImGui::TableSetColumnIndex(2);
                 ImGui::TextUnformatted(format_bytes_human(tr.size_bytes).c_str());
+                ImGui::TableSetColumnIndex(3);
+                const BuyerInvoiceEntry* matched_inv = nullptr;
+                for (const auto& inv : buyer_inv.invoices) {
+                    if (inv.pack_id == tr.pack_id && inv.event_type == "PACK_PURCHASE") {
+                        matched_inv = &inv;
+                        break;
+                    }
+                }
+                if (matched_inv != nullptr) {
+                    if (ImGui::SmallButton("Rate")) {
+                        open_rate_modal(
+                            state,
+                            matched_inv->receipt_id,
+                            matched_inv->pack_title.empty() ? tr.file_name : matched_inv->pack_title);
+                    }
+                    ImGui::SameLine(0.0F, 4.0F);
+                    if (ImGui::SmallButton("Report")) {
+                        open_report_modal(
+                            state,
+                            matched_inv->seller_id,
+                            matched_inv->pack_id,
+                            matched_inv->receipt_id,
+                            matched_inv->pack_title.empty() ? tr.file_name : matched_inv->pack_title);
+                    }
+                } else {
+                    ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "-");
+                }
                 ImGui::PopID();
             }
             ImGui::EndTable();
@@ -1258,7 +1496,7 @@ void render_sales_invoices_view(HWND hwnd, DesktopController& controller, UiStat
         ImGui::TableSetupColumn("Amount", ImGuiTableColumnFlags_WidthFixed, 76.0F);
         ImGui::TableSetupColumn("Downloads", ImGuiTableColumnFlags_WidthFixed, 72.0F);
         ImGui::TableSetupColumn("Free Left", ImGuiTableColumnFlags_WidthFixed, 68.0F);
-        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 128.0F);
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 236.0F);
         ImGui::TableHeadersRow();
 
         for (std::size_t idx = 0; idx < invoices.invoices.size(); ++idx) {
@@ -1291,6 +1529,22 @@ void render_sales_invoices_view(HWND hwnd, DesktopController& controller, UiStat
                         : ("Started re-download for " + (inv.pack_title.empty() ? short_uuid(inv.pack_id) : inv.pack_title));
                 }
                 ImGui::EndDisabled();
+                ImGui::SameLine(0.0F, 4.0F);
+                if (ImGui::SmallButton("Rate")) {
+                    open_rate_modal(
+                        state,
+                        inv.receipt_id,
+                        inv.pack_title.empty() ? short_uuid(inv.pack_id) : inv.pack_title);
+                }
+                ImGui::SameLine(0.0F, 4.0F);
+                if (ImGui::SmallButton("Report")) {
+                    open_report_modal(
+                        state,
+                        inv.seller_id,
+                        inv.pack_id,
+                        inv.receipt_id,
+                        inv.pack_title.empty() ? short_uuid(inv.pack_id) : inv.pack_title);
+                }
             } else {
                 ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "-");
             }
@@ -1428,10 +1682,11 @@ void render_toasts(DesktopController& controller) {
         const float remaining = std::max(0.0F, toast.duration_seconds - elapsed);
         const float alpha = (remaining < 1.0F) ? std::clamp(remaining, 0.0F, 1.0F) : 0.96F;
 
+        const bool is_admin_msg = (toast.event_type == "admin_message");
         const bool is_purchase = (toast.event_type == "purchase_confirmed");
-        const ImVec4 accent = is_purchase
-            ? ImVec4(0.18F, 0.80F, 0.44F, alpha)
-            : ImVec4(0.23F, 0.51F, 0.96F, alpha);
+        const ImVec4 accent = is_admin_msg
+            ? ImVec4(0.96F, 0.62F, 0.04F, alpha)
+            : (is_purchase ? ImVec4(0.18F, 0.80F, 0.44F, alpha) : ImVec4(0.23F, 0.51F, 0.96F, alpha));
 
         ImGui::SetNextWindowPos(
             ImVec2(vp->Pos.x + vp->Size.x - kPad, y_offset),
@@ -1524,7 +1779,9 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
 
     ImGui::Begin("##kaarbit_root", nullptr, kRootFlags);
     render_top_bar(controller, state);
+    render_admin_notice_banners(controller);
     render_duplicate_uid_modal(controller);
+    render_rate_and_report_modals(controller, state);
     ImGui::Spacing();
 
     switch (state.active_tab) {

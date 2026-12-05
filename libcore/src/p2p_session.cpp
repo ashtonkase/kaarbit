@@ -1251,7 +1251,7 @@ void NodeEngine::handle_ws_message(const std::string& raw_text) {
         return;
     }
 
-    if (msg.type == "purchase_confirmed" || msg.type == "download_completed") {
+    if (msg.type == "purchase_confirmed" || msg.type == "download_completed" || msg.type == "admin_message") {
         CoreEventCb cb = nullptr;
         void* ud = nullptr;
         {

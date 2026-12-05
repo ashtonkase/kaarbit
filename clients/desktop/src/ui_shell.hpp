@@ -80,6 +80,26 @@ struct UiState {
     // Watermark inspector
     std::array<char, 512> inspect_wav_buf{};
     WatermarkCheckResult last_watermark{};
+
+    // Rate Seller modal state
+    bool show_rate_modal{false};
+    std::string rate_receipt_id;
+    std::string rate_pack_title;
+    int rate_stars{5};
+    std::array<char, 512> rate_comment_buf{};
+    std::string rate_feedback;
+    bool rate_feedback_error{false};
+
+    // Report Abuse modal state
+    bool show_report_modal{false};
+    std::string report_target_user_id;
+    std::string report_pack_id;
+    std::string report_receipt_id;
+    std::string report_pack_title;
+    int report_category_idx{0};
+    std::array<char, 512> report_details_buf{};
+    std::string report_feedback;
+    bool report_feedback_error{false};
 };
 
 void apply_kaarbit_dark_theme();

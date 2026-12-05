@@ -6,12 +6,18 @@
 #include <boost/beast/http/status.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <glaze/json.hpp>
+#include <sodium.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace control_plane {
 
@@ -19,6 +25,20 @@ namespace asio = boost::asio;
 namespace http = boost::beast::http;
 
 namespace {
+
+std::string_view strip_query(std::string_view target) noexcept {
+    const std::size_t q = target.find('?');
+    return (q == std::string_view::npos) ? target : target.substr(0, q);
+}
+
+void apply_admin_cors_if_needed(const HttpRequest& req, HttpResponse& res) {
+    const std::string_view path = strip_query(req.target());
+    if (path == "/admin" || path.starts_with("/admin/")) {
+        res.set(http::field::access_control_allow_origin, "*");
+        res.set(http::field::access_control_allow_headers, "Content-Type, X-Admin-Key");
+        res.set(http::field::access_control_allow_methods, "GET, POST, OPTIONS");
+    }
+}
 
 template <class T>
 HttpResponse make_json_response(
@@ -28,6 +48,7 @@ HttpResponse make_json_response(
     HttpResponse res{status, req.version()};
     res.set(http::field::server, "kaarbit-control-plane/0.1");
     res.set(http::field::content_type, "application/json");
+    apply_admin_cors_if_needed(req, res);
     res.keep_alive(req.keep_alive());
 
     std::string serialized;
@@ -49,11 +70,6 @@ HttpResponse make_error_response(
             .error = std::string(code),
             .detail = std::string(detail),
         });
-}
-
-std::string_view strip_query(std::string_view target) noexcept {
-    const std::size_t q = target.find('?');
-    return (q == std::string_view::npos) ? target : target.substr(0, q);
 }
 
 std::string_view find_header_value(const HttpRequest& req, std::string_view name) noexcept {
@@ -135,12 +151,31 @@ std::string to_upper_ascii(std::string_view sv) {
 Router::Router(
     const ServerConfig& config,
     LedgerDb& ledger_db,
-    std::shared_ptr<PresenceService> presence)
+    std::shared_ptr<PresenceService> presence,
+    std::shared_ptr<BanCache> ban_cache,
+    const GeoIpService& geoip,
+    std::chrono::steady_clock::time_point started_at)
     : config_(config),
       ledger_db_(ledger_db),
-      presence_(std::move(presence)) {}
+      presence_(std::move(presence)),
+      ban_cache_(std::move(ban_cache)),
+      geoip_(geoip),
+      started_at_(started_at) {}
 
-asio::awaitable<HttpResponse> Router::dispatch(const HttpRequest& req) {
+bool Router::verify_admin_key(const HttpRequest& req) const noexcept {
+    if (config_.admin_key.empty()) {
+        return false;
+    }
+    const std::string_view provided = find_header_value(req, "X-Admin-Key");
+    if (provided.size() != config_.admin_key.size()) {
+        return false;
+    }
+    return sodium_memcmp(provided.data(), config_.admin_key.data(), config_.admin_key.size()) == 0;
+}
+
+asio::awaitable<HttpResponse> Router::dispatch(
+    const HttpRequest& req,
+    std::string_view client_ip) {
     using HandlerFn = asio::awaitable<HttpResponse> (Router::*)(const HttpRequest&);
     struct RouteEntry {
         http::verb method;
@@ -149,7 +184,7 @@ asio::awaitable<HttpResponse> Router::dispatch(const HttpRequest& req) {
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 10> kRoutes = {{
+    static constexpr std::array<RouteEntry, 22> kRoutes = {{
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
         {http::verb::post, "/buy", &Router::handle_buy},
@@ -160,10 +195,66 @@ asio::awaitable<HttpResponse> Router::dispatch(const HttpRequest& req) {
         {http::verb::get, "/buyer/invoices", &Router::handle_buyer_invoices},
         {http::verb::post, "/packs/publish", &Router::handle_publish_pack},
         {http::verb::post, "/trailer/pull", &Router::handle_trailer_pull},
+        {http::verb::post, "/ratings", &Router::handle_create_rating},
+        {http::verb::post, "/reports", &Router::handle_create_report},
+        {http::verb::get, "/messages", &Router::handle_get_messages},
+        {http::verb::get, "/admin", &Router::handle_admin_web_ui},
+        {http::verb::get, "/admin/", &Router::handle_admin_web_ui},
+        {http::verb::post, "/admin/ban-user", &Router::handle_admin_ban_user},
+        {http::verb::post, "/admin/unban-user", &Router::handle_admin_unban_user},
+        {http::verb::post, "/admin/ban-ip", &Router::handle_admin_ban_ip},
+        {http::verb::post, "/admin/unban-ip", &Router::handle_admin_unban_ip},
+        {http::verb::post, "/admin/message", &Router::handle_admin_message},
+        {http::verb::get, "/admin/reports", &Router::handle_admin_reports},
+        {http::verb::post, "/admin/reports/resolve", &Router::handle_admin_resolve_report},
     }};
+    static constexpr RouteEntry kTelemetryRoute{http::verb::get, "/admin/telemetry", &Router::handle_admin_telemetry};
 
     const std::string_view path = strip_query(req.target());
     const http::verb method = req.method();
+
+    if (method == http::verb::options && (path == "/admin" || path.starts_with("/admin/"))) {
+        HttpResponse preflight{http::status::no_content, req.version()};
+        preflight.set(http::field::server, "kaarbit-control-plane/0.1");
+        apply_admin_cors_if_needed(req, preflight);
+        preflight.keep_alive(req.keep_alive());
+        preflight.prepare_payload();
+        co_return preflight;
+    }
+
+    const bool is_admin_api = path.starts_with("/admin/");
+    const bool is_authenticated_admin = is_admin_api && verify_admin_key(req);
+
+    // Hard Ban Gate: block banned IPs/CIDRs and X-User-Id on all non-admin-API routes.
+    if (ban_cache_ && !is_authenticated_admin) {
+        std::string ban_reason;
+        if (!client_ip.empty() && ban_cache_->is_ip_banned(client_ip, &ban_reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "ip_banned",
+                ban_reason.empty() ? "IP address is banned" : ban_reason);
+        }
+        const std::string_view user_hdr = find_header_value(req, "X-User-Id");
+        if (!user_hdr.empty() && ban_cache_->is_user_banned(user_hdr, &ban_reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "user_banned",
+                ban_reason.empty() ? "User account is banned" : ban_reason);
+        }
+    }
+
+    if (path == kTelemetryRoute.path) {
+        if (method == kTelemetryRoute.method) {
+            co_return co_await (this->*(kTelemetryRoute.handler))(req);
+        }
+        co_return make_error_response(
+            http::status::method_not_allowed,
+            req,
+            "method_not_allowed",
+            "HTTP method is not supported for this route");
+    }
 
     bool path_matched = false;
     for (const auto& route : kRoutes) {
@@ -268,13 +359,36 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
     }
     const std::string search_decoded = url_decode(q_sv);
 
-    const auto result = co_await presence_->list_online_stores(media_type_norm, search_decoded);
+    auto result = co_await presence_->list_online_stores(media_type_norm, search_decoded);
     if (!result.ok) {
         co_return make_error_response(
             http::status::service_unavailable,
             req,
             "redis_unavailable",
             result.error_message);
+    }
+
+    if (ban_cache_) {
+        result.stores.erase(
+            std::remove_if(result.stores.begin(), result.stores.end(), [&](const OnlineStoreInfo& st) {
+                return ban_cache_->is_user_banned(st.seller_id) ||
+                       ban_cache_->is_user_banned(st.peer_id);
+            }),
+            result.stores.end());
+    }
+
+    if (!result.stores.empty()) {
+        std::vector<std::string> seller_ids;
+        seller_ids.reserve(result.stores.size());
+        for (const auto& st : result.stores) {
+            seller_ids.push_back(st.seller_id);
+        }
+        const auto reps = co_await ledger_db_.get_sellers_reputation(std::move(seller_ids));
+        for (std::size_t i = 0; i < result.stores.size() && i < reps.size(); ++i) {
+            result.stores[i].reputation_tag = reps[i].reputation_tag;
+            result.stores[i].avg_rating = reps[i].avg_rating;
+            result.stores[i].rating_count = reps[i].rating_count;
+        }
     }
 
     co_return make_json_response(
@@ -294,6 +408,34 @@ asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
             req,
             "invalid_json",
             "Malformed /buy JSON body");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Buyer account is banned" : reason);
+        }
+        if (ban_cache_->is_user_banned(payload.seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Seller account is banned" : reason);
+        }
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Buyer account is banned" : reason);
+        }
+        if (ban_cache_->is_user_banned(payload.seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Seller account is banned" : reason);
+        }
     }
 
     const std::string fx_rate =
@@ -359,6 +501,15 @@ asio::awaitable<HttpResponse> Router::handle_redownload(const HttpRequest& req) 
             "Malformed /redownload JSON body");
     }
 
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
     const std::string fx_rate =
         payload.fx_rate_ngn.empty() ? config_.default_fx_rate_ngn : payload.fx_rate_ngn;
 
@@ -418,6 +569,15 @@ asio::awaitable<HttpResponse> Router::handle_relay_claim(const HttpRequest& req)
             "Malformed /relay/claim JSON body");
     }
 
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.relay_user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Relay account is banned" : reason);
+        }
+    }
+
     const std::string fx_rate =
         payload.fx_rate_ngn.empty() ? config_.default_fx_rate_ngn : payload.fx_rate_ngn;
 
@@ -464,6 +624,14 @@ asio::awaitable<HttpResponse> Router::handle_wallet_balance(const HttpRequest& r
     }
 
     const std::string user_id(user_id_sv);
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
     const auto wallet = co_await ledger_db_.get_account_balance("USER_WALLET_" + user_id);
     if (!wallet.ok) {
         co_return make_error_response(
@@ -504,6 +672,14 @@ asio::awaitable<HttpResponse> Router::handle_seller_sales(const HttpRequest& req
     }
 
     const std::string seller_id(seller_id_sv);
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
     const auto result = co_await ledger_db_.get_seller_sales(seller_id);
     if (result.status == LedgerStatus::InvalidInput) {
         co_return make_error_response(
@@ -536,6 +712,14 @@ asio::awaitable<HttpResponse> Router::handle_buyer_invoices(const HttpRequest& r
     }
 
     const std::string buyer_id(buyer_id_sv);
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
     const auto result = co_await ledger_db_.get_buyer_invoices(buyer_id);
     if (result.status == LedgerStatus::InvalidInput) {
         co_return make_error_response(
@@ -565,6 +749,15 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             req,
             "invalid_json",
             "Malformed /packs/publish JSON body");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Seller account is banned" : reason);
+        }
     }
 
     const auto result = co_await ledger_db_.publish_pack_listing(PublishPackInput{
@@ -615,6 +808,20 @@ asio::awaitable<HttpResponse> Router::handle_trailer_pull(const HttpRequest& req
             req,
             "invalid_json",
             "Malformed /trailer/pull JSON body");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Buyer account is banned" : reason);
+        }
+        if (ban_cache_->is_user_banned(payload.seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "Seller account is banned" : reason);
+        }
     }
 
     const std::string fx_rate =
@@ -668,6 +875,507 @@ asio::awaitable<HttpResponse> Router::handle_trailer_pull(const HttpRequest& req
             co_return make_error_response(
                 http::status::internal_server_error, req, "ledger_error", result.error_message);
     }
+}
+
+asio::awaitable<HttpResponse> Router::handle_create_rating(const HttpRequest& req) {
+    CreateRatingRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /ratings JSON body");
+    }
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.buyer_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.create_user_rating(
+        payload.receipt_id, payload.buyer_id, payload.stars, payload.comment);
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                CreateRatingResponse{
+                    .status = "rated",
+                    .rating_id = result.rating_id,
+                    .seller_id = result.seller_id,
+                    .seller_reputation = result.seller_reputation,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::NotFound:
+            co_return make_error_response(
+                http::status::not_found, req, "receipt_not_found", result.error_message);
+        case LedgerStatus::Conflict:
+        case LedgerStatus::AlreadyClaimed:
+            co_return make_error_response(
+                http::status::conflict, req, "already_rated", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+}
+
+asio::awaitable<HttpResponse> Router::handle_create_report(const HttpRequest& req) {
+    CreateReportRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /reports JSON body");
+    }
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.reporter_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.create_abuse_report(
+        payload.reporter_id,
+        payload.target_user_id,
+        payload.pack_id,
+        payload.receipt_id,
+        payload.category,
+        payload.details);
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                CreateReportResponse{
+                    .status = "submitted",
+                    .report_id = result.report_id,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+}
+
+asio::awaitable<HttpResponse> Router::handle_get_messages(const HttpRequest& req) {
+    const std::string_view user_id_sv = extract_query_param(req.target(), "user_id");
+    if (user_id_sv.empty() || !is_valid_uuid(user_id_sv)) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", "Missing or invalid user_id query parameter");
+    }
+    const std::string user_id(user_id_sv);
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.get_user_messages(user_id);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        UserMessagesResponse{
+            .user_id = user_id,
+            .messages = result.messages,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_web_ui(const HttpRequest& req) {
+    std::vector<std::filesystem::path> candidates;
+    if (!config_.admin_web_html_path.empty()) {
+        candidates.emplace_back(config_.admin_web_html_path);
+    }
+    candidates.emplace_back("tools/admin_web/index.html");
+    candidates.emplace_back("../tools/admin_web/index.html");
+    candidates.emplace_back("../../tools/admin_web/index.html");
+#ifdef KAARBIT_SOURCE_DIR
+    candidates.emplace_back(std::filesystem::path(KAARBIT_SOURCE_DIR) / "tools/admin_web/index.html");
+#endif
+
+    for (const auto& p : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(p, ec)) {
+            std::ifstream in(p, std::ios::binary);
+            if (in) {
+                std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                HttpResponse res{http::status::ok, req.version()};
+                res.set(http::field::server, "kaarbit-control-plane/0.1");
+                res.set(http::field::content_type, "text/html; charset=utf-8");
+                apply_admin_cors_if_needed(req, res);
+                res.keep_alive(req.keep_alive());
+                res.body() = std::move(html);
+                res.prepare_payload();
+                co_return res;
+            }
+        }
+    }
+
+    co_return make_error_response(
+        http::status::not_found, req, "not_found", "Admin web panel HTML not found");
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_ban_user(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    AdminBanUserRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /admin/ban-user JSON body");
+    }
+
+    const auto result = co_await ledger_db_.ban_user(
+        payload.user_id, payload.reason, payload.duration_seconds);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    if (ban_cache_) {
+        ban_cache_->upsert_user_ban(UserBanEntry{
+            .user_id = result.target,
+            .reason = payload.reason,
+            .expires_at_unix = result.expires_at_unix,
+            .active = true,
+        });
+    }
+    std::size_t disconnected = 0;
+    if (presence_) {
+        disconnected = co_await presence_->disconnect_user(result.target, payload.reason);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminBanResponse{
+            .status = "banned",
+            .target = result.target,
+            .expires_at_unix = result.expires_at_unix,
+            .disconnected_sessions = disconnected,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_unban_user(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    AdminUnbanUserRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /admin/unban-user JSON body");
+    }
+
+    const auto result = co_await ledger_db_.unban_user(payload.user_id);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    if (ban_cache_) {
+        ban_cache_->remove_user_ban(result.target);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminBanResponse{
+            .status = "unbanned",
+            .target = result.target,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_ban_ip(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    AdminBanIpRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /admin/ban-ip JSON body");
+    }
+
+    const auto result = co_await ledger_db_.ban_ip(
+        payload.network, payload.reason, payload.duration_seconds);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    std::size_t disconnected = 0;
+    if (ban_cache_) {
+        ban_cache_->upsert_ip_ban(IpBanEntry{
+            .network = result.target,
+            .reason = payload.reason,
+            .expires_at_unix = result.expires_at_unix,
+            .active = true,
+        });
+        if (presence_) {
+            disconnected = co_await presence_->disconnect_banned_ips(*ban_cache_, payload.reason);
+        }
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminBanResponse{
+            .status = "banned",
+            .target = result.target,
+            .expires_at_unix = result.expires_at_unix,
+            .disconnected_sessions = disconnected,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_unban_ip(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    AdminUnbanIpRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /admin/unban-ip JSON body");
+    }
+
+    const auto result = co_await ledger_db_.unban_ip(payload.network);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    if (ban_cache_) {
+        ban_cache_->remove_ip_ban(result.target);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminBanResponse{
+            .status = "unbanned",
+            .target = result.target,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_message(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    AdminSendMessageRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /admin/message JSON body");
+    }
+
+    const auto result = co_await ledger_db_.create_admin_message(
+        payload.target_user_id, payload.title, payload.body);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    std::size_t delivered = 0;
+    if (presence_) {
+        delivered = presence_->push_admin_message(
+            result.message.id,
+            result.message.target_user_id,
+            result.message.title,
+            result.message.body,
+            result.message.created_at_utc);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminSendMessageResponse{
+            .status = "sent",
+            .message = result.message,
+            .delivered_live_sessions = delivered,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_reports(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    const std::string status_filter = url_decode(extract_query_param(req.target(), "status"));
+    const auto result = co_await ledger_db_.list_abuse_reports(status_filter);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminReportsResponse{
+            .reports = result.reports,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_resolve_report(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    AdminResolveReportRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /admin/reports/resolve JSON body");
+    }
+
+    const auto result = co_await ledger_db_.resolve_abuse_report(
+        payload.report_id, payload.status, payload.resolution_note);
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                AdminResolveReportResponse{
+                    .status = "updated",
+                    .report_id = result.report_id,
+                    .resolved_status = result.resolved_status,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::NotFound:
+            co_return make_error_response(
+                http::status::not_found, req, "not_found", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+}
+
+asio::awaitable<HttpResponse> Router::handle_admin_telemetry(const HttpRequest& req) {
+    if (config_.admin_key.empty()) {
+        co_return make_error_response(
+            http::status::service_unavailable, req, "admin_disabled", "KAARBIT_ADMIN_KEY is not configured");
+    }
+    if (!verify_admin_key(req)) {
+        co_return make_error_response(
+            http::status::unauthorized, req, "unauthorized", "Invalid or missing X-Admin-Key");
+    }
+
+    const auto db_stats = co_await ledger_db_.get_telemetry_stats();
+    const std::string redis_status = presence_
+        ? co_await presence_->check_redis_status()
+        : std::string("unavailable");
+    const NodeTelemetrySnapshot node_snap = presence_
+        ? presence_->collect_node_telemetry(geoip_)
+        : NodeTelemetrySnapshot{};
+
+    const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - started_at_)
+                            .count();
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        AdminTelemetryResponse{
+            .status = "ok",
+            .uptime_seconds = uptime,
+            .pg_ok = db_stats.pg_ok,
+            .pg_ping_ms = db_stats.pg_ping_ms,
+            .redis_status = redis_status,
+            .active_ws_connections = node_snap.active_ws_connections,
+            .active_nodes = node_snap.active_nodes,
+            .active_sellers = node_snap.active_sellers,
+            .active_buyers = node_snap.active_buyers,
+            .active_relays = node_snap.active_relays,
+            .online_stores_count = node_snap.online_stores_count,
+            .serializable_retry_count = ledger_db_.serializable_retry_count(),
+            .geoip_loaded = geoip_.is_loaded(),
+            .regional_breakdown = node_snap.regional_breakdown,
+            .volume_24h_cents = db_stats.volume_24h_cents,
+            .revenue_24h_cents = db_stats.revenue_24h_cents,
+            .volume_all_time_cents = db_stats.volume_all_time_cents,
+            .revenue_all_time_cents = db_stats.revenue_all_time_cents,
+            .open_reports_count = db_stats.open_reports_count,
+            .active_user_bans_count = db_stats.active_user_bans.size(),
+            .active_ip_bans_count = db_stats.active_ip_bans.size(),
+            .active_user_bans = db_stats.active_user_bans,
+            .active_ip_bans = db_stats.active_ip_bans,
+        });
 }
 
 } // namespace control_plane

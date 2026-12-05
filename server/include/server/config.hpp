@@ -20,6 +20,10 @@ struct ServerConfig {
     std::array<std::uint8_t, 32> ed25519_public_key{};
     std::array<std::uint8_t, 64> ed25519_secret_key{};
     bool enable_redis{true};
+    std::string admin_key;
+    std::string geoip_db_path;
+    std::string admin_web_html_path;
+    bool trust_forwarded_for{false};
 };
 
 } // namespace control_plane

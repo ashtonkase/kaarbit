@@ -20,9 +20,11 @@
 #include <boost/redis/response.hpp>
 #include <glaze/json.hpp>
 
+#include <cmath>
 #include <cctype>
 #include <chrono>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -127,6 +129,16 @@ struct WsDownloadCompletedEvent {
     std::string file_name;
 };
 
+struct WsAdminMessageEvent {
+    std::string type{"admin_message"};
+    std::string message_id;
+    std::string target_user_id;
+    bool is_broadcast{false};
+    std::string title;
+    std::string body;
+    std::string created_at_utc;
+};
+
 } // namespace detail
 
 namespace {
@@ -135,6 +147,7 @@ constexpr std::string_view kStoreKeyPrefix = "store:";
 constexpr std::string_view kStoreKeySuffix = ":online";
 
 using detail::WsAckMessage;
+using detail::WsAdminMessageEvent;
 using detail::WsDownloadCompletedEvent;
 using detail::WsInboundMessage;
 using detail::WsPurchaseConfirmedEvent;
@@ -206,16 +219,53 @@ class WsSession : public std::enable_shared_from_this<WsSession> {
 public:
     WsSession(
         websocket::stream<beast::tcp_stream> ws,
-        std::shared_ptr<PresenceService> presence)
+        std::shared_ptr<PresenceService> presence,
+        std::shared_ptr<BanCache> ban_cache,
+        std::string remote_ip)
         : strand_(asio::make_strand(ws.get_executor())),
           ws_(std::move(ws)),
           presence_(std::move(presence)),
+          ban_cache_(std::move(ban_cache)),
+          remote_ip_(std::move(remote_ip)),
           write_signal_(strand_) {
         write_signal_.expires_at(asio::steady_timer::time_point::max());
     }
 
     asio::strand<asio::any_io_executor> strand() const noexcept {
         return strand_;
+    }
+
+    const std::string& remote_ip() const noexcept { return remote_ip_; }
+    std::string peer_id_copy() const {
+        std::lock_guard lock(meta_mu_);
+        return peer_id_;
+    }
+    std::string seller_id_copy() const {
+        std::lock_guard lock(meta_mu_);
+        return seller_id_;
+    }
+    std::string store_id_copy() const {
+        std::lock_guard lock(meta_mu_);
+        return store_id_;
+    }
+    std::string role_copy() const {
+        std::lock_guard lock(meta_mu_);
+        return role_;
+    }
+
+    void force_close() {
+        auto self = shared_from_this();
+        asio::post(strand_, [self = std::move(self)]() {
+            if (self->closed_) {
+                return;
+            }
+            self->closed_ = true;
+            self->write_signal_.cancel();
+            boost::system::error_code ec;
+            beast::get_lowest_layer(self->ws_).socket().shutdown(
+                asio::ip::tcp::socket::shutdown_both, ec);
+            beast::get_lowest_layer(self->ws_).close();
+        });
     }
 
     void enqueue_text(std::string payload) {
@@ -242,6 +292,7 @@ public:
         }
 
         auto self = shared_from_this();
+        presence_->register_active_session(self);
         asio::co_spawn(
             strand_,
             [self]() -> asio::awaitable<void> {
@@ -261,16 +312,27 @@ public:
 
             const std::string raw = beast::buffers_to_string(read_buffer.data());
             co_await handle_inbound_message(raw);
+            if (closed_) {
+                break;
+            }
         }
 
         closed_ = true;
         write_signal_.cancel();
-        if (!peer_id_.empty()) {
-            presence_->unregister_peer_session(peer_id_, this);
-            presence_->remove_peer_announcements(peer_id_);
+        presence_->unregister_active_session(this);
+        std::string cur_peer;
+        std::string cur_store;
+        {
+            std::lock_guard lock(meta_mu_);
+            cur_peer = peer_id_;
+            cur_store = store_id_;
         }
-        if (!store_id_.empty()) {
-            (void)co_await presence_->remove_store_online(store_id_);
+        if (!cur_peer.empty()) {
+            presence_->unregister_peer_session(cur_peer, this);
+            presence_->remove_peer_announcements(cur_peer);
+        }
+        if (!cur_store.empty()) {
+            (void)co_await presence_->remove_store_online(cur_store);
         }
     }
 
@@ -311,6 +373,38 @@ private:
             co_return;
         }
 
+        if (ban_cache_) {
+            std::string ban_reason;
+            if (ban_cache_->is_ip_banned(remote_ip_, &ban_reason)) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "banned",
+                    .detail = ban_reason.empty() ? "IP address is banned" : ban_reason,
+                }));
+                force_close();
+                co_return;
+            }
+            const std::string check_peer = !msg.peer_id.empty() ? msg.peer_id : peer_id_;
+            if (!check_peer.empty() && ban_cache_->is_user_banned(check_peer, &ban_reason)) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "banned",
+                    .detail = ban_reason.empty() ? "User is banned" : ban_reason,
+                }));
+                force_close();
+                co_return;
+            }
+            if (!msg.seller_id.empty() && ban_cache_->is_user_banned(msg.seller_id, &ban_reason)) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "banned",
+                    .detail = ban_reason.empty() ? "User is banned" : ban_reason,
+                }));
+                force_close();
+                co_return;
+            }
+        }
+
         if (msg.type == "register") {
             if (msg.peer_id.empty()) {
                 enqueue_text(to_json_string(WsAckMessage{
@@ -324,12 +418,25 @@ private:
             if (!peer_id_.empty() && peer_id_ != msg.peer_id) {
                 presence_->unregister_peer_session(peer_id_, this);
             }
-            peer_id_ = msg.peer_id;
+            {
+                std::lock_guard lock(meta_mu_);
+                peer_id_ = msg.peer_id;
+                if (!msg.role.empty()) {
+                    role_ = msg.role;
+                } else if (!msg.store_id.empty()) {
+                    role_ = "seller";
+                } else if (role_.empty()) {
+                    role_ = "buyer";
+                }
+            }
             presence_->register_peer_session(peer_id_, shared_from_this());
 
             if (!msg.store_id.empty()) {
-                store_id_ = msg.store_id;
-                seller_id_ = msg.seller_id.empty() ? msg.peer_id : msg.seller_id;
+                {
+                    std::lock_guard lock(meta_mu_);
+                    store_id_ = msg.store_id;
+                    seller_id_ = msg.seller_id.empty() ? msg.peer_id : msg.seller_id;
+                }
                 (void)co_await presence_->refresh_store_heartbeat(
                     store_id_, seller_id_, peer_id_, msg.store_name, msg.store_icon_b64);
             }
@@ -391,6 +498,10 @@ private:
         if (msg.type == "announce_pack") {
             const std::string active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
             const std::string role = msg.role.empty() ? "seller" : msg.role;
+            if (role == "relay" || role == "seller") {
+                std::lock_guard lock(meta_mu_);
+                role_ = role;
+            }
             if (active_peer.empty() || msg.pack_id.empty()) {
                 enqueue_text(to_json_string(WsAckMessage{
                     .type = "error",
@@ -631,13 +742,17 @@ private:
     asio::strand<asio::any_io_executor> strand_;
     websocket::stream<beast::tcp_stream> ws_;
     std::shared_ptr<PresenceService> presence_;
+    std::shared_ptr<BanCache> ban_cache_;
+    std::string remote_ip_;
     asio::steady_timer write_signal_;
     std::deque<std::string> write_queue_;
     bool closed_{false};
 
+    mutable std::mutex meta_mu_;
     std::string peer_id_;
     std::string store_id_;
     std::string seller_id_;
+    std::string role_{"buyer"};
 };
 
 PresenceService::PresenceService(
@@ -646,7 +761,8 @@ PresenceService::PresenceService(
     std::string redis_port,
     std::chrono::milliseconds redis_timeout,
     bool enable_redis,
-    std::array<std::uint8_t, 32> ed25519_public_key)
+    std::array<std::uint8_t, 32> ed25519_public_key,
+    std::shared_ptr<BanCache> ban_cache)
     : executor_(std::move(executor)),
       redis_host_(std::move(redis_host)),
       redis_port_(std::move(redis_port)),
@@ -654,6 +770,7 @@ PresenceService::PresenceService(
       enable_redis_(enable_redis),
       ed25519_public_key_(ed25519_public_key),
       public_key_hex_(bytes_to_hex(ed25519_public_key_)),
+      ban_cache_(std::move(ban_cache)),
       redis_cfg_(std::make_unique<redis::config>()) {
     redis_cfg_->addr.host = redis_host_;
     redis_cfg_->addr.port = redis_port_;
@@ -921,14 +1038,258 @@ asio::awaitable<OnlineStoresResult> PresenceService::list_online_stores(
 
 asio::awaitable<void> PresenceService::handle_websocket(
     websocket::stream<beast::tcp_stream> ws,
-    http::request<http::string_body> upgrade_req) {
-    auto session = std::make_shared<WsSession>(std::move(ws), shared_from_this());
+    http::request<http::string_body> upgrade_req,
+    std::string remote_ip) {
+    auto session = std::make_shared<WsSession>(
+        std::move(ws), shared_from_this(), ban_cache_, std::move(remote_ip));
     co_await asio::co_spawn(
         session->strand(),
         [session, req = std::move(upgrade_req)]() mutable -> asio::awaitable<void> {
             co_await session->run(std::move(req));
         },
         asio::use_awaitable);
+}
+
+void PresenceService::register_active_session(const std::shared_ptr<WsSession>& session) {
+    if (!session) {
+        return;
+    }
+    std::lock_guard lock(sessions_mutex_);
+    active_sessions_[session.get()] = session;
+}
+
+void PresenceService::unregister_active_session(const WsSession* session) {
+    std::lock_guard lock(sessions_mutex_);
+    active_sessions_.erase(session);
+}
+
+asio::awaitable<std::size_t> PresenceService::disconnect_user(
+    const std::string& user_id,
+    const std::string& reason) {
+    if (user_id.empty()) {
+        co_return 0U;
+    }
+
+    std::vector<std::shared_ptr<WsSession>> to_close;
+    std::vector<std::string> stores_to_remove;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (locked->peer_id_copy() == user_id || locked->seller_id_copy() == user_id) {
+                to_close.push_back(std::move(locked));
+            }
+            ++it;
+        }
+        for (const auto& [store_id, entry] : online_stores_) {
+            if (entry.info.seller_id == user_id || entry.info.peer_id == user_id ||
+                entry.info.store_id == user_id) {
+                stores_to_remove.push_back(store_id);
+            }
+        }
+        peer_sessions_.erase(user_id);
+    }
+
+    remove_peer_announcements(user_id);
+    for (const auto& sid : stores_to_remove) {
+        (void)co_await remove_store_online(sid);
+    }
+
+    const std::string err_payload = to_json_string(WsAckMessage{
+        .type = "error",
+        .status = "banned",
+        .detail = reason.empty() ? "User banned by administrator" : reason,
+    });
+    for (const auto& s : to_close) {
+        s->enqueue_text(err_payload);
+        s->force_close();
+    }
+    co_return to_close.size();
+}
+
+asio::awaitable<std::size_t> PresenceService::disconnect_banned_ips(
+    const BanCache& ban_cache,
+    const std::string& reason) {
+    std::vector<std::shared_ptr<WsSession>> to_close;
+    std::vector<std::string> peers_to_evict;
+    std::vector<std::string> stores_to_remove;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (ban_cache.is_ip_banned(locked->remote_ip())) {
+                const std::string pid = locked->peer_id_copy();
+                const std::string sid = locked->store_id_copy();
+                if (!pid.empty()) {
+                    peers_to_evict.push_back(pid);
+                }
+                if (!sid.empty()) {
+                    stores_to_remove.push_back(sid);
+                }
+                to_close.push_back(std::move(locked));
+            }
+            ++it;
+        }
+        for (const auto& pid : peers_to_evict) {
+            peer_sessions_.erase(pid);
+        }
+    }
+
+    for (const auto& pid : peers_to_evict) {
+        remove_peer_announcements(pid);
+    }
+    for (const auto& sid : stores_to_remove) {
+        (void)co_await remove_store_online(sid);
+    }
+
+    const std::string err_payload = to_json_string(WsAckMessage{
+        .type = "error",
+        .status = "banned",
+        .detail = reason.empty() ? "IP address banned by administrator" : reason,
+    });
+    for (const auto& s : to_close) {
+        s->enqueue_text(err_payload);
+        s->force_close();
+    }
+    co_return to_close.size();
+}
+
+std::size_t PresenceService::push_admin_message(
+    const std::string& message_id,
+    const std::string& target_user_id,
+    const std::string& title,
+    const std::string& body,
+    const std::string& created_at_utc) {
+    const std::string json_payload = to_json_string(WsAdminMessageEvent{
+        .type = "admin_message",
+        .message_id = message_id,
+        .target_user_id = target_user_id,
+        .is_broadcast = target_user_id.empty(),
+        .title = title,
+        .body = body,
+        .created_at_utc = created_at_utc,
+    });
+
+    std::vector<std::shared_ptr<WsSession>> targets;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (target_user_id.empty() ||
+                locked->peer_id_copy() == target_user_id ||
+                locked->seller_id_copy() == target_user_id) {
+                targets.push_back(std::move(locked));
+            }
+            ++it;
+        }
+    }
+
+    for (const auto& s : targets) {
+        s->enqueue_text(json_payload);
+    }
+    return targets.size();
+}
+
+asio::awaitable<std::string> PresenceService::check_redis_status() {
+    if (!enable_redis_ || !redis_conn_) {
+        co_return std::string("disabled");
+    }
+    redis::request req;
+    req.push("PING");
+    auto [ec, consumed] = co_await redis_conn_->async_exec(
+        req,
+        redis::ignore,
+        asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
+    (void)consumed;
+    co_return ec ? std::string("unavailable") : std::string("connected");
+}
+
+NodeTelemetrySnapshot PresenceService::collect_node_telemetry(const GeoIpService& geoip) const {
+    NodeTelemetrySnapshot snap{};
+    struct RegionAgg {
+        std::string region;
+        std::string country_code;
+        std::uint64_t active_nodes{0};
+        std::uint64_t sellers{0};
+        std::uint64_t buyers{0};
+        std::uint64_t relays{0};
+    };
+    std::map<std::string, RegionAgg> agg_map;
+    const auto now = std::chrono::steady_clock::now();
+
+    std::lock_guard lock(sessions_mutex_);
+    for (const auto& [ptr, weak_s] : active_sessions_) {
+        (void)ptr;
+        auto s = weak_s.lock();
+        if (!s) {
+            continue;
+        }
+        ++snap.active_ws_connections;
+        ++snap.active_nodes;
+
+        const std::string role = s->role_copy();
+        if (role == "seller") {
+            ++snap.active_sellers;
+        } else if (role == "relay") {
+            ++snap.active_relays;
+        } else {
+            ++snap.active_buyers;
+        }
+
+        const auto geo = geoip.lookup_ip(s->remote_ip());
+        const std::string key = geo.region + "|" + geo.country_code;
+        auto& agg = agg_map[key];
+        if (agg.region.empty()) {
+            agg.region = geo.region;
+            agg.country_code = geo.country_code;
+        }
+        ++agg.active_nodes;
+        if (role == "seller") {
+            ++agg.sellers;
+        } else if (role == "relay") {
+            ++agg.relays;
+        } else {
+            ++agg.buyers;
+        }
+    }
+
+    for (const auto& [store_id, entry] : online_stores_) {
+        (void)store_id;
+        if (entry.expires_at > now) {
+            ++snap.online_stores_count;
+        }
+    }
+
+    snap.regional_breakdown.reserve(agg_map.size());
+    for (const auto& [key, agg] : agg_map) {
+        (void)key;
+        const double pct = snap.active_nodes > 0U
+            ? std::round((static_cast<double>(agg.active_nodes) * 10000.0) /
+                         static_cast<double>(snap.active_nodes)) / 100.0
+            : 0.0;
+        snap.regional_breakdown.push_back(RegionalNodeBreakdown{
+            .region = agg.region,
+            .country_code = agg.country_code,
+            .active_nodes = agg.active_nodes,
+            .sellers = agg.sellers,
+            .buyers = agg.buyers,
+            .relays = agg.relays,
+            .percentage = pct,
+        });
+    }
+    return snap;
 }
 
 bool PresenceService::relay_signal_to_peer(const std::string& target_peer_id, std::string payload) {

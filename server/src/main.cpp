@@ -64,6 +64,13 @@ int main() {
             "KAARBIT_PADDLE_SECRET",
             "dev_paddle_webhook_secret");
         config.default_fx_rate_ngn = get_env_or("KAARBIT_FX_RATE_NGN", "1600.0000");
+        config.admin_key = get_env_or("KAARBIT_ADMIN_KEY", "");
+        config.geoip_db_path = get_env_or("KAARBIT_GEOIP_DB", "");
+        config.admin_web_html_path = get_env_or("KAARBIT_ADMIN_WEB_PATH", "");
+        {
+            const std::string trust_proxy = get_env_or("KAARBIT_TRUST_PROXY", "");
+            config.trust_forwarded_for = (trust_proxy == "1" || trust_proxy == "true");
+        }
         config.ed25519_public_key = kp.public_key;
         config.ed25519_secret_key = kp.secret_key;
 

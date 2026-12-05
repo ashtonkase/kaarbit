@@ -48,6 +48,9 @@ struct OnlineStoreEntry {
     std::string store_name;
     std::string store_icon_b64;
     std::int64_t last_heartbeat_unix{0};
+    std::string reputation_tag{"New Seller"};
+    double avg_rating{0.0};
+    std::int32_t rating_count{0};
     std::vector<OnlinePackEntry> packs;
 };
 
@@ -201,6 +204,57 @@ struct TrailerPullApiResponse {
     std::int64_t buyer_balance_cents{0};
     std::int64_t seller_payable_cents{0};
     std::int64_t platform_fee_cents{0};
+};
+
+struct SellerReputationDto {
+    std::string seller_id;
+    std::string reputation_tag{"New Seller"};
+    double avg_rating{0.0};
+    std::int32_t rating_count{0};
+    std::int32_t open_report_count{0};
+    bool is_banned{false};
+};
+
+struct CreateRatingApiRequest {
+    std::string receipt_id;
+    std::string buyer_id;
+    std::int32_t stars{5};
+    std::string comment;
+};
+
+struct CreateRatingApiResponse {
+    std::string status;
+    std::string rating_id;
+    std::string seller_id;
+    SellerReputationDto seller_reputation;
+};
+
+struct CreateReportApiRequest {
+    std::string reporter_id;
+    std::string target_user_id;
+    std::string pack_id;
+    std::string receipt_id;
+    std::string category;
+    std::string details;
+};
+
+struct CreateReportApiResponse {
+    std::string status;
+    std::string report_id;
+};
+
+struct AdminNoticeEntry {
+    std::string id;
+    std::string target_user_id;
+    bool is_broadcast{false};
+    std::string title;
+    std::string body;
+    std::string created_at_utc;
+};
+
+struct UserMessagesApiResponse {
+    std::string user_id;
+    std::vector<AdminNoticeEntry> messages;
 };
 
 struct MountedPackView {
