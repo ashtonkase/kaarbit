@@ -429,8 +429,10 @@ void render_top_bar(DesktopController& controller, UiState& state) {
             ImGui::SameLine(0.0F, 8.0F);
             if (ImGui::Button("Config")) {
                 sync_ui_buffers_from_controller(state, controller);
+                state.settings_feedback.clear();
+                state.settings_feedback_error = false;
                 state.show_settings_popup = true;
-                ImGui::OpenPopup("Node Settings");
+                state.open_config_modal = true;
             }
         }
 
@@ -468,7 +470,19 @@ void render_top_bar(DesktopController& controller, UiState& state) {
         ImGui::EndTable();
     }
 
+    ImGui::EndChild();
+}
+
+void render_config_modal(DesktopController& controller, UiState& state) {
+    if (state.open_config_modal) {
+        ImGui::OpenPopup("Node Settings");
+        state.open_config_modal = false;
+    }
+
     if (ImGui::BeginPopupModal("Node Settings", &state.show_settings_popup, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const DesktopConfig cfg = controller.config();
+        const WalletBalanceInfo bal = controller.wallet_balance();
+
         ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "Active Profile: %s", cfg.profile_name.c_str());
         if (!cfg.state_file_path.empty()) {
             ImGui::TextColored(ImVec4(0.58F, 0.64F, 0.72F, 1.0F), "State File: %s", cfg.state_file_path.string().c_str());
@@ -489,11 +503,31 @@ void render_top_bar(DesktopController& controller, UiState& state) {
         ImGui::InputText("Storage Dir", state.storage_dir_buf.data(), state.storage_dir_buf.size());
 
         ImGui::Separator();
+        ImGui::TextColored(
+            ImVec4(0.18F, 0.80F, 0.44F, 1.0F),
+            "Wallet Balance: %s",
+            format_usd_cents(bal.wallet_balance_cents).c_str());
         ImGui::SetNextItemWidth(380.0F);
         ImGui::InputText("Dev Paddle Secret", state.dev_paddle_secret_buf.data(), state.dev_paddle_secret_buf.size());
         if (ImGui::Button("Dev Top-Up +$20.00")) {
             std::string err;
-            (void)controller.simulate_topup(state.dev_paddle_secret_buf.data(), 2000, err);
+            if (controller.simulate_topup(state.dev_paddle_secret_buf.data(), 2000, err)) {
+                const WalletBalanceInfo updated = controller.wallet_balance();
+                state.settings_feedback_error = false;
+                state.settings_feedback = "Wallet topped up +$20.00 (Balance: " +
+                    format_usd_cents(updated.wallet_balance_cents) + ").";
+            } else {
+                state.settings_feedback_error = true;
+                state.settings_feedback = err.empty() ? "Wallet top-up failed." : err;
+            }
+        }
+
+        if (!state.settings_feedback.empty()) {
+            ImGui::PushStyleColor(
+                ImGuiCol_Text,
+                state.settings_feedback_error ? ImVec4(0.90F, 0.30F, 0.24F, 1.0F) : ImVec4(0.18F, 0.80F, 0.44F, 1.0F));
+            ImGui::TextWrapped("%s", state.settings_feedback.c_str());
+            ImGui::PopStyleColor();
         }
 
         ImGui::Separator();
@@ -505,10 +539,16 @@ void render_top_bar(DesktopController& controller, UiState& state) {
             next_cfg.storage_dir = state.storage_dir_buf.data();
             next_cfg.dev_paddle_secret = state.dev_paddle_secret_buf.data();
             std::string err;
-            (void)controller.connect(next_cfg, err);
-            sync_ui_buffers_from_controller(state, controller);
-            state.show_settings_popup = false;
-            ImGui::CloseCurrentPopup();
+            if (controller.connect(next_cfg, err)) {
+                sync_ui_buffers_from_controller(state, controller);
+                state.settings_feedback.clear();
+                state.settings_feedback_error = false;
+                state.show_settings_popup = false;
+                ImGui::CloseCurrentPopup();
+            } else {
+                state.settings_feedback_error = true;
+                state.settings_feedback = err.empty() ? "Reconnect failed." : err;
+            }
         }
         ImGui::SameLine();
         if (ImGui::Button("Close", ImVec2(90.0F, 30.0F))) {
@@ -517,8 +557,6 @@ void render_top_bar(DesktopController& controller, UiState& state) {
         }
         ImGui::EndPopup();
     }
-
-    ImGui::EndChild();
 }
 
 void render_duplicate_uid_modal(DesktopController& controller) {
@@ -1779,6 +1817,7 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
 
     ImGui::Begin("##kaarbit_root", nullptr, kRootFlags);
     render_top_bar(controller, state);
+    render_config_modal(controller, state);
     render_admin_notice_banners(controller);
     render_duplicate_uid_modal(controller);
     render_rate_and_report_modals(controller, state);

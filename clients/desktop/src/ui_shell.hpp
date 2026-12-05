@@ -37,6 +37,9 @@ struct UiState {
     std::array<char, 512> storage_dir_buf{};
     std::array<char, 128> dev_paddle_secret_buf{};
     bool show_settings_popup{false};
+    bool open_config_modal{false};
+    std::string settings_feedback;
+    bool settings_feedback_error{false};
     float copy_id_feedback_timer{0.0F};
 
     // Seller form buffers
