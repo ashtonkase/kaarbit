@@ -9,13 +9,75 @@
 #endif
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace desktop {
 
+namespace {
+
+struct EqGraphNode {
+    ma_node_base base{};
+    FiveBandEqualizer* eq{nullptr};
+};
+
+void eq_node_process_pcm_frames(
+    ma_node* p_node,
+    const float** pp_frames_in,
+    ma_uint32* p_frame_count_in,
+    float** pp_frames_out,
+    ma_uint32* p_frame_count_out) {
+    auto* node = reinterpret_cast<EqGraphNode*>(p_node);
+    const ma_uint32 frames = (p_frame_count_out != nullptr) ? *p_frame_count_out : 0U;
+    if (frames == 0U || pp_frames_out == nullptr || pp_frames_out[0] == nullptr) {
+        return;
+    }
+
+    const ma_uint32 channels = ma_node_get_output_channels(p_node, 0U);
+    if (pp_frames_in == nullptr || pp_frames_in[0] == nullptr || p_frame_count_in == nullptr) {
+        std::memset(
+            pp_frames_out[0],
+            0,
+            static_cast<std::size_t>(frames) * static_cast<std::size_t>(channels) * sizeof(float));
+        return;
+    }
+
+    const ma_uint32 in_frames = std::min(frames, *p_frame_count_in);
+    if (node != nullptr && node->eq != nullptr && node->eq->is_initialized()) {
+        node->eq->process_pcm_f32(pp_frames_out[0], pp_frames_in[0], in_frames);
+    } else {
+        std::memcpy(
+            pp_frames_out[0],
+            pp_frames_in[0],
+            static_cast<std::size_t>(in_frames) * static_cast<std::size_t>(channels) * sizeof(float));
+    }
+
+    if (in_frames < frames) {
+        std::memset(
+            pp_frames_out[0] + static_cast<std::size_t>(in_frames) * static_cast<std::size_t>(channels),
+            0,
+            static_cast<std::size_t>(frames - in_frames) * static_cast<std::size_t>(channels) * sizeof(float));
+    }
+    *p_frame_count_in = in_frames;
+    *p_frame_count_out = frames;
+}
+
+constexpr ma_node_vtable kEqNodeVtable = {
+    eq_node_process_pcm_frames,
+    nullptr,
+    1U,
+    1U,
+    0U,
+};
+
+} // namespace
+
 struct AudioPlayer::Impl {
     ma_engine engine{};
     ma_sound sound{};
+    FiveBandEqualizer eq;
+    EqGraphNode eq_node{};
+    bool eq_node_initialized{false};
 };
 
 AudioPlayer::AudioPlayer()
@@ -25,6 +87,13 @@ AudioPlayer::~AudioPlayer() {
     std::lock_guard lock(mu_);
     unload_sound_locked();
     if (engine_initialized_) {
+        (void)ma_engine_stop(&impl_->engine);
+        if (impl_->eq_node_initialized) {
+            (void)ma_node_detach_all_output_buses(&impl_->eq_node);
+            ma_node_uninit(&impl_->eq_node, nullptr);
+            impl_->eq_node_initialized = false;
+        }
+        impl_->eq.uninit();
         ma_engine_uninit(&impl_->engine);
         engine_initialized_ = false;
     }
@@ -46,6 +115,30 @@ bool AudioPlayer::ensure_engine_locked(std::string& out_error) {
         if (res != MA_SUCCESS) {
             out_error = "ma_engine_init failed (code " + std::to_string(static_cast<int>(res)) + ")";
             return false;
+        }
+    }
+
+    const ma_uint32 eng_channels = ma_engine_get_channels(&impl_->engine);
+    const ma_uint32 eng_rate = ma_engine_get_sample_rate(&impl_->engine);
+    if (eng_channels > 0U && eng_rate > 0U &&
+        impl_->eq.init(eng_channels, eng_rate, eq_settings_)) {
+        ma_node_graph* graph = ma_engine_get_node_graph(&impl_->engine);
+        ma_node* endpoint = ma_engine_get_endpoint(&impl_->engine);
+        if (graph != nullptr && endpoint != nullptr) {
+            const ma_uint32 in_ch[1] = {eng_channels};
+            const ma_uint32 out_ch[1] = {eng_channels};
+            ma_node_config node_cfg = ma_node_config_init();
+            node_cfg.vtable = &kEqNodeVtable;
+            node_cfg.pInputChannels = in_ch;
+            node_cfg.pOutputChannels = out_ch;
+            impl_->eq_node.eq = &impl_->eq;
+            if (ma_node_init(graph, &node_cfg, nullptr, &impl_->eq_node) == MA_SUCCESS) {
+                if (ma_node_attach_output_bus(&impl_->eq_node, 0U, endpoint, 0U) == MA_SUCCESS) {
+                    impl_->eq_node_initialized = true;
+                } else {
+                    ma_node_uninit(&impl_->eq_node, nullptr);
+                }
+            }
         }
     }
 
@@ -77,10 +170,12 @@ bool AudioPlayer::load_file(const std::filesystem::path& wav_path, std::string& 
     unload_sound_locked();
 
     const std::wstring wpath = wav_path.wstring();
+    const ma_uint32 sound_flags = MA_SOUND_FLAG_DECODE |
+        (impl_->eq_node_initialized ? MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT : 0U);
     const ma_result res = ma_sound_init_from_file_w(
         &impl_->engine,
         wpath.c_str(),
-        MA_SOUND_FLAG_DECODE,
+        sound_flags,
         nullptr,
         nullptr,
         &impl_->sound);
@@ -89,7 +184,11 @@ bool AudioPlayer::load_file(const std::filesystem::path& wav_path, std::string& 
         return false;
     }
 
-    ma_sound_set_volume(&impl_->sound, volume_);
+    if (impl_->eq_node_initialized) {
+        (void)ma_node_attach_output_bus(&impl_->sound, 0U, &impl_->eq_node, 0U);
+    }
+
+    ma_sound_set_volume(&impl_->sound, muted_ ? 0.0F : volume_);
     sound_loaded_ = true;
     paused_ = false;
     current_path_ = wav_path;
@@ -155,14 +254,40 @@ void AudioPlayer::set_volume(float volume) {
     std::lock_guard lock(mu_);
     volume_ = clamped;
     if (sound_loaded_) {
-        ma_sound_set_volume(&impl_->sound, volume_);
+        ma_sound_set_volume(&impl_->sound, muted_ ? 0.0F : volume_);
     }
+}
+
+void AudioPlayer::set_muted(bool muted) {
+    std::lock_guard lock(mu_);
+    muted_ = muted;
+    if (sound_loaded_) {
+        ma_sound_set_volume(&impl_->sound, muted_ ? 0.0F : volume_);
+    }
+}
+
+bool AudioPlayer::is_muted() const {
+    std::lock_guard lock(mu_);
+    return muted_;
+}
+
+void AudioPlayer::set_equalizer_settings(const EqualizerSettings& settings) {
+    const EqualizerSettings clamped = clamp_eq_settings(settings);
+    std::lock_guard lock(mu_);
+    eq_settings_ = clamped;
+    impl_->eq.apply_settings(clamped);
+}
+
+EqualizerSettings AudioPlayer::equalizer_settings() const {
+    std::lock_guard lock(mu_);
+    return eq_settings_;
 }
 
 PlaybackStatus AudioPlayer::status() const {
     std::lock_guard lock(mu_);
     PlaybackStatus st{};
     st.loaded = sound_loaded_;
+    st.muted = muted_;
     st.volume = volume_;
     st.current_file_name = current_file_name_;
     st.current_path = current_path_;
@@ -171,6 +296,7 @@ PlaybackStatus AudioPlayer::status() const {
         const ma_bool32 is_playing = ma_sound_is_playing(&impl_->sound);
         st.playing = (is_playing == MA_TRUE);
         st.paused = (!st.playing && paused_);
+        st.at_end = (ma_sound_at_end(&impl_->sound) == MA_TRUE);
         (void)ma_sound_get_cursor_in_seconds(&impl_->sound, &st.cursor_seconds);
         (void)ma_sound_get_length_in_seconds(&impl_->sound, &st.length_seconds);
     }

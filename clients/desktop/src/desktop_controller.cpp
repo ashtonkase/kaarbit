@@ -527,6 +527,27 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
                 relay_stats_.max_cache_gb = cache_gb;
             }
         }
+
+        // Restore 5-band Equalizer settings from profile state.
+        const EqualizerSettings restored_eq = clamp_eq_settings(EqualizerSettings{
+            .enabled = loaded_state.equalizer.enabled,
+            .preset_name = loaded_state.equalizer.preset_name.empty()
+                ? std::string("Flat")
+                : loaded_state.equalizer.preset_name,
+            .band_gains_db = loaded_state.equalizer.band_gains_db,
+        });
+        {
+            std::lock_guard lock(state_mu_);
+            eq_settings_ = restored_eq;
+        }
+        audio_player_.set_equalizer_settings(restored_eq);
+    } else {
+        const EqualizerSettings def_eq{};
+        {
+            std::lock_guard lock(state_mu_);
+            eq_settings_ = def_eq;
+        }
+        audio_player_.set_equalizer_settings(def_eq);
     }
 
     rescan_library();
@@ -646,6 +667,11 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
             .max_upload_kbps = relay_stats_.max_upload_kbps,
             .max_cache_gb = relay_stats_.max_cache_gb,
         };
+        snapshot.equalizer = PersistedEqualizerConfig{
+            .enabled = eq_settings_.enabled,
+            .preset_name = eq_settings_.preset_name,
+            .band_gains_db = eq_settings_.band_gains_db,
+        };
         snapshot.mounted_packs.reserve(mounted_packs_.size());
         for (const auto& mp : mounted_packs_) {
             snapshot.mounted_packs.push_back(PersistedMountedPack{
@@ -750,6 +776,7 @@ bool DesktopController::reset_profile(std::string& out_error) {
         seller_sales_ = SellerSalesApiResponse{};
         buyer_invoices_ = BuyerInvoicesApiResponse{};
         relay_stats_ = RelayStats{};
+        eq_settings_ = EqualizerSettings{};
         store_icon_path_.clear();
         store_icon_b64_.clear();
     }
@@ -2239,6 +2266,23 @@ void DesktopController::rescan_library() {
 std::vector<LibraryTrack> DesktopController::library_tracks() const {
     std::lock_guard lock(state_mu_);
     return library_tracks_;
+}
+
+EqualizerSettings DesktopController::equalizer_settings() const {
+    std::lock_guard lock(state_mu_);
+    return eq_settings_;
+}
+
+void DesktopController::set_equalizer_settings(const EqualizerSettings& settings, bool persist) {
+    const EqualizerSettings clamped = clamp_eq_settings(settings);
+    {
+        std::lock_guard lock(state_mu_);
+        eq_settings_ = clamped;
+    }
+    audio_player_.set_equalizer_settings(clamped);
+    if (persist) {
+        save_profile_state_best_effort();
+    }
 }
 
 bool DesktopController::configure_relay(

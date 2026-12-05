@@ -281,4 +281,143 @@ inline void draw_upload_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 co
         color, 1.8F);
 }
 
+inline void draw_volume_muted_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    dl->AddRectFilled(
+        ImVec2(min_pt.x + size * 0.14F, min_pt.y + size * 0.38F),
+        ImVec2(min_pt.x + size * 0.32F, min_pt.y + size * 0.62F),
+        color);
+    dl->AddTriangleFilled(
+        ImVec2(min_pt.x + size * 0.30F, min_pt.y + size * 0.38F),
+        ImVec2(min_pt.x + size * 0.30F, min_pt.y + size * 0.62F),
+        ImVec2(min_pt.x + size * 0.54F, min_pt.y + size * 0.80F),
+        color);
+    dl->AddTriangleFilled(
+        ImVec2(min_pt.x + size * 0.30F, min_pt.y + size * 0.38F),
+        ImVec2(min_pt.x + size * 0.54F, min_pt.y + size * 0.20F),
+        ImVec2(min_pt.x + size * 0.54F, min_pt.y + size * 0.80F),
+        color);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.64F, min_pt.y + size * 0.34F),
+        ImVec2(min_pt.x + size * 0.88F, min_pt.y + size * 0.66F),
+        color, 2.0F);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.88F, min_pt.y + size * 0.34F),
+        ImVec2(min_pt.x + size * 0.64F, min_pt.y + size * 0.66F),
+        color, 2.0F);
+}
+
+inline void draw_shuffle_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.16F, min_pt.y + size * 0.30F),
+        ImVec2(min_pt.x + size * 0.80F, min_pt.y + size * 0.70F),
+        color, 1.7F);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.16F, min_pt.y + size * 0.70F),
+        ImVec2(min_pt.x + size * 0.80F, min_pt.y + size * 0.30F),
+        color, 1.7F);
+    // Arrowheads on right
+    dl->AddTriangleFilled(
+        ImVec2(min_pt.x + size * 0.74F, min_pt.y + size * 0.20F),
+        ImVec2(min_pt.x + size * 0.74F, min_pt.y + size * 0.40F),
+        ImVec2(min_pt.x + size * 0.88F, min_pt.y + size * 0.30F),
+        color);
+    dl->AddTriangleFilled(
+        ImVec2(min_pt.x + size * 0.74F, min_pt.y + size * 0.60F),
+        ImVec2(min_pt.x + size * 0.74F, min_pt.y + size * 0.80F),
+        ImVec2(min_pt.x + size * 0.88F, min_pt.y + size * 0.70F),
+        color);
+}
+
+inline void draw_repeat_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color, bool one_badge = false) {
+    dl->AddRect(
+        ImVec2(min_pt.x + size * 0.18F, min_pt.y + size * 0.28F),
+        ImVec2(min_pt.x + size * 0.82F, min_pt.y + size * 0.72F),
+        color, 3.0F, 0, 1.7F);
+    dl->AddTriangleFilled(
+        ImVec2(min_pt.x + size * 0.68F, min_pt.y + size * 0.16F),
+        ImVec2(min_pt.x + size * 0.68F, min_pt.y + size * 0.38F),
+        ImVec2(min_pt.x + size * 0.86F, min_pt.y + size * 0.27F),
+        color);
+    if (one_badge) {
+        dl->AddCircleFilled(
+            ImVec2(min_pt.x + size * 0.50F, min_pt.y + size * 0.50F),
+            size * 0.12F,
+            color, 12);
+    }
+}
+
+inline void draw_queue_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.16F, min_pt.y + size * 0.28F),
+        ImVec2(min_pt.x + size * 0.84F, min_pt.y + size * 0.28F),
+        color, 1.8F);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.16F, min_pt.y + size * 0.50F),
+        ImVec2(min_pt.x + size * 0.84F, min_pt.y + size * 0.50F),
+        color, 1.8F);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.16F, min_pt.y + size * 0.72F),
+        ImVec2(min_pt.x + size * 0.60F, min_pt.y + size * 0.72F),
+        color, 1.8F);
+    dl->AddTriangleFilled(
+        ImVec2(min_pt.x + size * 0.68F, min_pt.y + size * 0.62F),
+        ImVec2(min_pt.x + size * 0.68F, min_pt.y + size * 0.82F),
+        ImVec2(min_pt.x + size * 0.86F, min_pt.y + size * 0.72F),
+        color);
+}
+
+inline void draw_eq_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    const float xs[3] = {0.26F, 0.50F, 0.74F};
+    const float knobs[3] = {0.36F, 0.64F, 0.42F};
+    for (int i = 0; i < 3; ++i) {
+        const float x = min_pt.x + size * xs[i];
+        dl->AddLine(
+            ImVec2(x, min_pt.y + size * 0.18F),
+            ImVec2(x, min_pt.y + size * 0.82F),
+            color, 1.6F);
+        dl->AddCircleFilled(
+            ImVec2(x, min_pt.y + size * knobs[i]),
+            size * 0.10F,
+            color, 12);
+    }
+}
+
+inline void draw_fullscreen_enter_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    const float a = size * 0.18F;
+    const float b = size * 0.38F;
+    const float c = size * 0.62F;
+    const float d = size * 0.82F;
+    // Top-left
+    dl->AddLine(ImVec2(min_pt.x + a, min_pt.y + b), ImVec2(min_pt.x + a, min_pt.y + a), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + a, min_pt.y + a), ImVec2(min_pt.x + b, min_pt.y + a), color, 1.8F);
+    // Top-right
+    dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + a), ImVec2(min_pt.x + d, min_pt.y + a), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + d, min_pt.y + a), ImVec2(min_pt.x + d, min_pt.y + b), color, 1.8F);
+    // Bottom-left
+    dl->AddLine(ImVec2(min_pt.x + a, min_pt.y + c), ImVec2(min_pt.x + a, min_pt.y + d), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + a, min_pt.y + d), ImVec2(min_pt.x + b, min_pt.y + d), color, 1.8F);
+    // Bottom-right
+    dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + d), ImVec2(min_pt.x + d, min_pt.y + d), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + d, min_pt.y + c), ImVec2(min_pt.x + d, min_pt.y + d), color, 1.8F);
+}
+
+inline void draw_fullscreen_exit_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    const float a = size * 0.16F;
+    const float b = size * 0.36F;
+    const float c = size * 0.64F;
+    const float d = size * 0.84F;
+    // Top-left inward
+    dl->AddLine(ImVec2(min_pt.x + a, min_pt.y + b), ImVec2(min_pt.x + b, min_pt.y + b), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + b, min_pt.y + a), ImVec2(min_pt.x + b, min_pt.y + b), color, 1.8F);
+    // Top-right inward
+    dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + a), ImVec2(min_pt.x + c, min_pt.y + b), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + b), ImVec2(min_pt.x + d, min_pt.y + b), color, 1.8F);
+    // Bottom-left inward
+    dl->AddLine(ImVec2(min_pt.x + a, min_pt.y + c), ImVec2(min_pt.x + b, min_pt.y + c), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + b, min_pt.y + c), ImVec2(min_pt.x + b, min_pt.y + d), color, 1.8F);
+    // Bottom-right inward
+    dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + c), ImVec2(min_pt.x + d, min_pt.y + c), color, 1.8F);
+    dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + c), ImVec2(min_pt.x + c, min_pt.y + d), color, 1.8F);
+}
+
 } // namespace desktop::ui::icons

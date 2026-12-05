@@ -147,6 +147,19 @@ if(WIN32)
     )
 
     add_test(NAME e2e_pass4a_multifile_and_ui COMMAND e2e_pass4a_multifile_and_ui)
+
+    add_executable(e2e_pass4b_pro_media
+        e2e_pass4b_pro_media.cpp
+    )
+
+    target_link_libraries(e2e_pass4b_pro_media
+        PRIVATE
+            desktop_core
+            libcore
+            project_options
+    )
+
+    add_test(NAME e2e_pass4b_pro_media COMMAND e2e_pass4b_pro_media)
 endif()
 
 if(MSVC AND KAARBIT_ENABLE_ASAN)
@@ -164,7 +177,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
     )
     if(WIN32)
-        set_tests_properties(e2e_desktop_smoke e2e_pass4a_multifile_and_ui PROPERTIES
+        set_tests_properties(e2e_desktop_smoke e2e_pass4a_multifile_and_ui e2e_pass4b_pro_media PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
         )

@@ -103,6 +103,19 @@ bool pick_image_file_dialog(HWND owner, std::filesystem::path& out_path) {
         out_path);
 }
 
+bool pick_subtitle_file_dialog(HWND owner, std::filesystem::path& out_path) {
+    static constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"Subtitle Files (*.srt;*.vtt)", L"*.srt;*.vtt"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    return run_open_dialog(
+        owner,
+        FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
+        kFilters,
+        2U,
+        out_path);
+}
+
 bool pick_save_csv_dialog(HWND owner, std::filesystem::path& out_path) {
     IFileSaveDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(

@@ -1,13 +1,18 @@
 #pragma once
 
 #include "desktop/desktop_controller.hpp"
+#include "desktop/equalizer.hpp"
+#include "desktop/playback_queue.hpp"
+#include "desktop/subtitles.hpp"
 #include "dx11_textures.hpp"
 
 #include <Windows.h>
 #include <d3d11.h>
 #include <imgui.h>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -100,10 +105,34 @@ struct UiState {
 
     // Embedded Video Player UI state
     bool video_pane_open{false};
+    bool video_fullscreen{false};
+    bool video_theater_mode{false};
+    struct SavedWindowPlacement {
+        bool valid{false};
+        DWORD style{0};
+        DWORD ex_style{0};
+        RECT rect{};
+        bool was_maximized{false};
+    } saved_window{};
+    ImVec2 video_last_mouse_pos{-1.0F, -1.0F};
+    std::chrono::steady_clock::time_point video_hud_last_activity{};
+    float video_hud_alpha{1.0F};
+    SubtitleTrack active_subtitles;
+    std::vector<std::filesystem::path> folder_subtitles;
+    bool subtitles_enabled{true};
+    int subtitle_font_size_idx{1}; // 0 = Small, 1 = Medium, 2 = Large
+    std::string subtitle_feedback;
     std::uint64_t video_frame_serial{0};
     int video_tex_w{0};
     int video_tex_h{0};
     std::vector<std::uint8_t> video_rgba_scratch;
+
+    // Audio Queue & 5-Band Equalizer UI state
+    PlaybackQueue audio_queue;
+    bool audio_auto_advance_armed{false};
+    bool show_queue_drawer{false};
+    bool show_eq_drawer{false};
+    EqualizerSettings eq_ui_settings{};
 
     // Sales & Invoices feedback
     std::string ledger_feedback;

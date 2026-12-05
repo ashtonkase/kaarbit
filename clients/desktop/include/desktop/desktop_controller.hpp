@@ -165,6 +165,8 @@ public:
     // Audio Player (miniaudio)
     AudioPlayer& audio_player() noexcept { return audio_player_; }
     const AudioPlayer& audio_player() const noexcept { return audio_player_; }
+    EqualizerSettings equalizer_settings() const;
+    void set_equalizer_settings(const EqualizerSettings& settings, bool persist = true);
 
     // Video Player (FFmpeg + miniaudio)
     VideoPlayer& video_player() noexcept { return video_player_; }
@@ -245,6 +247,7 @@ private:
 
     AudioPlayer audio_player_;
     VideoPlayer video_player_;
+    EqualizerSettings eq_settings_{};
 };
 
 } // namespace desktop

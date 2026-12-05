@@ -65,7 +65,13 @@ struct VideoPlayer::Impl {
     bool audio_dev_initialized{false};
     std::atomic<bool> audio_playing{false};
     std::atomic<float> volume{0.85F};
-    std::atomic<std::uint64_t> audio_frames_played{0};
+    std::atomic<bool> muted{false};
+    std::atomic<float> playback_speed{1.0F};
+    std::atomic<std::uint64_t> audio_media_usec_played{0};
+    std::vector<float> cb_resample_buf;
+    double cb_src_frac{0.0};
+    float cb_prev_l{0.0F};
+    float cb_prev_r{0.0F};
     double audio_clock_base_sec{0.0};
 
     // Media metadata
@@ -101,7 +107,10 @@ struct VideoPlayer::Impl {
         if (rb_initialized) {
             ma_pcm_rb_reset(&audio_rb);
         }
-        audio_frames_played.store(0, std::memory_order_release);
+        audio_media_usec_played.store(0ULL, std::memory_order_release);
+        cb_src_frac = 0.0;
+        cb_prev_l = 0.0F;
+        cb_prev_r = 0.0F;
     }
 
     void close_media_resources() {
@@ -257,6 +266,7 @@ struct VideoPlayer::Impl {
         auto wall_anchor = std::chrono::steady_clock::now();
         double wall_pts_anchor = 0.0;
         bool wall_anchor_valid = false;
+        float last_speed = playback_speed.load(std::memory_order_acquire);
 
         while (!stop_thread.load(std::memory_order_acquire)) {
             bool do_seek = false;
@@ -382,12 +392,18 @@ struct VideoPlayer::Impl {
                             : 0.0;
 
                         if (first_frame_shown && is_playing) {
+                            const float cur_speed = std::clamp(
+                                playback_speed.load(std::memory_order_acquire), 0.5F, 2.0F);
+                            if (std::abs(cur_speed - last_speed) > 0.001F) {
+                                wall_anchor_valid = false;
+                                last_speed = cur_speed;
+                            }
                             if (has_audio && audio_dev_initialized) {
                                 const double audio_clk =
                                     audio_clock_base_sec +
-                                    static_cast<double>(audio_frames_played.load(std::memory_order_acquire)) /
-                                        static_cast<double>(kAudioSampleRate);
-                                const double diff = pts_sec - audio_clk;
+                                    static_cast<double>(audio_media_usec_played.load(std::memory_order_acquire)) /
+                                        1000000.0;
+                                const double diff = (pts_sec - audio_clk) / static_cast<double>(cur_speed);
                                 if (diff > 0.004 && diff < 1.0) {
                                     std::this_thread::sleep_for(
                                         std::chrono::duration<double>(diff));
@@ -402,7 +418,8 @@ struct VideoPlayer::Impl {
                                         std::chrono::duration<double>(
                                             std::chrono::steady_clock::now() - wall_anchor)
                                             .count();
-                                    const double target_elapsed = pts_sec - wall_pts_anchor;
+                                    const double target_elapsed =
+                                        (pts_sec - wall_pts_anchor) / static_cast<double>(cur_speed);
                                     if (target_elapsed > elapsed + 0.002 && target_elapsed - elapsed < 1.0) {
                                         std::this_thread::sleep_for(
                                             std::chrono::duration<double>(target_elapsed - elapsed));
@@ -446,24 +463,97 @@ void VideoPlayer::Impl::ma_video_audio_callback(
         return;
     }
 
-    const float vol = impl->volume.load(std::memory_order_acquire);
-    ma_uint32 frames_read = 0;
-    while (frames_read < frame_count) {
-        ma_uint32 to_read = frame_count - frames_read;
+    const float eff_vol = impl->muted.load(std::memory_order_acquire)
+        ? 0.0F
+        : impl->volume.load(std::memory_order_acquire);
+    const float speed = std::clamp(impl->playback_speed.load(std::memory_order_acquire), 0.5F, 2.0F);
+
+    if (std::abs(speed - 1.0F) < 0.001F) {
+        ma_uint32 frames_read = 0;
+        while (frames_read < frame_count) {
+            ma_uint32 to_read = frame_count - frames_read;
+            void* src = nullptr;
+            if (ma_pcm_rb_acquire_read(&impl->audio_rb, &to_read, &src) != MA_SUCCESS || to_read == 0U) {
+                break;
+            }
+            const float* src_f = static_cast<const float*>(src);
+            float* dst_f = out_f + static_cast<std::size_t>(frames_read) * kAudioChannels;
+            const ma_uint32 samples = to_read * kAudioChannels;
+            for (ma_uint32 i = 0; i < samples; ++i) {
+                dst_f[i] = src_f[i] * eff_vol;
+            }
+            if (to_read > 0U) {
+                impl->cb_prev_l = src_f[(to_read - 1U) * kAudioChannels];
+                impl->cb_prev_r = src_f[(to_read - 1U) * kAudioChannels + 1U];
+            }
+            ma_pcm_rb_commit_read(&impl->audio_rb, to_read);
+            frames_read += to_read;
+        }
+        impl->cb_src_frac = 0.0;
+        const std::uint64_t usec =
+            (static_cast<std::uint64_t>(frames_read) * 1000000ULL) / kAudioSampleRate;
+        impl->audio_media_usec_played.fetch_add(usec, std::memory_order_release);
+        return;
+    }
+
+    const ma_uint32 max_scratch_frames =
+        static_cast<ma_uint32>(impl->cb_resample_buf.size() / kAudioChannels);
+    if (max_scratch_frames < 2U) {
+        return;
+    }
+
+    const double max_pos = impl->cb_src_frac + static_cast<double>(frame_count) * static_cast<double>(speed);
+    const ma_uint32 needed_in = std::min(
+        static_cast<ma_uint32>(std::ceil(max_pos)) + 1U,
+        max_scratch_frames - 1U);
+
+    impl->cb_resample_buf[0] = impl->cb_prev_l;
+    impl->cb_resample_buf[1] = impl->cb_prev_r;
+
+    ma_uint32 pulled = 0;
+    while (pulled < needed_in) {
+        ma_uint32 to_read = needed_in - pulled;
         void* src = nullptr;
         if (ma_pcm_rb_acquire_read(&impl->audio_rb, &to_read, &src) != MA_SUCCESS || to_read == 0U) {
             break;
         }
-        const float* src_f = static_cast<const float*>(src);
-        float* dst_f = out_f + static_cast<std::size_t>(frames_read) * kAudioChannels;
-        const ma_uint32 samples = to_read * kAudioChannels;
-        for (ma_uint32 i = 0; i < samples; ++i) {
-            dst_f[i] = src_f[i] * vol;
-        }
+        std::memcpy(
+            impl->cb_resample_buf.data() + static_cast<std::size_t>(pulled + 1U) * kAudioChannels,
+            src,
+            static_cast<std::size_t>(to_read) * kAudioChannels * sizeof(float));
         ma_pcm_rb_commit_read(&impl->audio_rb, to_read);
-        frames_read += to_read;
+        pulled += to_read;
     }
-    impl->audio_frames_played.fetch_add(frames_read, std::memory_order_release);
+
+    if (pulled == 0U) {
+        return;
+    }
+
+    const double available_max = static_cast<double>(pulled);
+    double pos = impl->cb_src_frac;
+    for (ma_uint32 out_i = 0; out_i < frame_count; ++out_i) {
+        const double idx_pos = pos + 1.0; // offset by 1 because slot 0 holds cb_prev
+        if (pos >= available_max) {
+            break;
+        }
+        const ma_uint32 i0 = std::min(static_cast<ma_uint32>(idx_pos), pulled);
+        const ma_uint32 i1 = std::min(i0 + 1U, pulled);
+        const float frac = static_cast<float>(idx_pos - static_cast<double>(i0));
+        const float l0 = impl->cb_resample_buf[static_cast<std::size_t>(i0) * kAudioChannels];
+        const float r0 = impl->cb_resample_buf[static_cast<std::size_t>(i0) * kAudioChannels + 1U];
+        const float l1 = impl->cb_resample_buf[static_cast<std::size_t>(i1) * kAudioChannels];
+        const float r1 = impl->cb_resample_buf[static_cast<std::size_t>(i1) * kAudioChannels + 1U];
+        out_f[static_cast<std::size_t>(out_i) * kAudioChannels] = (l0 + (l1 - l0) * frac) * eff_vol;
+        out_f[static_cast<std::size_t>(out_i) * kAudioChannels + 1U] = (r0 + (r1 - r0) * frac) * eff_vol;
+        pos += static_cast<double>(speed);
+    }
+
+    impl->cb_prev_l = impl->cb_resample_buf[static_cast<std::size_t>(pulled) * kAudioChannels];
+    impl->cb_prev_r = impl->cb_resample_buf[static_cast<std::size_t>(pulled) * kAudioChannels + 1U];
+    impl->cb_src_frac = std::max(0.0, pos - static_cast<double>(pulled));
+    const std::uint64_t usec =
+        (static_cast<std::uint64_t>(pulled) * 1000000ULL) / kAudioSampleRate;
+    impl->audio_media_usec_played.fetch_add(usec, std::memory_order_release);
 }
 
 namespace {
@@ -648,7 +738,11 @@ bool VideoPlayer::load_file(const std::filesystem::path& video_path, std::string
         impl_->rb_initialized = rb_ok;
         impl_->audio_dev = dev;
         impl_->audio_dev_initialized = dev_ok;
-        impl_->audio_frames_played.store(0, std::memory_order_release);
+        impl_->cb_resample_buf.assign(static_cast<std::size_t>(8192U) * kAudioChannels, 0.0F);
+        impl_->cb_src_frac = 0.0;
+        impl_->cb_prev_l = 0.0F;
+        impl_->cb_prev_r = 0.0F;
+        impl_->audio_media_usec_played.store(0ULL, std::memory_order_release);
         impl_->audio_clock_base_sec = 0.0;
 
         impl_->loaded = true;
@@ -730,6 +824,23 @@ void VideoPlayer::set_volume(float volume) {
     impl_->volume.store(std::clamp(volume, 0.0F, 1.0F), std::memory_order_release);
 }
 
+void VideoPlayer::set_muted(bool muted) {
+    impl_->muted.store(muted, std::memory_order_release);
+}
+
+bool VideoPlayer::is_muted() const {
+    return impl_->muted.load(std::memory_order_acquire);
+}
+
+void VideoPlayer::set_playback_speed(float speed) {
+    const float clamped = std::isfinite(speed) ? std::clamp(speed, 0.5F, 2.0F) : 1.0F;
+    impl_->playback_speed.store(clamped, std::memory_order_release);
+}
+
+float VideoPlayer::playback_speed() const {
+    return impl_->playback_speed.load(std::memory_order_acquire);
+}
+
 VideoPlaybackStatus VideoPlayer::status() const {
     std::lock_guard lock(impl_->mu);
     return VideoPlaybackStatus{
@@ -737,11 +848,13 @@ VideoPlaybackStatus VideoPlayer::status() const {
         .playing = impl_->playing,
         .paused = impl_->paused,
         .has_audio = impl_->has_audio,
+        .muted = impl_->muted.load(std::memory_order_acquire),
         .width = impl_->width,
         .height = impl_->height,
         .position_seconds = impl_->position_seconds,
         .duration_seconds = impl_->duration_seconds,
         .volume = impl_->volume.load(std::memory_order_acquire),
+        .playback_speed = impl_->playback_speed.load(std::memory_order_acquire),
         .current_file_name = impl_->current_file_name,
         .current_path = impl_->current_path,
     };

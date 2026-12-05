@@ -11,6 +11,9 @@ add_library(desktop_core STATIC
     src/miniaudio_impl.cpp
     src/stb_image_impl.cpp
     src/image_utils.cpp
+    src/equalizer.cpp
+    src/playback_queue.cpp
+    src/subtitles.cpp
     src/audio_player.cpp
     src/video_player.cpp
     src/control_plane_client.cpp

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "desktop/equalizer.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -18,6 +20,8 @@ struct PlaybackStatus {
     bool loaded{false};
     bool playing{false};
     bool paused{false};
+    bool at_end{false};
+    bool muted{false};
     float cursor_seconds{0.0F};
     float length_seconds{0.0F};
     float volume{0.85F};
@@ -39,6 +43,10 @@ public:
     void stop();
     bool seek(float seconds);
     void set_volume(float volume);
+    void set_muted(bool muted);
+    bool is_muted() const;
+    void set_equalizer_settings(const EqualizerSettings& settings);
+    EqualizerSettings equalizer_settings() const;
 
     PlaybackStatus status() const;
 
@@ -57,7 +65,9 @@ private:
     bool engine_initialized_{false};
     bool sound_loaded_{false};
     bool paused_{false};
+    bool muted_{false};
     float volume_{0.85F};
+    EqualizerSettings eq_settings_{};
     std::string current_file_name_;
     std::filesystem::path current_path_;
 };

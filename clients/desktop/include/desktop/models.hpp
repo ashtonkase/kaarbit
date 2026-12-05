@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -298,6 +299,12 @@ struct PersistedRelayConfig {
     std::uint32_t max_cache_gb{5};
 };
 
+struct PersistedEqualizerConfig {
+    bool enabled{true};
+    std::string preset_name{"Flat"};
+    std::array<float, 5> band_gains_db{0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+};
+
 struct PersistedLibraryEntry {
     std::string pack_id;
     std::string file_name;
@@ -318,6 +325,7 @@ struct PersistedProfileState {
     std::string store_icon_path;
     std::string store_icon_b64;
     PersistedRelayConfig relay{};
+    PersistedEqualizerConfig equalizer{};
     std::vector<PersistedMountedPack> mounted_packs;
     std::vector<PersistedLibraryEntry> local_library;
 };

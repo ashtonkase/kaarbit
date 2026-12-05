@@ -22,11 +22,13 @@ struct VideoPlaybackStatus {
     bool playing{false};
     bool paused{false};
     bool has_audio{false};
+    bool muted{false};
     int width{0};
     int height{0};
     double position_seconds{0.0};
     double duration_seconds{0.0};
     float volume{0.85F};
+    float playback_speed{1.0F};
     std::string current_file_name;
     std::filesystem::path current_path;
 };
@@ -47,6 +49,10 @@ public:
     void stop();
     bool seek(double seconds);
     void set_volume(float volume);
+    void set_muted(bool muted);
+    bool is_muted() const;
+    void set_playback_speed(float speed);
+    float playback_speed() const;
 
     VideoPlaybackStatus status() const;
 
