@@ -508,6 +508,7 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         online_stores_.clear();
         owned_packs_ = BuyerOwnedApiResponse{};
         owned_packs_.buyer_id = config_.user_id;
+        archived_library_packs_.clear();
         duplicate_warnings_.clear();
         wallet_balance_ = WalletBalanceInfo{};
         wallet_balance_.user_id = config_.user_id;
@@ -852,6 +853,7 @@ bool DesktopController::reset_profile(std::string& out_error) {
         std::lock_guard lock(state_mu_);
         mounted_packs_.clear();
         owned_packs_ = BuyerOwnedApiResponse{};
+        archived_library_packs_.clear();
         library_tracks_.clear();
         duplicate_warnings_.clear();
         toasts_.clear();
@@ -1529,6 +1531,11 @@ bool DesktopController::seller_mount_pack_internal(
     if (persist_after) {
         save_profile_state_best_effort();
     }
+    rescan_library();
+    if (publish_to_server) {
+        std::string own_err;
+        (void)refresh_owned_packs_now(own_err);
+    }
 
     set_status_banner("Mounted " + media_type + " pack: " + manifest.title);
     return true;
@@ -1646,18 +1653,185 @@ bool DesktopController::refresh_owned_packs_now(std::string& out_error) {
     }
 
     BuyerOwnedApiResponse owned{};
-    if (!client.fetch_buyer_owned(buyer_id, owned, out_error)) {
+    LibraryApiResponse active_lib{};
+    if (client.fetch_library(buyer_id, false, active_lib, out_error)) {
+        owned.buyer_id = std::move(active_lib.user_id);
+        owned.owned_pack_ids = std::move(active_lib.pack_ids);
+        owned.owned_packs = std::move(active_lib.items);
+    } else if (!client.fetch_buyer_owned(buyer_id, owned, out_error)) {
         return false;
     }
 
-    std::lock_guard lock(state_mu_);
-    owned_packs_ = std::move(owned);
+    LibraryApiResponse archived_lib{};
+    std::string archived_err;
+    const bool archived_ok = client.fetch_library(buyer_id, true, archived_lib, archived_err);
+
+    bool archived_changed = false;
+    {
+        std::lock_guard lock(state_mu_);
+        owned_packs_ = std::move(owned);
+        if (archived_ok) {
+            if (archived_library_packs_.size() != archived_lib.items.size()) {
+                archived_changed = true;
+            } else {
+                for (std::size_t i = 0; i < archived_library_packs_.size(); ++i) {
+                    if (archived_library_packs_[i].pack_id != archived_lib.items[i].pack_id) {
+                        archived_changed = true;
+                        break;
+                    }
+                }
+            }
+            archived_library_packs_ = std::move(archived_lib.items);
+        }
+    }
+    if (archived_changed) {
+        rescan_library();
+    }
     return true;
 }
 
 BuyerOwnedApiResponse DesktopController::owned_packs() const {
     std::lock_guard lock(state_mu_);
     return owned_packs_;
+}
+
+std::vector<OwnedPackEntry> DesktopController::archived_library_packs() const {
+    std::lock_guard lock(state_mu_);
+    return archived_library_packs_;
+}
+
+bool DesktopController::has_local_downloaded_copy(const std::string& pack_id) const {
+    if (pack_id.empty()) {
+        return false;
+    }
+    std::filesystem::path dl_dir;
+    std::filesystem::path legacy_lib_dir;
+    {
+        std::lock_guard lock(state_mu_);
+        dl_dir = config_.download_dir;
+        legacy_lib_dir = config_.storage_dir / "library";
+    }
+    std::error_code ec;
+    const auto has_files = [&](const std::filesystem::path& dir) -> bool {
+        if (dir.empty() || !std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+            return false;
+        }
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
+            if (!ec && entry.is_regular_file(ec)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return has_files(dl_dir / pack_id) || has_files(legacy_lib_dir / pack_id);
+}
+
+bool DesktopController::delete_library_pack(
+    const std::string& pack_id,
+    bool remove_local_files,
+    std::string& out_error) {
+    if (pack_id.empty()) {
+        out_error = "Missing pack_id";
+        return false;
+    }
+
+    ControlPlaneClient client;
+    std::string user_id;
+    std::filesystem::path dl_dir;
+    std::filesystem::path legacy_lib_dir;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+        dl_dir = config_.download_dir;
+        legacy_lib_dir = config_.storage_dir / "library";
+    }
+
+    LibraryMutationApiResponse resp{};
+    if (!client.delete_library_pack(user_id, pack_id, resp, out_error)) {
+        return false;
+    }
+
+    if (remove_local_files) {
+        const auto is_inside_pack_cache = [&](const std::filesystem::path& p) -> bool {
+            if (p.empty()) {
+                return false;
+            }
+            const std::filesystem::path norm = p.lexically_normal();
+            const std::filesystem::path d1 = (dl_dir / pack_id).lexically_normal();
+            const std::filesystem::path d2 = (legacy_lib_dir / pack_id).lexically_normal();
+            auto starts_with_path = [](const std::filesystem::path& full, const std::filesystem::path& prefix) {
+                if (prefix.empty()) {
+                    return false;
+                }
+                const std::string fs = full.string();
+                const std::string ps = prefix.string();
+                return fs.size() >= ps.size() && fs.compare(0, ps.size(), ps) == 0;
+            };
+            return (!dl_dir.empty() && starts_with_path(norm, d1)) ||
+                   (!legacy_lib_dir.empty() && starts_with_path(norm, d2));
+        };
+
+        const auto a_st = audio_player_.status();
+        if (a_st.loaded && is_inside_pack_cache(a_st.current_path)) {
+            audio_player_.stop();
+        }
+        const auto v_st = video_player_.status();
+        if (v_st.loaded && is_inside_pack_cache(v_st.current_path)) {
+            video_player_.unload();
+        }
+
+        std::error_code ec;
+        if (!dl_dir.empty()) {
+            std::filesystem::remove_all(dl_dir / pack_id, ec);
+        }
+        if (!legacy_lib_dir.empty()) {
+            std::filesystem::remove_all(legacy_lib_dir / pack_id, ec);
+        }
+    }
+
+    std::string refresh_err;
+    (void)refresh_owned_packs_now(refresh_err);
+    rescan_library();
+    save_profile_state_best_effort();
+    (void)refresh_online_stores_now(refresh_err);
+    push_toast(
+        "info",
+        "Moved to Library Trash",
+        remove_local_files
+            ? "Pack archived and local cached files removed."
+            : "Pack archived. You can restore it anytime from Deleted / Trash.",
+        5.0F);
+    return true;
+}
+
+bool DesktopController::restore_library_pack(
+    const std::string& pack_id,
+    std::string& out_error) {
+    if (pack_id.empty()) {
+        out_error = "Missing pack_id";
+        return false;
+    }
+
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+
+    LibraryMutationApiResponse resp{};
+    if (!client.restore_library_pack(user_id, pack_id, resp, out_error)) {
+        return false;
+    }
+
+    std::string refresh_err;
+    (void)refresh_owned_packs_now(refresh_err);
+    rescan_library();
+    (void)refresh_online_stores_now(refresh_err);
+    push_toast("info", "Restored to Library", "Pack is back in your active Library.", 5.0F);
+    return true;
 }
 
 OwnedPackStatus DesktopController::get_pack_ownership_status(const std::string& pack_id) const {
@@ -1672,6 +1846,9 @@ OwnedPackStatus DesktopController::get_pack_ownership_status(const std::string& 
         for (const auto& op : owned_packs_.owned_packs) {
             if (op.pack_id == pack_id) {
                 status.is_owned = true;
+                status.is_creator = op.is_creator || (op.source == "creator");
+                status.is_archived = op.is_archived;
+                status.source = op.source;
                 status.download_count = op.download_count;
                 status.remaining_free_downloads = op.remaining_free_downloads;
                 status.next_redownload_fee_cents = op.next_redownload_fee_cents;
@@ -1681,9 +1858,40 @@ OwnedPackStatus DesktopController::get_pack_ownership_status(const std::string& 
             }
         }
         if (!status.is_owned) {
+            for (const auto& op : archived_library_packs_) {
+                if (op.pack_id == pack_id) {
+                    status.is_owned = true;
+                    status.is_creator = op.is_creator || (op.source == "creator");
+                    status.is_archived = true;
+                    status.source = op.source;
+                    status.download_count = op.download_count;
+                    status.remaining_free_downloads = op.remaining_free_downloads;
+                    status.next_redownload_fee_cents = op.next_redownload_fee_cents;
+                    status.seeder_online = op.seeder_online;
+                    status.seeder_role = op.seeder_role;
+                    break;
+                }
+            }
+        }
+        for (const auto& mp : mounted_packs_) {
+            if (mp.pack_id == pack_id) {
+                status.is_owned = true;
+                status.is_creator = true;
+                if (status.source.empty()) {
+                    status.source = "creator";
+                }
+                status.seeder_online = true;
+                if (status.seeder_role.empty()) {
+                    status.seeder_role = "seller";
+                }
+                break;
+            }
+        }
+        if (!status.is_owned) {
             for (const auto& inv : buyer_invoices_.invoices) {
                 if (inv.pack_id == pack_id && inv.event_type == "PACK_PURCHASE") {
                     status.is_owned = true;
+                    status.source = "purchase";
                     status.download_count = inv.download_count;
                     status.remaining_free_downloads = inv.remaining_free_downloads;
                     status.next_redownload_fee_cents = (inv.remaining_free_downloads > 0)
@@ -1698,6 +1906,13 @@ OwnedPackStatus DesktopController::get_pack_ownership_status(const std::string& 
                 if (pk.pack_id == pack_id) {
                     if (pk.is_owned) {
                         status.is_owned = true;
+                        if (pk.is_creator) {
+                            status.is_creator = true;
+                            status.source = "creator";
+                        }
+                        if (pk.is_archived) {
+                            status.is_archived = true;
+                        }
                         if (status.remaining_free_downloads == 0 && pk.remaining_free_downloads > 0) {
                             status.remaining_free_downloads = pk.remaining_free_downloads;
                         }
@@ -2875,11 +3090,30 @@ void DesktopController::rescan_library() {
     std::filesystem::path dl_dir;
     std::filesystem::path legacy_lib_dir;
     std::unordered_map<std::string, PackMetaCacheEntry> meta_lookup;
+    std::unordered_set<std::string> archived_pack_ids;
+    std::vector<MountedPackView> mounted_copy;
     {
         std::lock_guard lock(state_mu_);
         dl_dir = config_.download_dir;
         legacy_lib_dir = config_.storage_dir / "library";
         meta_lookup = pack_meta_cache_;
+        mounted_copy = mounted_packs_;
+        for (const auto& ap : archived_library_packs_) {
+            if (!ap.pack_id.empty()) {
+                archived_pack_ids.insert(ap.pack_id);
+            }
+        }
+        for (const auto& mp : mounted_packs_) {
+            if (!mp.pack_id.empty()) {
+                auto& m = meta_lookup[mp.pack_id];
+                if (m.title.empty() && !mp.title.empty()) {
+                    m.title = mp.title;
+                }
+                if (m.artist.empty()) {
+                    m.artist = !mp.artist.empty() ? mp.artist : config_.user_handle;
+                }
+            }
+        }
         for (const auto& tr : library_tracks_) {
             if (!tr.pack_id.empty() && (!tr.pack_title.empty() || !tr.artist.empty())) {
                 auto& m = meta_lookup[tr.pack_id];
@@ -2967,6 +3201,9 @@ void DesktopController::rescan_library() {
             if (pack_id.empty()) {
                 pack_id = it->path().parent_path().filename().string();
             }
+            if (archived_pack_ids.contains(pack_id)) {
+                continue;
+            }
             if (rel_track_path.empty()) {
                 rel_track_path = it->path().filename().generic_string();
             }
@@ -2988,6 +3225,42 @@ void DesktopController::rescan_library() {
                 .full_path = it->path(),
                 .size_bytes = ec ? 0ULL : sz,
                 .is_video = is_video_extension(it->path()),
+            });
+        }
+    }
+
+    for (const auto& mp : mounted_copy) {
+        if (mp.pack_id.empty() || mp.folder_path.empty() || archived_pack_ids.contains(mp.pack_id)) {
+            continue;
+        }
+        const std::string p_title = !mp.title.empty() ? mp.title : mp.pack_id;
+        const std::string p_artist = !mp.artist.empty() ? mp.artist : std::string("You");
+        const bool is_single_file = std::filesystem::is_regular_file(mp.folder_path, ec);
+        for (const auto& mf : mp.media_files) {
+            const std::filesystem::path full_p = is_single_file
+                ? mp.folder_path
+                : (mp.folder_path / mf.relative_path);
+            if (!std::filesystem::exists(full_p, ec) || !std::filesystem::is_regular_file(full_p, ec)) {
+                continue;
+            }
+            const std::string norm_full = full_p.lexically_normal().string();
+            if (!seen_paths.insert(norm_full).second) {
+                continue;
+            }
+            std::uint64_t fsize = mf.size_bytes;
+            if (fsize == 0ULL) {
+                const auto measured = std::filesystem::file_size(full_p, ec);
+                fsize = ec ? 0ULL : measured;
+            }
+            found.push_back(LibraryTrack{
+                .pack_id = mp.pack_id,
+                .file_name = full_p.filename().string(),
+                .relative_path = mf.relative_path.empty() ? full_p.filename().generic_string() : mf.relative_path,
+                .pack_title = p_title,
+                .artist = p_artist,
+                .full_path = full_p,
+                .size_bytes = fsize,
+                .is_video = is_video_extension(full_p),
             });
         }
     }

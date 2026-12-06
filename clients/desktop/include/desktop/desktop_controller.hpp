@@ -126,7 +126,16 @@ public:
     bool refresh_online_stores_now(std::string& out_error);
     bool refresh_owned_packs_now(std::string& out_error);
     BuyerOwnedApiResponse owned_packs() const;
+    std::vector<OwnedPackEntry> archived_library_packs() const;
     OwnedPackStatus get_pack_ownership_status(const std::string& pack_id) const;
+    bool has_local_downloaded_copy(const std::string& pack_id) const;
+    bool delete_library_pack(
+        const std::string& pack_id,
+        bool remove_local_files,
+        std::string& out_error);
+    bool restore_library_pack(
+        const std::string& pack_id,
+        std::string& out_error);
     bool refresh_wallet_balance_now(std::string& out_error);
     bool simulate_topup(
         const std::string& webhook_secret,
@@ -261,6 +270,7 @@ private:
     std::vector<MountedPackView> mounted_packs_;
     std::vector<OnlineStoreEntry> online_stores_;
     BuyerOwnedApiResponse owned_packs_{};
+    std::vector<OwnedPackEntry> archived_library_packs_;
     WalletBalanceInfo wallet_balance_{};
     SellerSalesApiResponse seller_sales_{};
     BuyerInvoicesApiResponse buyer_invoices_{};

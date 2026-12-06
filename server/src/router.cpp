@@ -371,6 +371,35 @@ bool pack_matches_all_tags(
     return true;
 }
 
+std::string extract_request_user_id(
+    const HttpRequest& req,
+    std::string_view body_user_id = {}) {
+    const std::string_view body_trimmed = trim_ascii(body_user_id);
+    if (!body_trimmed.empty()) {
+        return std::string(body_trimmed);
+    }
+    const std::string q_uid = url_decode(extract_query_param(req.target(), "user_id"));
+    if (!trim_ascii(q_uid).empty()) {
+        return std::string(trim_ascii(q_uid));
+    }
+    const std::string q_bid = url_decode(extract_query_param(req.target(), "buyer_id"));
+    if (!trim_ascii(q_bid).empty()) {
+        return std::string(trim_ascii(q_bid));
+    }
+    const std::string_view hdr_uid = trim_ascii(find_header_value(req, "X-User-Id"));
+    if (!hdr_uid.empty()) {
+        return std::string(hdr_uid);
+    }
+    const std::string_view auth = trim_ascii(find_header_value(req, "Authorization"));
+    if (auth.size() > 7U && to_lower_ascii(auth.substr(0, 7)) == "bearer ") {
+        const std::string_view token = trim_ascii(auth.substr(7));
+        if (!token.empty()) {
+            return std::string(token);
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 Router::Router(
@@ -433,7 +462,7 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 35> kRoutes = {{
+    static constexpr std::array<RouteEntry, 38> kRoutes = {{
         {http::verb::get, "/", &Router::handle_store_web_ui},
         {http::verb::get, "/store", &Router::handle_store_web_ui},
         {http::verb::get, "/store/", &Router::handle_store_web_ui},
@@ -445,6 +474,9 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
         {http::verb::get, "/stores/discovery", &Router::handle_stores_discovery},
         {http::verb::get, "/buyer/owned", &Router::handle_buyer_owned},
+        {http::verb::get, "/library", &Router::handle_get_library},
+        {http::verb::get, "/packs", &Router::handle_list_packs},
+        {http::verb::post, "/packs", &Router::handle_publish_pack},
         {http::verb::post, "/buy", &Router::handle_buy},
         {http::verb::post, "/redownload", &Router::handle_redownload},
         {http::verb::post, "/relay/claim", &Router::handle_relay_claim},
@@ -536,6 +568,25 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
             if (!series_id.empty() && (action == "follow" || action == "unfollow")) {
                 if (method == http::verb::post) {
                     co_return co_await handle_series_follow(req, series_id, action == "follow");
+                }
+                co_return make_error_response(
+                    http::status::method_not_allowed,
+                    req,
+                    "method_not_allowed",
+                    "HTTP method is not supported for this route");
+            }
+        }
+    }
+
+    if (path.starts_with("/library/")) {
+        const std::string_view rest = path.substr(std::string_view("/library/").size());
+        const std::size_t slash = rest.find('/');
+        if (slash != std::string_view::npos) {
+            const std::string_view pack_id = rest.substr(0, slash);
+            const std::string_view action = rest.substr(slash + 1U);
+            if (!pack_id.empty() && (action == "delete" || action == "restore")) {
+                if (method == http::verb::post) {
+                    co_return co_await handle_library_archive_mutation(req, pack_id, action == "delete");
                 }
                 co_return make_error_response(
                     http::status::method_not_allowed,
@@ -933,7 +984,7 @@ asio::awaitable<StoreDiscoveryQueryResult> build_discovery_query(
     const std::string trusted_raw = to_upper_ascii(url_decode(extract_query_param(req.target(), "trusted_only")));
     const bool trusted_only = (trusted_raw == "1" || trusted_raw == "TRUE");
 
-    const std::string buyer_id_raw = url_decode(extract_query_param(req.target(), "buyer_id"));
+    const std::string buyer_id_raw = extract_request_user_id(req);
     out.active_tags = extract_all_tag_filters(req.target());
 
     auto result = co_await presence->list_online_stores(media_type_norm, search_decoded);
@@ -981,8 +1032,9 @@ asio::awaitable<StoreDiscoveryQueryResult> build_discovery_query(
     }
 
     std::unordered_map<std::string, OwnedPackRecord> owned_map;
-    if (!buyer_id_raw.empty() && is_valid_uuid(buyer_id_raw)) {
-        const auto owned_res = co_await ledger_db.get_buyer_owned_packs(buyer_id_raw);
+    const bool has_valid_viewer = !buyer_id_raw.empty() && is_valid_uuid(buyer_id_raw);
+    if (has_valid_viewer) {
+        const auto owned_res = co_await ledger_db.get_user_library(buyer_id_raw, LibraryFilter::All);
         if (owned_res.status == LedgerStatus::Ok) {
             for (const auto& rec : owned_res.owned_packs) {
                 owned_map.emplace(rec.pack_id, rec);
@@ -1038,8 +1090,14 @@ asio::awaitable<StoreDiscoveryQueryResult> build_discovery_query(
 
             if (const auto oit = owned_map.find(pk.pack_id); oit != owned_map.end()) {
                 pk.is_owned = true;
+                pk.is_creator = oit->second.is_creator || (has_valid_viewer && st.seller_id == buyer_id_raw);
+                pk.is_archived = oit->second.is_archived;
                 pk.remaining_free_downloads = oit->second.remaining_free_downloads;
                 pk.next_redownload_fee_cents = oit->second.next_redownload_fee_cents;
+            } else if (has_valid_viewer && st.seller_id == buyer_id_raw) {
+                pk.is_owned = true;
+                pk.is_creator = true;
+                pk.is_archived = false;
             }
             pk.seeder_online = true;
 
@@ -1261,7 +1319,12 @@ asio::awaitable<HttpResponse> Router::handle_buyer_owned(const HttpRequest& req)
         }
     }
 
-    auto result = co_await ledger_db_.get_buyer_owned_packs(buyer_id);
+    const std::string archived_raw = to_upper_ascii(url_decode(extract_query_param(req.target(), "archived")));
+    const bool archived_only = (archived_raw == "1" || archived_raw == "TRUE");
+
+    auto result = co_await ledger_db_.get_user_library(
+        buyer_id,
+        archived_only ? LibraryFilter::Archived : LibraryFilter::Active);
     if (result.status == LedgerStatus::InvalidInput) {
         co_return make_error_response(
             http::status::bad_request, req, "invalid_input", result.error_message);
@@ -1291,6 +1354,185 @@ asio::awaitable<HttpResponse> Router::handle_buyer_owned(const HttpRequest& req)
             .owned_pack_ids = std::move(owned_ids),
             .owned_packs = std::move(result.owned_packs),
         });
+}
+
+asio::awaitable<HttpResponse> Router::handle_list_packs(const HttpRequest& req) {
+    const std::string viewer_id = extract_request_user_id(req);
+    const std::string media_type = url_decode(extract_query_param(req.target(), "media_type"));
+    std::string_view q_sv = extract_query_param(req.target(), "q");
+    if (q_sv.empty()) {
+        q_sv = extract_query_param(req.target(), "search");
+    }
+    const std::string search_query = url_decode(q_sv);
+    const std::string seller_filter = url_decode(extract_query_param(req.target(), "seller_id"));
+    std::vector<std::string> tags = extract_all_tag_filters(req.target());
+
+    auto result = co_await ledger_db_.list_catalog_packs(
+        viewer_id,
+        media_type,
+        search_query,
+        seller_filter,
+        std::move(tags));
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    if (presence_) {
+        for (auto& pk : result.packs) {
+            if (presence_->find_seeder(pk.pack_id, pk.seller_id)) {
+                pk.seeder_online = true;
+            }
+        }
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        CatalogPacksResponse{
+            .packs = std::move(result.packs),
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_get_library(const HttpRequest& req) {
+    const std::string user_id = extract_request_user_id(req);
+    if (user_id.empty()) {
+        co_return make_error_response(
+            http::status::unauthorized,
+            req,
+            "unauthorized",
+            "Authentication required (provide X-User-Id, Authorization Bearer, or user_id)");
+    }
+    if (!is_valid_uuid(user_id)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "Invalid user_id UUID");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const std::string archived_raw = to_upper_ascii(url_decode(extract_query_param(req.target(), "archived")));
+    const bool archived_only = (archived_raw == "1" || archived_raw == "TRUE");
+
+    auto result = co_await ledger_db_.get_user_library(
+        user_id,
+        archived_only ? LibraryFilter::Archived : LibraryFilter::Active);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    std::vector<std::string> pack_ids;
+    pack_ids.reserve(result.owned_packs.size());
+    for (auto& rec : result.owned_packs) {
+        pack_ids.push_back(rec.pack_id);
+        if (presence_) {
+            if (const auto seeder = presence_->find_seeder(rec.pack_id, rec.seller_id)) {
+                rec.seeder_online = true;
+                rec.seeder_role = seeder->role;
+            }
+        }
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        LibraryResponse{
+            .user_id = user_id,
+            .archived = archived_only,
+            .pack_ids = std::move(pack_ids),
+            .items = std::move(result.owned_packs),
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_library_archive_mutation(
+    const HttpRequest& req,
+    std::string_view pack_id,
+    bool archive) {
+    LibraryMutationRequest payload{};
+    if (!req.body().empty()) {
+        if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+            co_return make_error_response(
+                http::status::bad_request,
+                req,
+                "invalid_json",
+                "Malformed library mutation JSON body");
+        }
+    }
+    const std::string body_uid = !payload.user_id.empty() ? payload.user_id : payload.buyer_id;
+    const std::string user_id = extract_request_user_id(req, body_uid);
+    if (user_id.empty()) {
+        co_return make_error_response(
+            http::status::unauthorized,
+            req,
+            "unauthorized",
+            "Authentication required (provide X-User-Id, Authorization Bearer, or user_id)");
+    }
+    if (!is_valid_uuid(user_id) || !is_valid_uuid(pack_id)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "user_id and pack_id must be valid UUIDs");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.set_library_pack_archived(
+        user_id,
+        std::string(pack_id),
+        archive);
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                LibraryMutationResponse{
+                    .status = archive ? "archived" : "restored",
+                    .user_id = result.user_id,
+                    .pack_id = result.pack_id,
+                    .source = result.source,
+                    .is_archived = result.is_archived,
+                    .archived_at_utc = result.archived_at_utc,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::NotFound:
+            co_return make_error_response(
+                http::status::not_found, req, "not_found", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
 }
 
 asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
@@ -1632,6 +1874,10 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             req,
             "invalid_json",
             "Malformed /packs/publish JSON body");
+    }
+
+    if (payload.seller_id.empty()) {
+        payload.seller_id = extract_request_user_id(req);
     }
 
     if (ban_cache_) {

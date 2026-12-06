@@ -88,6 +88,31 @@ struct BuyerOwnedResponse {
     std::vector<OwnedPackRecord> owned_packs;
 };
 
+struct CatalogPacksResponse {
+    std::vector<CatalogPackRecord> packs;
+};
+
+struct LibraryResponse {
+    std::string user_id;
+    bool archived{false};
+    std::vector<std::string> pack_ids;
+    std::vector<OwnedPackRecord> items;
+};
+
+struct LibraryMutationRequest {
+    std::string user_id;
+    std::string buyer_id;
+};
+
+struct LibraryMutationResponse {
+    std::string status;
+    std::string user_id;
+    std::string pack_id;
+    std::string source;
+    bool is_archived{false};
+    std::string archived_at_utc;
+};
+
 struct DiscoveryPackItem {
     std::string store_id;
     std::string seller_id;
@@ -414,6 +439,12 @@ private:
     boost::asio::awaitable<HttpResponse> handle_stores_online(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_discovery(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buyer_owned(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_list_packs(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_library(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_library_archive_mutation(
+        const HttpRequest& req,
+        std::string_view pack_id,
+        bool archive);
     boost::asio::awaitable<HttpResponse> handle_buy(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_redownload(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_relay_claim(const HttpRequest& req);

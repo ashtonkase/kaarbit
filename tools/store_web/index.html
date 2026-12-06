@@ -962,10 +962,18 @@
           return;
         }
         try {
-          const res = await fetch(apiUrl(`/buyer/owned?buyer_id=${encodeURIComponent(state.session.accountId)}`));
-          if (!res.ok) return;
-          const data = await res.json();
-          state.ownedIds = new Set(Array.isArray(data.owned_pack_ids) ? data.owned_pack_ids : []);
+          const res = await fetch(apiUrl(`/library?user_id=${encodeURIComponent(state.session.accountId)}`), {
+            headers: { 'X-User-Id': state.session.accountId },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            state.ownedIds = new Set(Array.isArray(data.pack_ids) ? data.pack_ids : []);
+            return;
+          }
+          const fallbackRes = await fetch(apiUrl(`/buyer/owned?buyer_id=${encodeURIComponent(state.session.accountId)}`));
+          if (!fallbackRes.ok) return;
+          const fallbackData = await fallbackRes.json();
+          state.ownedIds = new Set(Array.isArray(fallbackData.owned_pack_ids) ? fallbackData.owned_pack_ids : []);
         } catch (_) {}
       }
 
@@ -1097,7 +1105,10 @@
 
         try {
           await fetchOwnedPacks();
-          const res = await fetch(apiUrl(`/stores/discovery?${params.toString()}`));
+          const fetchOpts = state.session
+            ? { headers: { 'X-User-Id': state.session.accountId } }
+            : {};
+          const res = await fetch(apiUrl(`/stores/discovery?${params.toString()}`), fetchOpts);
           if (!res.ok) {
             throw new Error(`Server returned HTTP ${res.status}`);
           }
@@ -1143,7 +1154,44 @@
       }
 
       function isItemOwned(item) {
-        return Boolean(item && item.pack && (item.pack.is_owned || state.ownedIds.has(item.pack.pack_id)));
+        if (!item || !item.pack) return false;
+        const isSelfCreator = Boolean(state.session && item.seller_id && item.seller_id === state.session.accountId);
+        return Boolean(item.pack.is_owned || isSelfCreator || state.ownedIds.has(item.pack.pack_id));
+      }
+
+      function isItemCreator(item) {
+        if (!item || !item.pack) return false;
+        const isSelfCreator = Boolean(state.session && item.seller_id && item.seller_id === state.session.accountId);
+        return Boolean(item.pack.is_creator || isSelfCreator);
+      }
+
+      function isItemArchived(item) {
+        return Boolean(item && item.pack && item.pack.is_archived);
+      }
+
+      async function restoreLibraryPack(packId) {
+        if (!state.session || !packId) return;
+        try {
+          const res = await fetch(apiUrl(`/library/${encodeURIComponent(packId)}/restore`), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Id': state.session.accountId,
+            },
+            body: JSON.stringify({ user_id: state.session.accountId }),
+          });
+          if (res.ok) {
+            await fetchDiscovery();
+            if (state.selectedItem && state.selectedItem.pack && state.selectedItem.pack.pack_id === packId) {
+              const updated = state.items.find((it) => it.pack && it.pack.pack_id === packId);
+              if (updated) {
+                openDetailModal(updated);
+              } else {
+                closeModal('detailModalBackdrop');
+              }
+            }
+          }
+        } catch (_) {}
       }
 
       function renderGrid() {
@@ -1163,6 +1211,8 @@
         grid.innerHTML = state.items.map((item, idx) => {
           const pack = item.pack || {};
           const owned = isItemOwned(item);
+          const isCreator = isItemCreator(item);
+          const isArchived = isItemArchived(item);
           const creator = pack.artist || item.store_name || 'Creator';
           const online = pack.seeder_online !== false;
           const repTag = item.reputation_tag || 'New Seller';
@@ -1174,12 +1224,26 @@
             .map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
             .join('');
 
+          const coverBadgeHtml = owned
+            ? (isArchived
+                ? '<span class="badge-owned" style="background:rgba(217,119,6,0.92);">ARCHIVED</span>'
+                : (isCreator
+                    ? '<span class="badge-owned" style="background:rgba(124,58,237,0.92);">YOUR UPLOAD</span>'
+                    : '<span class="badge-owned">OWNED</span>'))
+            : '';
+
+          const footerHtml = owned
+            ? (isArchived
+                ? `<span class="rep-pill rep-caution">Archived</span><button class="btn btn-primary restore-pack-btn" data-pack-id="${escapeHtml(pack.pack_id)}" type="button" style="padding:4px 10px;font-size:12px;">Restore</button>`
+                : `<span class="rep-pill rep-trusted">${isCreator ? 'Your Upload' : 'Owned'}</span><span class="price-ngn">In Library</span>`)
+            : `<span class="price-usd">${formatUsd(pack.price_cents)}</span><span class="price-ngn">${formatNgnEstimate(pack.price_cents)}</span>`;
+
           return `
             <article class="card" data-idx="${idx}" tabindex="0">
               <div class="cover-wrap">
                 ${renderCoverMarkup(pack)}
                 <span class="badge-tl">${escapeHtml((pack.media_type || 'MUSIC').toUpperCase())}</span>
-                ${owned ? '<span class="badge-owned">OWNED</span>' : ''}
+                ${coverBadgeHtml}
               </div>
               <div class="card-body">
                 <h3 class="card-title">${escapeHtml(pack.title || 'Untitled Pack')}</h3>
@@ -1196,8 +1260,7 @@
                 </div>
                 ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
                 <div class="card-footer">
-                  <span class="price-usd">${formatUsd(pack.price_cents)}</span>
-                  <span class="price-ngn">${formatNgnEstimate(pack.price_cents)}</span>
+                  ${footerHtml}
                 </div>
               </div>
             </article>
@@ -1219,6 +1282,8 @@
         state.selectedItem = item;
         const pack = item.pack || {};
         const owned = isItemOwned(item);
+        const isCreator = isItemCreator(item);
+        const isArchived = isItemArchived(item);
         const online = pack.seeder_online !== false;
         const repTag = item.reputation_tag || 'New Seller';
         const ratingVal = Number(pack.pack_avg_rating || item.seller_avg_rating || 0);
@@ -1237,14 +1302,33 @@
           : '';
 
         const actionMarkup = owned
-          ? `
-            <a class="btn btn-success" href="kaarbit://open">Owned &mdash; Open in KAARBIT Desktop</a>
-            <a class="btn btn-primary" href="${escapeHtml(state.publicConfig.client_download_url)}" target="_blank" rel="noopener">Download Desktop Client</a>
-          `
+          ? (isArchived
+              ? `
+                <button id="restoreDetailPackBtn" class="btn btn-primary" type="button">Restore to Library</button>
+                <a class="btn btn-ghost" href="kaarbit://open">Open KAARBIT Desktop</a>
+              `
+              : `
+                <a class="btn btn-success" href="kaarbit://open">${isCreator ? 'Your Upload' : 'Owned'} &mdash; Open in KAARBIT Desktop</a>
+                <a class="btn btn-primary" href="${escapeHtml(state.publicConfig.client_download_url)}" target="_blank" rel="noopener">Download Desktop Client</a>
+              `)
           : `
             <button id="buyNowPaystackBtn" class="btn btn-primary" type="button">
               Buy Now with Paystack (${formatUsd(pack.price_cents)} &middot; ${formatNgnEstimate(pack.price_cents)})
             </button>
+          `;
+
+        const priceOrOwnershipBox = owned
+          ? `
+            <div class="meta-box">
+              <div class="meta-label">Library Status</div>
+              <div class="meta-val">${isArchived ? 'Archived (In Trash)' : (isCreator ? 'Your Upload' : 'Owned')}</div>
+            </div>
+          `
+          : `
+            <div class="meta-box">
+              <div class="meta-label">Price</div>
+              <div class="meta-val">${formatUsd(pack.price_cents)} (${formatNgnEstimate(pack.price_cents)})</div>
+            </div>
           `;
 
         body.innerHTML = `
@@ -1270,10 +1354,7 @@
               <div class="meta-label">Rating &amp; Sales</div>
               <div class="meta-val">${ratingCount > 0 ? `\u2605 ${ratingVal.toFixed(1)} (${ratingCount})` : 'New'} &middot; ${salesCount} sold</div>
             </div>
-            <div class="meta-box">
-              <div class="meta-label">Price</div>
-              <div class="meta-val">${formatUsd(pack.price_cents)} (${formatNgnEstimate(pack.price_cents)})</div>
-            </div>
+            ${priceOrOwnershipBox}
           </div>
           ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
           ${tracksMarkup}
@@ -1284,6 +1365,10 @@
         const buyBtn = document.getElementById('buyNowPaystackBtn');
         if (buyBtn) {
           buyBtn.addEventListener('click', () => startPaystackCheckout(item));
+        }
+        const restoreBtn = document.getElementById('restoreDetailPackBtn');
+        if (restoreBtn) {
+          restoreBtn.addEventListener('click', () => restoreLibraryPack(pack.pack_id));
         }
 
         openModal('detailModalBackdrop');
@@ -1589,6 +1674,15 @@
         });
 
         document.getElementById('catalogGrid').addEventListener('click', (e) => {
+          const restoreBtn = e.target.closest('.restore-pack-btn[data-pack-id]');
+          if (restoreBtn) {
+            e.stopPropagation();
+            const pid = restoreBtn.getAttribute('data-pack-id');
+            if (pid) {
+              restoreLibraryPack(pid);
+            }
+            return;
+          }
           const followBtn = e.target.closest('.follow-series-btn[data-series-id]');
           if (followBtn) {
             e.stopPropagation();

@@ -251,6 +251,25 @@ endif()
 
 add_test(NAME e2e_pass7b_series_and_notifications COMMAND e2e_pass7b_series_and_notifications)
 
+add_executable(e2e_pass7c_library_ownership
+    e2e_pass7c_library_ownership.cpp
+)
+
+target_link_libraries(e2e_pass7c_library_ownership
+    PRIVATE
+        server_core
+        project_options
+)
+if(WIN32)
+    target_link_libraries(e2e_pass7c_library_ownership
+        PRIVATE
+            desktop_core
+            libcore
+    )
+endif()
+
+add_test(NAME e2e_pass7c_library_ownership COMMAND e2e_pass7c_library_ownership)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -265,6 +284,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_pass5_discovery_and_previews
         e2e_pass6_web_storefront
         e2e_pass7b_series_and_notifications
+        e2e_pass7c_library_ownership
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

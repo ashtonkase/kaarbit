@@ -42,6 +42,8 @@ struct OnlinePackInfo {
     std::vector<std::string> tags;
     std::int64_t announced_at_unix{0};
     bool is_owned{false};
+    bool is_creator{false};
+    bool is_archived{false};
     bool seeder_online{true};
     std::int32_t remaining_free_downloads{0};
     std::int64_t next_redownload_fee_cents{0};

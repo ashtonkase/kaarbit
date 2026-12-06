@@ -146,7 +146,8 @@ bool ControlPlaneClient::send_http(
     const std::string& paddle_signature,
     int& out_status_code,
     std::string& out_response_body,
-    std::string& out_error) const {
+    std::string& out_error,
+    const std::string& user_id_header) const {
     out_status_code = 0;
     out_response_body.clear();
     if (!endpoint_.valid) {
@@ -170,6 +171,9 @@ bool ControlPlaneClient::send_http(
         req.keep_alive(false);
         if (!paddle_signature.empty()) {
             req.set("Paddle-Signature", paddle_signature);
+        }
+        if (!user_id_header.empty()) {
+            req.set("X-User-Id", user_id_header);
         }
         if (!body.empty()) {
             req.body() = body;
@@ -233,7 +237,7 @@ bool ControlPlaneClient::fetch_online_stores(
 
     int status = 0;
     std::string body;
-    if (!send_http("GET", target, {}, {}, status, body, out_error)) {
+    if (!send_http("GET", target, {}, {}, status, body, out_error, buyer_id)) {
         return false;
     }
     if (status != 200) {
@@ -294,7 +298,7 @@ bool ControlPlaneClient::fetch_discovery(
 
     int status = 0;
     std::string body;
-    if (!send_http("GET", target, {}, {}, status, body, out_error)) {
+    if (!send_http("GET", target, {}, {}, status, body, out_error, buyer_id)) {
         return false;
     }
     if (status != 200) {
@@ -859,6 +863,106 @@ bool ControlPlaneClient::mark_notifications_read(
     }
     if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
         out_error = "Failed to parse /notifications/read response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::fetch_library(
+    const std::string& user_id,
+    bool archived,
+    LibraryApiResponse& out_library,
+    std::string& out_error) const {
+    if (user_id.empty()) {
+        out_error = "Missing user_id";
+        return false;
+    }
+    std::string target = "/library?user_id=" + url_encode(user_id);
+    if (archived) {
+        target += "&archived=true";
+    }
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", target, {}, {}, status, body, out_error, user_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /library";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_library, body)) {
+        out_error = "Failed to parse /library response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::delete_library_pack(
+    const std::string& user_id,
+    const std::string& pack_id,
+    LibraryMutationApiResponse& out_response,
+    std::string& out_error) const {
+    if (user_id.empty() || pack_id.empty()) {
+        out_error = "Missing user_id or pack_id";
+        return false;
+    }
+    std::string req_json;
+    (void)glz::write_json(LibraryMutationApiRequest{.user_id = user_id}, req_json);
+    const std::string target = "/library/" + url_encode(pack_id) + "/delete";
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", target, req_json, {}, status, body, out_error, user_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from " + target;
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /library/delete response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::restore_library_pack(
+    const std::string& user_id,
+    const std::string& pack_id,
+    LibraryMutationApiResponse& out_response,
+    std::string& out_error) const {
+    if (user_id.empty() || pack_id.empty()) {
+        out_error = "Missing user_id or pack_id";
+        return false;
+    }
+    std::string req_json;
+    (void)glz::write_json(LibraryMutationApiRequest{.user_id = user_id}, req_json);
+    const std::string target = "/library/" + url_encode(pack_id) + "/restore";
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", target, req_json, {}, status, body, out_error, user_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from " + target;
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /library/restore response JSON";
         return false;
     }
     return true;

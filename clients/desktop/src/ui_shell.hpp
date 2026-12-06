@@ -134,6 +134,13 @@ struct UiState {
     std::array<char, 128> library_search_buf{};
     std::string library_feedback;
     bool library_feedback_error{false};
+    bool library_view_trash{false};
+    bool show_library_delete_modal{false};
+    std::string delete_modal_pack_id;
+    std::string delete_modal_pack_title;
+    bool delete_modal_is_creator{false};
+    bool delete_modal_has_local_cache{false};
+    bool delete_modal_remove_local_files{false};
 
     // Now-Playing metadata for persistent bottom bar
     std::string now_playing_pack_id;

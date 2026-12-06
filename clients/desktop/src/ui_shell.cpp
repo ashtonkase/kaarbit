@@ -236,6 +236,93 @@ void draw_reputation_pill(std::string_view tag, ImFont* small_font) {
     ImGui::Dummy(pill_sz);
 }
 
+void draw_ownership_badge(bool is_creator, bool is_archived, ImFont* small_font) {
+    const char* label = is_archived ? "Archived" : (is_creator ? "Your Upload" : "Owned");
+    const ImVec4 col = is_archived ? kVecAmber : (is_creator ? kVecPurple : kVecGreen);
+    ScopedFont f(small_font);
+    const ImVec2 txt_sz = ImGui::CalcTextSize(label);
+    const float pad_x = 8.0F;
+    const float pad_y = 2.5F;
+    const ImVec2 pill_sz(txt_sz.x + pad_x * 2.0F, txt_sz.y + pad_y * 2.0F);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 bg_col = ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, 0.18F));
+    const ImU32 border_col = ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, 0.70F));
+    const ImU32 text_col = ImGui::GetColorU32(col);
+    dl->AddRectFilled(pos, ImVec2(pos.x + pill_sz.x, pos.y + pill_sz.y), bg_col, pill_sz.y * 0.5F);
+    dl->AddRect(pos, ImVec2(pos.x + pill_sz.x, pos.y + pill_sz.y), border_col, pill_sz.y * 0.5F, 0, 1.0F);
+    dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), text_col, label);
+    ImGui::Dummy(pill_sz);
+}
+
+void open_library_delete_modal(
+    DesktopController& controller,
+    UiState& state,
+    const std::string& pack_id,
+    const std::string& pack_title,
+    bool is_creator) {
+    state.show_library_delete_modal = true;
+    state.delete_modal_pack_id = pack_id;
+    state.delete_modal_pack_title = pack_title.empty() ? short_uuid(pack_id) : pack_title;
+    state.delete_modal_is_creator = is_creator;
+    state.delete_modal_has_local_cache = controller.has_local_downloaded_copy(pack_id);
+    state.delete_modal_remove_local_files = false;
+}
+
+void render_library_delete_modal(DesktopController& controller, UiState& state) {
+    if (state.show_library_delete_modal) {
+        ImGui::OpenPopup("Remove from Library");
+    }
+    if (ImGui::BeginPopupModal("Remove from Library", &state.show_library_delete_modal, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Pack: %s", state.delete_modal_pack_title.c_str());
+        ImGui::Separator();
+        ImGui::TextWrapped(
+            "This moves the release to Deleted / Trash. Cloud ownership is preserved so you can restore it anytime.");
+        if (state.delete_modal_has_local_cache) {
+            ImGui::Spacing();
+            ImGui::Checkbox(
+                "Also delete local cached files to free disk space",
+                &state.delete_modal_remove_local_files);
+        }
+        if (state.delete_modal_is_creator) {
+            ImGui::Spacing();
+            ImGui::TextColored(
+                kVecMuted,
+                "Your original creator source folder will not be touched.");
+        }
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75F, 0.20F, 0.18F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.26F, 0.22F, 1.0F));
+        if (ImGui::Button("Move to Trash", ImVec2(145.0F, 32.0F))) {
+            std::string err;
+            if (controller.delete_library_pack(
+                    state.delete_modal_pack_id,
+                    state.delete_modal_has_local_cache && state.delete_modal_remove_local_files,
+                    err)) {
+                if (state.selected_library_pack_id == state.delete_modal_pack_id) {
+                    state.selected_library_pack_id.clear();
+                }
+                state.library_feedback_error = false;
+                state.library_feedback = "Moved '" + state.delete_modal_pack_title + "' to Deleted / Trash.";
+                state.show_library_delete_modal = false;
+                ImGui::CloseCurrentPopup();
+            } else {
+                state.library_feedback_error = true;
+                state.library_feedback = err;
+                state.show_library_delete_modal = false;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(95.0F, 32.0F))) {
+            state.show_library_delete_modal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void draw_star_rating_badge(double avg_rating, std::int32_t rating_count, ImFont* small_font) {
     ScopedFont f(small_font);
     const ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -1545,6 +1632,13 @@ void render_store_detail_view(
     if (pk.is_owned) {
         own.is_owned = true;
     }
+    if (pk.is_creator || st.seller_id == controller.config().user_id) {
+        own.is_owned = true;
+        own.is_creator = true;
+    }
+    if (pk.is_archived) {
+        own.is_archived = true;
+    }
     const auto& owned_tracks = own.local_tracks;
 
     if (ImGui::Button("<- Back to Storefront", ImVec2(170.0F, 32.0F))) {
@@ -1613,10 +1707,21 @@ void render_store_detail_view(
 
         ImGui::Spacing();
         if (own.is_owned) {
-            if (own.local_copy_present) {
+            draw_ownership_badge(own.is_creator, own.is_archived, state.fonts.caption);
+            ImGui::SameLine(0.0F, 10.0F);
+            if (own.is_archived) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76F, 0.50F, 0.08F, 1.0F));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.60F, 0.12F, 1.0F));
+                if (ImGui::Button("Restore to Library", ImVec2(170.0F, 36.0F))) {
+                    std::string err;
+                    state.buyer_feedback_error = !controller.restore_library_pack(pk.pack_id, err);
+                    state.buyer_feedback = state.buyer_feedback_error ? err : "Restored to active Library.";
+                }
+                ImGui::PopStyleColor(2);
+            } else if (own.local_copy_present) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13F, 0.60F, 0.34F, 1.0F));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16F, 0.72F, 0.42F, 1.0F));
-                if (ImGui::Button("Owned — Play", ImVec2(170.0F, 36.0F))) {
+                if (ImGui::Button("Play", ImVec2(110.0F, 36.0F))) {
                     std::string err;
                     if (!play_album_or_list_from(controller, state, owned_tracks, 0U, err)) {
                         state.buyer_feedback_error = true;
@@ -1624,13 +1729,17 @@ void render_store_detail_view(
                     }
                 }
                 ImGui::PopStyleColor(2);
-                ImGui::SameLine(0.0F, 12.0F);
-                ImGui::TextColored(kVecGreen, "In Your Library (%zu file%s)", owned_tracks.size(), owned_tracks.size() == 1U ? "" : "s");
+                ImGui::SameLine(0.0F, 8.0F);
+                if (ImGui::Button("Open in Library", ImVec2(150.0F, 36.0F))) {
+                    state.library_view_trash = false;
+                    state.selected_library_pack_id = pk.pack_id;
+                    state.active_tab = ActiveTab::MyLibrary;
+                }
             } else {
                 ImGui::BeginDisabled(pull.active || !own.seeder_online);
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20F, 0.42F, 0.75F, 1.0F));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26F, 0.50F, 0.86F, 1.0F));
-                if (ImGui::Button("Re-download", ImVec2(150.0F, 36.0F))) {
+                if (ImGui::Button("Re-download", ImVec2(140.0F, 36.0F))) {
                     std::string err;
                     state.buyer_feedback_error = !controller.start_redownload_and_pull(pk.pack_id, err);
                     state.buyer_feedback = state.buyer_feedback_error ? err : std::string{};
@@ -1638,7 +1747,13 @@ void render_store_detail_view(
                 ImGui::PopStyleColor(2);
                 ImGui::EndDisabled();
                 set_redownload_tooltip(own);
-                ImGui::SameLine(0.0F, 12.0F);
+                ImGui::SameLine(0.0F, 8.0F);
+                if (ImGui::Button("Open in Library", ImVec2(140.0F, 36.0F))) {
+                    state.library_view_trash = false;
+                    state.selected_library_pack_id = pk.pack_id;
+                    state.active_tab = ActiveTab::MyLibrary;
+                }
+                ImGui::SameLine(0.0F, 10.0F);
                 draw_presence_badge(own.seeder_online, own.seeder_role, state.fonts.caption);
             }
         } else {
@@ -2392,6 +2507,13 @@ void render_right_inspector(DesktopController& controller, UiState& state, float
         if (pk.is_owned) {
             own.is_owned = true;
         }
+        if (pk.is_creator || st.seller_id == controller.config().user_id) {
+            own.is_owned = true;
+            own.is_creator = true;
+        }
+        if (pk.is_archived) {
+            own.is_archived = true;
+        }
 
         const float art_w = ImGui::GetContentRegionAvail().x;
         const ImTextureID cover_tex = state.textures.get_or_load_b64("pack_" + pk.pack_id, pk.cover_art_b64);
@@ -2439,12 +2561,22 @@ void render_right_inspector(DesktopController& controller, UiState& state, float
             }
         }
 
-        // Primary CTA: Buy Full Pack / Download / Play
+        // Primary CTA: Buy Full Pack / Download / Play / Restore
         if (own.is_owned) {
-            if (own.local_copy_present) {
+            draw_ownership_badge(own.is_creator, own.is_archived, state.fonts.caption);
+            if (own.is_archived) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76F, 0.50F, 0.08F, 1.0F));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.60F, 0.12F, 1.0F));
+                if (ImGui::Button("Restore to Library", ImVec2(-FLT_MIN, 40.0F * scale))) {
+                    std::string err;
+                    state.buyer_feedback_error = !controller.restore_library_pack(pk.pack_id, err);
+                    state.buyer_feedback = state.buyer_feedback_error ? err : "Restored to active Library.";
+                }
+                ImGui::PopStyleColor(2);
+            } else if (own.local_copy_present) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13F, 0.60F, 0.34F, 1.0F));
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16F, 0.72F, 0.42F, 1.0F));
-                if (ImGui::Button("Play Full Pack", ImVec2(-FLT_MIN, 40.0F * scale))) {
+                if (ImGui::Button("Play Full Pack", ImVec2(-FLT_MIN, 38.0F * scale))) {
                     std::string err;
                     if (!play_album_or_list_from(controller, state, own.local_tracks, 0U, err)) {
                         state.buyer_feedback_error = true;
@@ -2452,11 +2584,16 @@ void render_right_inspector(DesktopController& controller, UiState& state, float
                     }
                 }
                 ImGui::PopStyleColor(2);
+                if (ImGui::Button("Open in Library", ImVec2(-FLT_MIN, 32.0F * scale))) {
+                    state.library_view_trash = false;
+                    state.selected_library_pack_id = pk.pack_id;
+                    state.active_tab = ActiveTab::MyLibrary;
+                }
             } else {
                 ImGui::BeginDisabled(pull.active || !own.seeder_online);
                 ImGui::PushStyleColor(ImGuiCol_Button, kVecAccent);
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kVecAccentHover);
-                if (ImGui::Button("Download Pack", ImVec2(-FLT_MIN, 40.0F * scale))) {
+                if (ImGui::Button("Download Pack", ImVec2(-FLT_MIN, 38.0F * scale))) {
                     std::string err;
                     state.buyer_feedback_error = !controller.start_redownload_and_pull(pk.pack_id, err);
                     state.buyer_feedback = state.buyer_feedback_error ? err : std::string{};
@@ -2464,6 +2601,11 @@ void render_right_inspector(DesktopController& controller, UiState& state, float
                 ImGui::PopStyleColor(2);
                 ImGui::EndDisabled();
                 set_redownload_tooltip(own);
+                if (ImGui::Button("Open in Library", ImVec2(-FLT_MIN, 32.0F * scale))) {
+                    state.library_view_trash = false;
+                    state.selected_library_pack_id = pk.pack_id;
+                    state.active_tab = ActiveTab::MyLibrary;
+                }
             }
         } else {
             ImGui::BeginDisabled(pull.active);
@@ -2911,6 +3053,13 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 if (pk.is_owned) {
                     own.is_owned = true;
                 }
+                if (pk.is_creator || st.seller_id == controller.config().user_id) {
+                    own.is_owned = true;
+                    own.is_creator = true;
+                }
+                if (pk.is_archived) {
+                    own.is_archived = true;
+                }
 
                 ImGui::PushID(pk.pack_id.c_str());
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, is_inspected ? kVecCardHover : kVecCardBg);
@@ -2971,6 +3120,9 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 draw_reputation_pill(st.reputation_tag, state.fonts.caption);
                 ImGui::SameLine(0.0F, 8.0F);
                 draw_star_rating_badge(st.avg_rating, st.rating_count, state.fonts.caption);
+                if (own.is_owned) {
+                    draw_ownership_badge(own.is_creator, own.is_archived, state.fonts.caption);
+                }
 
                 const bool show_music_prev_bar = !own.is_owned && !is_movie && !pk.trailer_pack_id.empty();
                 const float bottom_block_h = show_music_prev_bar ? 52.0F : 34.0F;
@@ -2984,10 +3136,21 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 }
 
                 if (own.is_owned) {
-                    if (own.local_copy_present) {
+                    if (own.is_archived) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76F, 0.50F, 0.08F, 1.0F));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.60F, 0.12F, 1.0F));
+                        if (ImGui::Button("Restore", ImVec2(-FLT_MIN, 30.0F))) {
+                            std::string err;
+                            state.buyer_feedback_error = !controller.restore_library_pack(pk.pack_id, err);
+                            state.buyer_feedback = state.buyer_feedback_error ? err : "Restored to active Library.";
+                        }
+                        ImGui::PopStyleColor(2);
+                    } else if (own.local_copy_present) {
+                        const float lib_btn_w = 122.0F;
+                        const float play_w = std::max(72.0F, ImGui::GetContentRegionAvail().x - lib_btn_w - 6.0F);
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13F, 0.60F, 0.34F, 1.0F));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16F, 0.72F, 0.42F, 1.0F));
-                        if (ImGui::Button("Owned — Play", ImVec2(-FLT_MIN, 30.0F))) {
+                        if (ImGui::Button("Play", ImVec2(play_w, 30.0F))) {
                             std::string err;
                             if (!play_album_or_list_from(controller, state, own.local_tracks, 0U, err)) {
                                 state.buyer_feedback_error = true;
@@ -2995,13 +3158,19 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                             }
                         }
                         ImGui::PopStyleColor(2);
+                        ImGui::SameLine(0.0F, 6.0F);
+                        if (ImGui::Button("Open in Library", ImVec2(-FLT_MIN, 30.0F))) {
+                            state.library_view_trash = false;
+                            state.selected_library_pack_id = pk.pack_id;
+                            state.active_tab = ActiveTab::MyLibrary;
+                        }
                     } else {
-                        draw_presence_badge(own.seeder_online, own.seeder_role, state.fonts.caption);
-                        ImGui::SameLine(0.0F, 8.0F);
+                        const float lib_btn_w = 112.0F;
+                        const float dl_w = std::max(80.0F, ImGui::GetContentRegionAvail().x - lib_btn_w - 6.0F);
                         ImGui::BeginDisabled(pull.active || !own.seeder_online);
                         ImGui::PushStyleColor(ImGuiCol_Button, kVecAccent);
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kVecAccentHover);
-                        if (ImGui::Button("Re-download", ImVec2(-FLT_MIN, 30.0F))) {
+                        if (ImGui::Button("Re-download", ImVec2(dl_w, 30.0F))) {
                             std::string err;
                             state.buyer_feedback_error = !controller.start_redownload_and_pull(pk.pack_id, err);
                             state.buyer_feedback = state.buyer_feedback_error ? err : std::string{};
@@ -3009,6 +3178,12 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                         ImGui::PopStyleColor(2);
                         ImGui::EndDisabled();
                         set_redownload_tooltip(own);
+                        ImGui::SameLine(0.0F, 6.0F);
+                        if (ImGui::Button("Open Library", ImVec2(-FLT_MIN, 30.0F))) {
+                            state.library_view_trash = false;
+                            state.selected_library_pack_id = pk.pack_id;
+                            state.active_tab = ActiveTab::MyLibrary;
+                        }
                     }
                 } else {
                     if (!pk.trailer_pack_id.empty()) {
@@ -3720,6 +3895,7 @@ void render_queue_drawer(DesktopController& controller, UiState& state) {
 void render_library_view(HWND hwnd, DesktopController& controller, UiState& state) {
     const DesktopConfig cfg = controller.config();
     const auto tracks = controller.library_tracks();
+    const auto archived_items = controller.archived_library_packs();
     const auto buyer_inv = controller.buyer_invoices();
     const VideoPlaybackStatus v_st = controller.video_player().status();
     const PlaybackStatus a_st = controller.audio_player().status();
@@ -3760,9 +3936,32 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
         ImGui::TableSetColumnIndex(3);
         if (ImGui::Button("Scan", ImVec2(-FLT_MIN, 28.0F))) {
             controller.rescan_library();
+            std::string own_err;
+            (void)controller.refresh_owned_packs_now(own_err);
             state.library_feedback.clear();
         }
         ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    {
+        const bool active_selected = !state.library_view_trash;
+        ImGui::PushStyleColor(ImGuiCol_Button, active_selected ? kVecAccent : kVecCardBg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active_selected ? kVecAccentHover : kVecCardHover);
+        if (ImGui::Button("Active", ImVec2(104.0F, 28.0F))) {
+            state.library_view_trash = false;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine(0.0F, 8.0F);
+        char trash_lbl[48]{};
+        std::snprintf(trash_lbl, sizeof(trash_lbl), "Deleted / Trash (%zu)", archived_items.size());
+        ImGui::PushStyleColor(ImGuiCol_Button, !active_selected ? kVecAccent : kVecCardBg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, !active_selected ? kVecAccentHover : kVecCardHover);
+        if (ImGui::Button(trash_lbl, ImVec2(178.0F, 28.0F))) {
+            state.library_view_trash = true;
+            std::string own_err;
+            (void)controller.refresh_owned_packs_now(own_err);
+        }
+        ImGui::PopStyleColor(2);
     }
     if (!state.library_feedback.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, state.library_feedback_error ? kVecRed : kVecGreen);
@@ -3772,6 +3971,74 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
     ImGui::EndChild();
 
     ImGui::Spacing();
+
+    if (state.library_view_trash) {
+        const std::string_view lib_search(state.library_search_buf.data());
+        ImGui::BeginChild("##lib_trash_panel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
+        {
+            ScopedFont hf(state.fonts.header);
+            ImGui::Text("Deleted / Trash (%zu)", archived_items.size());
+        }
+        ImGui::TextColored(kVecMuted, "Soft-deleted packs remain in your cloud account and can be restored anytime.");
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        std::size_t shown = 0;
+        for (const auto& op : archived_items) {
+            const std::string title_lbl = op.pack_title.empty() ? short_uuid(op.pack_id) : op.pack_title;
+            if (!lib_search.empty() &&
+                !icontains(title_lbl, lib_search) &&
+                !icontains(op.artist, lib_search) &&
+                !icontains(op.pack_id, lib_search)) {
+                continue;
+            }
+            ++shown;
+            ImGui::PushID(("trash_" + op.pack_id).c_str());
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, kVecCardBg);
+            ImGui::BeginChild("##trash_row", ImVec2(0.0F, 74.0F), ImGuiChildFlags_Borders);
+            const ImTextureID cover_tex = state.textures.get_or_load_b64(
+                "pack_" + op.pack_id, lookup_pack_cover_b64(controller, op.pack_id));
+            draw_cover_art_box(cover_tex, 50.0F, 50.0F, op.media_type == "MOVIE", 6.0F);
+            ImGui::SameLine(0.0F, 12.0F);
+            ImGui::BeginGroup();
+            {
+                ScopedFont hf(state.fonts.header);
+                ImGui::TextUnformatted(title_lbl.c_str());
+            }
+            draw_ownership_badge(op.is_creator || op.source == "creator", true, state.fonts.caption);
+            ImGui::SameLine(0.0F, 10.0F);
+            {
+                ScopedFont sf(state.fonts.caption);
+                ImGui::TextColored(
+                    kVecMuted,
+                    "%s%s%s",
+                    op.artist.empty() ? "" : op.artist.c_str(),
+                    op.artist.empty() || op.archived_at_utc.empty() ? "" : "  •  ",
+                    op.archived_at_utc.empty() ? "" : ("Archived " + op.archived_at_utc).c_str());
+            }
+            ImGui::EndGroup();
+            ImGui::SameLine(std::max(240.0F, ImGui::GetWindowContentRegionMax().x - 118.0F));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13F, 0.60F, 0.34F, 1.0F));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16F, 0.72F, 0.42F, 1.0F));
+            if (ImGui::Button("Restore", ImVec2(106.0F, 34.0F))) {
+                std::string err;
+                state.library_feedback_error = !controller.restore_library_pack(op.pack_id, err);
+                state.library_feedback = state.library_feedback_error
+                    ? err
+                    : ("Restored '" + title_lbl + "' to Active Library.");
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+            ImGui::Spacing();
+        }
+        if (shown == 0) {
+            ImGui::TextColored(kVecMuted, "Trash is empty.");
+        }
+        ImGui::EndChild();
+        return;
+    }
 
     // Optional Video Player Pane
     if (state.video_pane_open && v_st.loaded && !state.video_theater_mode && !state.video_fullscreen) {
@@ -3826,6 +4093,15 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
                 }
                 ImGui::EndDisabled();
                 set_redownload_tooltip(own);
+                ImGui::SameLine(0.0F, 8.0F);
+                if (ImGui::SmallButton("Delete")) {
+                    open_library_delete_modal(
+                        controller,
+                        state,
+                        op.pack_id,
+                        title_lbl,
+                        own.is_creator || op.is_creator || op.source == "creator");
+                }
                 ImGui::PopID();
             }
             ImGui::EndChild();
@@ -3884,8 +4160,13 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
             draw_cover_art_box(cover_tex, 48.0F, 48.0F, grp.has_video, 5.0F);
             ImGui::SameLine(0.0F, 10.0F);
             ImGui::BeginGroup();
-            if (ImGui::Selectable(grp.title.c_str(), selected, ImGuiSelectableFlags_None, ImVec2(0.0F, 22.0F))) {
+            if (ImGui::Selectable(grp.title.c_str(), selected, ImGuiSelectableFlags_None, ImVec2(std::max(80.0F, ImGui::GetContentRegionAvail().x - 66.0F), 22.0F))) {
                 state.selected_library_pack_id = pid;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Delete")) {
+                const OwnedPackStatus p_own = controller.get_pack_ownership_status(pid);
+                open_library_delete_modal(controller, state, pid, grp.title, p_own.is_creator);
             }
             {
                 ScopedFont sf(state.fonts.caption);
@@ -3949,6 +4230,17 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
                     } else {
                         state.library_feedback.clear();
                     }
+                }
+            }
+            {
+                const OwnedPackStatus sel_own = controller.get_pack_ownership_status(state.selected_library_pack_id);
+                const std::string sel_title = (git != groups.end()) ? git->second.title : short_uuid(state.selected_library_pack_id);
+                ImGui::SameLine(0.0F, 10.0F);
+                draw_ownership_badge(sel_own.is_creator, sel_own.is_archived, state.fonts.caption);
+                ImGui::SameLine(0.0F, 10.0F);
+                if (ImGui::SmallButton("Delete")) {
+                    open_library_delete_modal(
+                        controller, state, state.selected_library_pack_id, sel_title, sel_own.is_creator);
                 }
             }
             const BuyerInvoiceEntry* matched_inv = nullptr;
@@ -5494,6 +5786,7 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
     render_config_modal(hwnd, controller, state);
     render_duplicate_uid_modal(controller);
     render_rate_and_report_modals(controller, state);
+    render_library_delete_modal(controller, state);
 
     const float now_playing_h = 78.0F;
     const float spacing_y = ImGui::GetStyle().ItemSpacing.y;

@@ -47,6 +47,8 @@ struct OnlinePackEntry {
     std::vector<std::string> tags;
     std::int64_t announced_at_unix{0};
     bool is_owned{false};
+    bool is_creator{false};
+    bool is_archived{false};
     bool seeder_online{true};
     std::int32_t remaining_free_downloads{0};
     std::int64_t next_redownload_fee_cents{0};
@@ -90,6 +92,13 @@ struct OwnedPackEntry {
     std::string pack_id;
     std::string seller_id;
     std::string pack_title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    std::string source{"purchase"};
+    bool is_creator{false};
+    bool is_archived{false};
+    std::string archived_at_utc;
+    std::string created_at_utc;
     std::int32_t download_count{1};
     std::int32_t remaining_free_downloads{2};
     std::int64_t next_redownload_fee_cents{0};
@@ -101,6 +110,27 @@ struct BuyerOwnedApiResponse {
     std::string buyer_id;
     std::vector<std::string> owned_pack_ids;
     std::vector<OwnedPackEntry> owned_packs;
+};
+
+struct LibraryApiResponse {
+    std::string user_id;
+    bool archived{false};
+    std::vector<std::string> pack_ids;
+    std::vector<OwnedPackEntry> items;
+};
+
+struct LibraryMutationApiRequest {
+    std::string user_id;
+    std::string buyer_id;
+};
+
+struct LibraryMutationApiResponse {
+    std::string status;
+    std::string user_id;
+    std::string pack_id;
+    std::string source;
+    bool is_archived{false};
+    std::string archived_at_utc;
 };
 
 struct DiscoveryPackEntry {
@@ -529,6 +559,9 @@ struct LibraryTrack {
 
 struct OwnedPackStatus {
     bool is_owned{false};
+    bool is_creator{false};
+    bool is_archived{false};
+    std::string source;
     bool local_copy_present{false};
     bool seeder_online{false};
     std::string seeder_role;

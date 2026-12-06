@@ -286,10 +286,23 @@ struct DbTelemetryStats {
     std::string error_message;
 };
 
+enum class LibraryFilter {
+    Active,
+    Archived,
+    All,
+};
+
 struct OwnedPackRecord {
     std::string pack_id;
     std::string seller_id;
     std::string pack_title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    std::string source{"purchase"};
+    bool is_creator{false};
+    bool is_archived{false};
+    std::string archived_at_utc;
+    std::string created_at_utc;
     std::int32_t download_count{1};
     std::int32_t remaining_free_downloads{2};
     std::int64_t next_redownload_fee_cents{0};
@@ -301,6 +314,43 @@ struct BuyerOwnedQueryResult {
     LedgerStatus status{LedgerStatus::DatabaseError};
     std::string error_message;
     std::vector<OwnedPackRecord> owned_packs;
+};
+
+struct LibraryMutationResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string user_id;
+    std::string pack_id;
+    std::string source{"purchase"};
+    bool is_archived{false};
+    std::string archived_at_utc;
+};
+
+struct CatalogPackRecord {
+    std::string pack_id;
+    std::string seller_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    bool is_trailer{false};
+    std::string trailer_pack_id;
+    std::int64_t price_cents{1000};
+    std::string cover_art_b64;
+    std::vector<std::string> tags;
+    std::string series_id;
+    std::string series_title;
+    std::int32_t episode_number{0};
+    std::int64_t created_at_unix{0};
+    bool is_owned{false};
+    bool is_creator{false};
+    bool is_archived{false};
+    bool seeder_online{false};
+};
+
+struct CatalogPacksQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<CatalogPackRecord> packs;
 };
 
 struct PackDiscoveryMetrics {
@@ -540,6 +590,22 @@ public:
     boost::asio::awaitable<DbTelemetryStats> get_telemetry_stats();
 
     boost::asio::awaitable<BuyerOwnedQueryResult> get_buyer_owned_packs(std::string buyer_user_id);
+
+    boost::asio::awaitable<BuyerOwnedQueryResult> get_user_library(
+        std::string user_id,
+        LibraryFilter filter = LibraryFilter::Active);
+
+    boost::asio::awaitable<LibraryMutationResult> set_library_pack_archived(
+        std::string user_id,
+        std::string pack_id,
+        bool archived);
+
+    boost::asio::awaitable<CatalogPacksQueryResult> list_catalog_packs(
+        std::string viewer_user_id = {},
+        std::string media_type_filter = {},
+        std::string search_query = {},
+        std::string seller_filter = {},
+        std::vector<std::string> required_tags = {});
 
     boost::asio::awaitable<std::unordered_map<std::string, PackDiscoveryMetrics>> get_pack_discovery_metrics(
         std::vector<std::string> pack_ids);

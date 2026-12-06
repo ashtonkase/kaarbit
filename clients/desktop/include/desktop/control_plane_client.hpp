@@ -48,6 +48,24 @@ public:
         BuyerOwnedApiResponse& out_owned,
         std::string& out_error) const;
 
+    bool fetch_library(
+        const std::string& user_id,
+        bool archived,
+        LibraryApiResponse& out_library,
+        std::string& out_error) const;
+
+    bool delete_library_pack(
+        const std::string& user_id,
+        const std::string& pack_id,
+        LibraryMutationApiResponse& out_response,
+        std::string& out_error) const;
+
+    bool restore_library_pack(
+        const std::string& user_id,
+        const std::string& pack_id,
+        LibraryMutationApiResponse& out_response,
+        std::string& out_error) const;
+
     bool publish_pack(
         const PublishPackApiRequest& req,
         PublishPackApiResponse& out_response,
@@ -150,7 +168,8 @@ private:
         const std::string& paddle_signature,
         int& out_status_code,
         std::string& out_response_body,
-        std::string& out_error) const;
+        std::string& out_error,
+        const std::string& user_id_header = {}) const;
 
     std::string base_http_url_;
     ParsedEndpoint endpoint_;
