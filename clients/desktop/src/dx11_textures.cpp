@@ -14,17 +14,28 @@ void Dx11TextureManager::init(ID3D11Device* device, ID3D11DeviceContext* context
     shutdown();
     device_ = device;
     context_ = context;
+    render_thread_id_ = std::this_thread::get_id();
+}
+
+bool Dx11TextureManager::is_render_thread() const noexcept {
+    return render_thread_id_ != std::thread::id{} &&
+           std::this_thread::get_id() == render_thread_id_;
 }
 
 void Dx11TextureManager::shutdown() {
+    if (render_thread_id_ != std::thread::id{} && !is_render_thread()) {
+        return;
+    }
     for (auto& [k, tex] : cache_) {
         (void)k;
         release_texture(tex);
     }
     cache_.clear();
+    failed_files_.clear();
     release_texture(video_tex_);
     device_ = nullptr;
     context_ = nullptr;
+    render_thread_id_ = std::thread::id{};
 }
 
 void Dx11TextureManager::release_texture(CachedTexture& tex) noexcept {
@@ -46,7 +57,8 @@ bool Dx11TextureManager::create_static_texture(
     int width,
     int height,
     CachedTexture& out_tex) {
-    if (!device_ || !rgba || width <= 0 || height <= 0) {
+    if (!is_render_thread() || !device_ || !rgba || width <= 0 || height <= 0 ||
+        width > 16384 || height > 16384) {
         return false;
     }
 
@@ -88,7 +100,7 @@ bool Dx11TextureManager::create_static_texture(
 }
 
 ImTextureID Dx11TextureManager::get_or_load_b64(const std::string& cache_key, std::string_view b64) {
-    if (!device_ || cache_key.empty() || b64.empty()) {
+    if (!is_render_thread() || !device_ || cache_key.empty() || b64.empty()) {
         return 0;
     }
 
@@ -118,7 +130,7 @@ ImTextureID Dx11TextureManager::get_or_load_b64(const std::string& cache_key, st
 }
 
 ImTextureID Dx11TextureManager::get_or_load_file(const std::filesystem::path& image_path) {
-    if (!device_ || image_path.empty()) {
+    if (!is_render_thread() || !device_ || image_path.empty()) {
         return 0;
     }
     const std::string key = "file:" + image_path.string();
@@ -126,11 +138,18 @@ ImTextureID Dx11TextureManager::get_or_load_file(const std::filesystem::path& im
     if (it != cache_.end() && it->second.srv) {
         return reinterpret_cast<ImTextureID>(it->second.srv);
     }
+    if (failed_files_.contains(key)) {
+        return 0;
+    }
 
     std::vector<std::uint8_t> rgba;
     int w = 0;
     int h_px = 0;
     if (!decode_image_file_to_rgba(image_path, rgba, w, h_px)) {
+        if (failed_files_.size() > 256U) {
+            failed_files_.clear();
+        }
+        failed_files_.insert(key);
         return 0;
     }
 
@@ -146,13 +165,14 @@ ImTextureID Dx11TextureManager::update_video_frame(
     const std::vector<std::uint8_t>& rgba,
     int width,
     int height) {
-    if (!device_ || !context_ || rgba.empty() || width <= 0 || height <= 0) {
+    if (!is_render_thread() || !device_ || !context_ || rgba.empty() ||
+        width <= 0 || height <= 0 || width > 16384 || height > 16384) {
         return current_video_texture();
     }
 
-    const std::size_t expected_bytes =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
-    if (rgba.size() < expected_bytes) {
+    const std::uint64_t expected_bytes64 =
+        static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4ULL;
+    if (rgba.size() < expected_bytes64) {
         return current_video_texture();
     }
 
@@ -191,18 +211,27 @@ ImTextureID Dx11TextureManager::update_video_frame(
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(context_->Map(video_tex_.texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
         const std::size_t src_row_bytes = static_cast<std::size_t>(width) * 4U;
-        auto* dst = static_cast<std::uint8_t*>(mapped.pData);
-        const std::uint8_t* src = rgba.data();
-        for (int y = 0; y < height; ++y) {
-            std::memcpy(
-                dst + static_cast<std::size_t>(y) * mapped.RowPitch,
-                src + static_cast<std::size_t>(y) * src_row_bytes,
-                src_row_bytes);
+        if (mapped.pData != nullptr && mapped.RowPitch >= src_row_bytes) {
+            auto* dst = static_cast<std::uint8_t*>(mapped.pData);
+            const std::uint8_t* src = rgba.data();
+            for (int y = 0; y < height; ++y) {
+                std::memcpy(
+                    dst + static_cast<std::size_t>(y) * mapped.RowPitch,
+                    src + static_cast<std::size_t>(y) * src_row_bytes,
+                    src_row_bytes);
+            }
         }
         context_->Unmap(video_tex_.texture, 0);
     }
 
     return reinterpret_cast<ImTextureID>(video_tex_.srv);
+}
+
+void Dx11TextureManager::clear_video_texture() {
+    if (!is_render_thread()) {
+        return;
+    }
+    release_texture(video_tex_);
 }
 
 ImTextureID Dx11TextureManager::current_video_texture() const noexcept {

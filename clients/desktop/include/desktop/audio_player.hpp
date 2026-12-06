@@ -49,6 +49,8 @@ public:
     EqualizerSettings equalizer_settings() const;
     void set_preview_cap_seconds(float cap_seconds);
     float preview_cap_seconds() const;
+    bool is_headless() const;
+    bool step_headless_frames(std::uint64_t frame_count);
 
     PlaybackStatus status() const;
 

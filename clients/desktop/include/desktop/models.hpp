@@ -419,6 +419,18 @@ struct PullProgressState {
     bool failed{false};
 };
 
+struct MountProgressState {
+    bool active{false};
+    bool cancelling{false};
+    bool succeeded{false};
+    bool failed{false};
+    bool cancelled{false};
+    std::string pack_id;
+    std::string media_type;
+    std::string stage_message;
+    std::string error_message;
+};
+
 struct LibraryTrack {
     std::string pack_id;
     std::string file_name;

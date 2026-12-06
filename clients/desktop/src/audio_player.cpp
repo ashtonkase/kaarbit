@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -78,6 +79,9 @@ struct AudioPlayer::Impl {
     FiveBandEqualizer eq;
     EqGraphNode eq_node{};
     bool eq_node_initialized{false};
+    ma_uint64 uncapped_length_frames{0};
+    float uncapped_length_seconds{0.0F};
+    bool headless_mode{false};
 };
 
 AudioPlayer::AudioPlayer()
@@ -106,6 +110,7 @@ bool AudioPlayer::ensure_engine_locked(std::string& out_error) {
 
     ma_engine_config cfg = ma_engine_config_init();
     ma_result res = ma_engine_init(&cfg, &impl_->engine);
+    impl_->headless_mode = false;
     if (res != MA_SUCCESS) {
         // Fallback to headless/noDevice mode when no audio output hardware is present (e.g. CI).
         cfg.noDevice = MA_TRUE;
@@ -116,6 +121,7 @@ bool AudioPlayer::ensure_engine_locked(std::string& out_error) {
             out_error = "ma_engine_init failed (code " + std::to_string(static_cast<int>(res)) + ")";
             return false;
         }
+        impl_->headless_mode = true;
     }
 
     const ma_uint32 eng_channels = ma_engine_get_channels(&impl_->engine);
@@ -152,6 +158,8 @@ void AudioPlayer::unload_sound_locked() {
         ma_sound_uninit(&impl_->sound);
         sound_loaded_ = false;
     }
+    impl_->uncapped_length_frames = 0;
+    impl_->uncapped_length_seconds = 0.0F;
     paused_ = false;
 }
 
@@ -189,6 +197,10 @@ bool AudioPlayer::load_file(const std::filesystem::path& wav_path, std::string& 
     }
 
     ma_sound_set_volume(&impl_->sound, muted_ ? 0.0F : volume_);
+    impl_->uncapped_length_frames = 0;
+    impl_->uncapped_length_seconds = 0.0F;
+    (void)ma_sound_get_length_in_pcm_frames(&impl_->sound, &impl_->uncapped_length_frames);
+    (void)ma_sound_get_length_in_seconds(&impl_->sound, &impl_->uncapped_length_seconds);
     sound_loaded_ = true;
     paused_ = false;
     preview_cap_seconds_ = 0.0F;
@@ -202,7 +214,10 @@ bool AudioPlayer::play() {
     if (!sound_loaded_) {
         return false;
     }
-    if (ma_sound_at_end(&impl_->sound) == MA_TRUE) {
+    float cur_sec = 0.0F;
+    (void)ma_sound_get_cursor_in_seconds(&impl_->sound, &cur_sec);
+    if (ma_sound_at_end(&impl_->sound) == MA_TRUE ||
+        (preview_cap_seconds_ > 0.0F && cur_sec >= preview_cap_seconds_ - 0.01F)) {
         ma_sound_seek_to_pcm_frame(&impl_->sound, 0);
     }
     const ma_result res = ma_sound_start(&impl_->sound);
@@ -237,11 +252,15 @@ bool AudioPlayer::seek(float seconds) {
     if (!sound_loaded_) {
         return false;
     }
-    float length_sec = 0.0F;
-    ma_uint64 length_frames = 0;
-    if (ma_sound_get_length_in_seconds(&impl_->sound, &length_sec) != MA_SUCCESS ||
-        ma_sound_get_length_in_pcm_frames(&impl_->sound, &length_frames) != MA_SUCCESS ||
-        length_sec <= 0.0F || length_frames == 0ULL) {
+    float length_sec = impl_->uncapped_length_seconds;
+    ma_uint64 length_frames = impl_->uncapped_length_frames;
+    if (length_sec <= 0.0F) {
+        (void)ma_sound_get_length_in_seconds(&impl_->sound, &length_sec);
+    }
+    if (length_frames == 0ULL) {
+        (void)ma_sound_get_length_in_pcm_frames(&impl_->sound, &length_frames);
+    }
+    if (length_sec <= 0.0F || length_frames == 0ULL) {
         return false;
     }
     float max_sec = length_sec;
@@ -291,11 +310,63 @@ EqualizerSettings AudioPlayer::equalizer_settings() const {
 void AudioPlayer::set_preview_cap_seconds(float cap_seconds) {
     std::lock_guard lock(mu_);
     preview_cap_seconds_ = (cap_seconds > 0.0F) ? cap_seconds : 0.0F;
+    if (sound_loaded_) {
+        ma_data_source* ds = ma_sound_get_data_source(&impl_->sound);
+        if (ds != nullptr) {
+            if (preview_cap_seconds_ > 0.0F) {
+                ma_uint32 ds_rate = 0;
+                (void)ma_data_source_get_data_format(ds, nullptr, nullptr, &ds_rate, nullptr, 0);
+                if (ds_rate == 0U) {
+                    ds_rate = ma_engine_get_sample_rate(&impl_->engine);
+                }
+                if (ds_rate > 0U) {
+                    ma_uint64 cap_frames = static_cast<ma_uint64>(
+                        std::max(1.0, std::floor(static_cast<double>(preview_cap_seconds_) *
+                                                 static_cast<double>(ds_rate))));
+                    if (impl_->uncapped_length_frames > 0ULL) {
+                        cap_frames = std::min(cap_frames, impl_->uncapped_length_frames);
+                    }
+                    (void)ma_data_source_set_range_in_pcm_frames(ds, 0, cap_frames);
+                }
+            } else {
+                (void)ma_data_source_set_range_in_pcm_frames(ds, 0, ~static_cast<ma_uint64>(0));
+            }
+        }
+    }
 }
 
 float AudioPlayer::preview_cap_seconds() const {
     std::lock_guard lock(mu_);
     return preview_cap_seconds_;
+}
+
+bool AudioPlayer::is_headless() const {
+    std::lock_guard lock(mu_);
+    return impl_->headless_mode;
+}
+
+bool AudioPlayer::step_headless_frames(std::uint64_t frame_count) {
+    std::lock_guard lock(mu_);
+    if (!engine_initialized_ || !impl_->headless_mode || frame_count == 0ULL) {
+        return false;
+    }
+    const ma_uint32 ch = ma_engine_get_channels(&impl_->engine);
+    if (ch == 0U) {
+        return false;
+    }
+    constexpr ma_uint64 kChunk = 1024ULL;
+    std::vector<float> sink(static_cast<std::size_t>(kChunk) * static_cast<std::size_t>(ch));
+    ma_uint64 remaining = frame_count;
+    while (remaining > 0ULL) {
+        const ma_uint64 n = std::min(kChunk, remaining);
+        ma_uint64 frames_read = 0;
+        if (ma_engine_read_pcm_frames(&impl_->engine, sink.data(), n, &frames_read) != MA_SUCCESS ||
+            frames_read == 0ULL) {
+            break;
+        }
+        remaining -= frames_read;
+    }
+    return true;
 }
 
 PlaybackStatus AudioPlayer::status() const {
@@ -314,9 +385,12 @@ PlaybackStatus AudioPlayer::status() const {
         st.at_end = (ma_sound_at_end(&impl_->sound) == MA_TRUE);
         (void)ma_sound_get_cursor_in_seconds(&impl_->sound, &st.cursor_seconds);
         (void)ma_sound_get_length_in_seconds(&impl_->sound, &st.length_seconds);
+        if (impl_->uncapped_length_seconds > 0.0F && st.length_seconds <= 0.0F) {
+            st.length_seconds = impl_->uncapped_length_seconds;
+        }
         if (preview_cap_seconds_ > 0.0F) {
             st.length_seconds = std::min(st.length_seconds, preview_cap_seconds_);
-            if (st.cursor_seconds >= preview_cap_seconds_) {
+            if (st.cursor_seconds >= preview_cap_seconds_ - 0.005F) {
                 ma_sound_stop(&impl_->sound);
                 st.playing = false;
                 st.at_end = true;

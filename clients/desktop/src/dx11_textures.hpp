@@ -7,7 +7,9 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace desktop::ui {
@@ -30,6 +32,7 @@ public:
         const std::vector<std::uint8_t>& rgba,
         int width,
         int height);
+    void clear_video_texture();
 
     ImTextureID current_video_texture() const noexcept;
 
@@ -42,6 +45,7 @@ private:
         std::size_t source_hash{0};
     };
 
+    bool is_render_thread() const noexcept;
     bool create_static_texture(
         const std::uint8_t* rgba,
         int width,
@@ -51,7 +55,9 @@ private:
 
     ID3D11Device* device_{nullptr};
     ID3D11DeviceContext* context_{nullptr};
+    std::thread::id render_thread_id_{};
     std::unordered_map<std::string, CachedTexture> cache_;
+    std::unordered_set<std::string> failed_files_;
     CachedTexture video_tex_{};
 };
 

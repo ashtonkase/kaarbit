@@ -160,6 +160,22 @@ if(WIN32)
     )
 
     add_test(NAME e2e_pass4b_pro_media COMMAND e2e_pass4b_pro_media)
+
+    add_executable(e2e_pass7a_media_stability
+        e2e_pass7a_media_stability.cpp
+    )
+
+    find_package(FFMPEG REQUIRED)
+    target_include_directories(e2e_pass7a_media_stability SYSTEM PRIVATE "${FFMPEG_INCLUDE_DIRS}")
+    target_link_libraries(e2e_pass7a_media_stability
+        PRIVATE
+            desktop_core
+            libcore
+            project_options
+            ${FFMPEG_LIBRARIES}
+    )
+
+    add_test(NAME e2e_pass7a_media_stability COMMAND e2e_pass7a_media_stability)
 endif()
 
 add_executable(e2e_paystack_webhook
@@ -234,7 +250,12 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
     )
     if(WIN32)
-        set_tests_properties(e2e_desktop_smoke e2e_pass4a_multifile_and_ui e2e_pass4b_pro_media PROPERTIES
+        set_tests_properties(
+            e2e_desktop_smoke
+            e2e_pass4a_multifile_and_ui
+            e2e_pass4b_pro_media
+            e2e_pass7a_media_stability
+            PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"
         )

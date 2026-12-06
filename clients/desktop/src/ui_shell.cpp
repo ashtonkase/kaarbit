@@ -426,6 +426,8 @@ bool start_audio_track(
     UiState& state,
     const LibraryTrack& tr,
     std::string& out_error) {
+    state.active_music_preview_pack_id.clear();
+    state.active_music_preview_trailer_id.clear();
     controller.video_player().pause();
     if (!controller.audio_player().load_file(tr.full_path, out_error)) {
         return false;
@@ -443,18 +445,158 @@ bool start_audio_track(
     return true;
 }
 
+void stop_active_music_preview(DesktopController& controller, UiState& state) {
+    const bool had_active = !state.active_music_preview_pack_id.empty();
+    state.active_music_preview_pack_id.clear();
+    state.active_music_preview_trailer_id.clear();
+    if (had_active) {
+        controller.audio_player().stop();
+        state.audio_auto_advance_armed = false;
+    }
+}
+
+bool start_music_preview_from_file(
+    DesktopController& controller,
+    UiState& state,
+    const std::string& pack_id,
+    const std::string& trailer_pack_id,
+    const std::string& title,
+    const std::string& artist,
+    const std::filesystem::path& preview_path,
+    std::string& out_error) {
+    controller.video_player().pause();
+    if (!controller.audio_player().load_file(preview_path, out_error)) {
+        return false;
+    }
+    controller.audio_player().set_preview_cap_seconds(30.0F);
+    if (!controller.audio_player().play()) {
+        out_error = "Failed to start 30s music preview";
+        return false;
+    }
+    state.audio_auto_advance_armed = false;
+    state.active_music_preview_pack_id = pack_id;
+    state.active_music_preview_trailer_id = trailer_pack_id;
+    state.now_playing_pack_id = pack_id;
+    state.now_playing_pack_title = title.empty() ? "Music Preview (30s)" : (title + " (30s Preview)");
+    state.now_playing_artist = artist;
+    state.now_playing_is_video = false;
+    return true;
+}
+
+void toggle_music_preview_for_pack(
+    DesktopController& controller,
+    UiState& state,
+    const OnlineStoreEntry& st,
+    const OnlinePackEntry& pk) {
+    if (state.active_music_preview_pack_id == pk.pack_id) {
+        stop_active_music_preview(controller, state);
+        return;
+    }
+
+    stop_active_music_preview(controller, state);
+    state.buyer_feedback.clear();
+    state.buyer_feedback_error = false;
+
+    const std::string artist_lbl = !pk.artist.empty() ? pk.artist : st.store_name;
+    const std::filesystem::path cached =
+        controller.find_local_preview_file(pk.pack_id, pk.trailer_pack_id, false);
+    if (!cached.empty()) {
+        std::string err;
+        if (!start_music_preview_from_file(
+                controller, state, pk.pack_id, pk.trailer_pack_id, pk.title, artist_lbl, cached, err)) {
+            state.buyer_feedback_error = true;
+            state.buyer_feedback = err;
+            controller.push_toast("error", "Music Preview Error", err, 6.0F);
+        }
+        return;
+    }
+
+    if (pk.trailer_pack_id.empty()) {
+        const std::string msg = "No 30s audio preview is available for this pack.";
+        state.buyer_feedback_error = true;
+        state.buyer_feedback = msg;
+        controller.push_toast("error", "Preview Unavailable", msg, 5.0F);
+        return;
+    }
+
+    std::string err;
+    const bool started = controller.start_trailer_pull(
+        st.seller_id,
+        pk.trailer_pack_id,
+        pk.title + " (30s Preview)",
+        err);
+    if (started) {
+        state.pending_preview_pack_id = pk.trailer_pack_id;
+        state.pending_preview_parent_pack_id = pk.pack_id;
+        state.pending_preview_title = pk.title;
+        state.pending_preview_artist = artist_lbl;
+        state.pending_preview_is_video = false;
+    } else {
+        state.buyer_feedback_error = true;
+        state.buyer_feedback = err;
+        controller.push_toast("error", "Music Preview Error", err, 6.0F);
+    }
+}
+
+void render_music_preview_progress_bar(
+    const DesktopController& controller,
+    const UiState& state,
+    const OnlinePackEntry& pk,
+    float bar_w,
+    float bar_h) {
+    const PullProgressState pull = controller.pull_progress();
+    const bool is_loading_this =
+        pull.active &&
+        !state.pending_preview_pack_id.empty() &&
+        state.pending_preview_parent_pack_id == pk.pack_id;
+    const bool is_active_this = (state.active_music_preview_pack_id == pk.pack_id);
+
+    float frac = 0.0F;
+    char overlay[48] = "00:00 / 00:30";
+    if (is_loading_this) {
+        frac = (pull.chunks_total > 0U)
+            ? std::clamp(static_cast<float>(pull.chunks_done) / static_cast<float>(pull.chunks_total), 0.0F, 1.0F)
+            : 0.25F;
+        std::snprintf(overlay, sizeof(overlay), "Loading preview...");
+    } else if (is_active_this) {
+        const PlaybackStatus a_st = controller.audio_player().status();
+        const float cap_len = (a_st.length_seconds > 0.05F)
+            ? std::min(30.0F, a_st.length_seconds)
+            : 30.0F;
+        const float cur = std::clamp(a_st.cursor_seconds, 0.0F, cap_len);
+        frac = std::clamp(cur / std::max(0.1F, cap_len), 0.0F, 1.0F);
+        const std::string cur_s = format_mm_ss(cur);
+        const std::string len_s = format_mm_ss(cap_len);
+        std::snprintf(overlay, sizeof(overlay), "%s / %s", cur_s.c_str(), len_s.c_str());
+    }
+
+    ImGui::PushStyleColor(
+        ImGuiCol_PlotHistogram,
+        is_active_this ? ImVec4(0.16F, 0.72F, 0.42F, 1.0F) : ImVec4(0.23F, 0.51F, 0.96F, 0.85F));
+    ImGui::ProgressBar(frac, ImVec2(bar_w, bar_h), overlay);
+    ImGui::PopStyleColor();
+}
+
 bool load_video_with_sidecars(
     DesktopController& controller,
     UiState& state,
     const LibraryTrack& tr,
-    std::string& out_error) {
-    state.audio_auto_advance_armed = false;
-    controller.audio_player().stop();
-    if (!controller.video_player().load_file(tr.full_path, out_error)) {
+    std::string& out_error,
+    double preview_cap_sec = 0.0) {
+    std::error_code ec;
+    if (tr.full_path.empty() || !std::filesystem::exists(tr.full_path, ec) ||
+        !std::filesystem::is_regular_file(tr.full_path, ec)) {
+        out_error = "Video file does not exist: " + tr.full_path.string();
         return false;
     }
-    controller.video_player().set_preview_cap_seconds(0.0);
+
+    state.audio_auto_advance_armed = false;
+    state.active_music_preview_pack_id.clear();
+    state.active_music_preview_trailer_id.clear();
+    controller.audio_player().stop();
+
     state.video_frame_serial = 0;
+    state.textures.clear_video_texture();
     state.video_pane_open = true;
     state.video_hud_last_activity = std::chrono::steady_clock::now();
     state.video_hud_alpha = 1.0F;
@@ -470,7 +612,7 @@ bool load_video_with_sidecars(
         }
     }
 
-    (void)controller.video_player().play();
+    controller.video_player().load_file_async(tr.full_path, preview_cap_sec, true);
     state.now_playing_pack_id = tr.pack_id;
     state.now_playing_pack_title = tr.pack_title.empty() ? short_uuid(tr.pack_id) : tr.pack_title;
     state.now_playing_artist = tr.artist;
@@ -622,6 +764,7 @@ bool sidebar_nav_button(
     const char* label,
     bool active,
     void (*draw_icon)(ImDrawList*, ImVec2, float, ImU32),
+    float scale = 1.0F,
     ImU32 badge_dot_col = 0,
     const char* right_badge = nullptr) {
     ImGui::PushID(id);
@@ -635,35 +778,62 @@ bool sidebar_nav_button(
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.18F, 0.21F, 0.27F, 1.0F));
     }
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0F, 0.5F));
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const float btn_h = 38.0F;
-    const std::string padded = std::string("       ") + label;
-    const bool clicked = ImGui::Button(padded.c_str(), ImVec2(-FLT_MIN, btn_h));
+    const float btn_h = 42.0F * scale;
+    const bool clicked = ImGui::Button("##nav_btn", ImVec2(-FLT_MIN, btn_h));
     const ImVec2 max_pt = ImGui::GetItemRectMax();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (active) {
         dl->AddRectFilled(
-            ImVec2(pos.x, pos.y + 6.0F),
-            ImVec2(pos.x + 3.5F, pos.y + btn_h - 6.0F),
+            ImVec2(pos.x, pos.y + 7.0F * scale),
+            ImVec2(pos.x + 3.5F * scale, pos.y + btn_h - 7.0F * scale),
             kColBlue,
             2.0F);
     }
     if (draw_icon != nullptr) {
-        draw_icon(dl, ImVec2(pos.x + 12.0F, pos.y + (btn_h - 18.0F) * 0.5F), 18.0F, active ? kColWhite : kColMuted);
+        const float icon_sz = 18.0F * scale;
+        draw_icon(
+            dl,
+            ImVec2(pos.x + 14.0F * scale, pos.y + (btn_h - icon_sz) * 0.5F),
+            icon_sz,
+            active ? kColWhite : kColMuted);
     }
+
+    float right_reserved = 14.0F * scale;
     if (badge_dot_col != 0U) {
-        icons::draw_status_dot(dl, ImVec2(max_pt.x - 14.0F, pos.y + btn_h * 0.5F), 4.5F, badge_dot_col);
+        icons::draw_status_dot(
+            dl,
+            ImVec2(max_pt.x - 14.0F * scale, pos.y + btn_h * 0.5F),
+            4.5F * scale,
+            badge_dot_col);
+        right_reserved = 26.0F * scale;
     } else if (right_badge != nullptr && right_badge[0] != '\0') {
         const ImVec2 bsz = ImGui::CalcTextSize(right_badge);
         dl->AddText(
-            ImVec2(max_pt.x - bsz.x - 12.0F, pos.y + (btn_h - bsz.y) * 0.5F),
+            ImVec2(max_pt.x - bsz.x - 12.0F * scale, pos.y + (btn_h - bsz.y) * 0.5F),
             active ? kColWhite : kColMuted,
             right_badge);
+        right_reserved = bsz.x + 22.0F * scale;
     }
 
-    ImGui::PopStyleVar();
+    const ImVec2 txt_sz = ImGui::CalcTextSize(label);
+    const ImVec2 txt_pos(pos.x + 42.0F * scale, pos.y + (btn_h - txt_sz.y) * 0.5F);
+    const ImVec4 clip_rect(
+        txt_pos.x,
+        pos.y,
+        std::max(txt_pos.x + 10.0F, max_pt.x - right_reserved),
+        pos.y + btn_h);
+    dl->AddText(
+        ImGui::GetFont(),
+        ImGui::GetFontSize(),
+        txt_pos,
+        active ? kColWhite : kColMuted,
+        label,
+        nullptr,
+        0.0F,
+        &clip_rect);
+
     ImGui::PopStyleColor(3);
     ImGui::PopID();
     return clicked;
@@ -1084,21 +1254,23 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
     const bool store_open = controller.is_store_open();
     const RelayStats rs = controller.relay_stats();
     const auto tracks = controller.library_tracks();
+    const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
 
     if (state.copy_id_feedback_timer > 0.0F) {
         state.copy_id_feedback_timer = std::max(0.0F, state.copy_id_feedback_timer - ImGui::GetIO().DeltaTime);
     }
 
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0F * scale, 18.0F * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0F * scale, 10.0F * scale));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055F, 0.063F, 0.078F, 1.0F));
     ImGui::BeginChild("##left_sidebar", ImVec2(sidebar_w, avail_h), ImGuiChildFlags_Borders);
 
     // Brand Header
     {
-        const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
-        const float icon_sz = 38.0F * scale;
+        const float icon_sz = 40.0F * scale;
         if (state.brand_icon_tex != 0) {
             ImGui::Image(state.brand_icon_tex, ImVec2(icon_sz, icon_sz));
-            ImGui::SameLine(0.0F, 10.0F * scale);
+            ImGui::SameLine(0.0F, 12.0F * scale);
         }
         ImGui::BeginGroup();
         {
@@ -1121,11 +1293,17 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
         }
         ImGui::EndGroup();
     }
-    ImGui::Spacing();
     ImGui::TextColored(kVecMuted, "Profile: %s", cfg.profile_name.c_str());
-    ImGui::Spacing();
+
+    ImGui::Separator();
+    {
+        ScopedFont sf(state.fonts.caption);
+        ImGui::TextColored(kVecMuted, "ACCOUNT");
+    }
 
     // Account & Wallet Card
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0F * scale, 12.0F * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0F * scale, 6.0F * scale));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.094F, 0.106F, 0.137F, 1.0F));
     ImGui::BeginChild("##sidebar_wallet", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
     ImGui::Text("%s", cfg.user_handle.c_str());
@@ -1134,7 +1312,6 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
         const char* role_tag = store_open ? "SELLER LIVE" : (rs.enabled ? "RELAY ACTIVE" : "BUYER");
         ImGui::TextColored(store_open ? kVecGreen : (rs.enabled ? kVecAmber : kVecBlue), "%s", role_tag);
     }
-    ImGui::Spacing();
     {
         ScopedFont hf(state.fonts.header);
         ImGui::TextColored(kVecGreen, "%s", format_usd_cents(bal.wallet_balance_cents).c_str());
@@ -1153,17 +1330,21 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
     }
     ImGui::EndChild();
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 
-    ImGui::Spacing();
     ImGui::Separator();
-    ImGui::Spacing();
+    {
+        ScopedFont sf(state.fonts.caption);
+        ImGui::TextColored(kVecMuted, "DISCOVER");
+    }
 
     // Main Navigation
     if (sidebar_nav_button(
             "nav_store",
             "Storefront",
             state.active_tab == ActiveTab::Storefront && state.buyer_filter == BuyerMediaFilter::All,
-            icons::draw_store_icon)) {
+            icons::draw_store_icon,
+            scale)) {
         state.active_tab = ActiveTab::Storefront;
         state.buyer_filter = BuyerMediaFilter::All;
         state.selected_detail_pack_id.clear();
@@ -1172,7 +1353,8 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
             "nav_music",
             "Music",
             state.active_tab == ActiveTab::Storefront && state.buyer_filter == BuyerMediaFilter::Music,
-            icons::draw_music_icon)) {
+            icons::draw_music_icon,
+            scale)) {
         state.active_tab = ActiveTab::Storefront;
         state.buyer_filter = BuyerMediaFilter::Music;
         state.selected_detail_pack_id.clear();
@@ -1181,7 +1363,9 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
             "nav_movies",
             "Movies",
             state.active_tab == ActiveTab::Storefront && state.buyer_filter == BuyerMediaFilter::Movies,
-            icons::draw_movie_icon)) {
+            icons::draw_movie_icon,
+            scale)) {
+        stop_active_music_preview(controller, state);
         state.active_tab = ActiveTab::Storefront;
         state.buyer_filter = BuyerMediaFilter::Movies;
         state.selected_detail_pack_id.clear();
@@ -1196,28 +1380,36 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
             "My Library",
             state.active_tab == ActiveTab::MyLibrary,
             icons::draw_library_icon,
+            scale,
             0U,
             lib_badge)) {
+        stop_active_music_preview(controller, state);
         state.active_tab = ActiveTab::MyLibrary;
     }
 
-    ImGui::Spacing();
     ImGui::Separator();
-    ImGui::Spacing();
+    {
+        ScopedFont sf(state.fonts.caption);
+        ImGui::TextColored(kVecMuted, "CREATOR TOOLS");
+    }
 
     if (sidebar_nav_button(
             "nav_creator",
             "Creator Studio",
             state.active_tab == ActiveTab::CreatorStudio,
             icons::draw_upload_icon,
+            scale,
             store_open ? kColGreen : 0U)) {
+        stop_active_music_preview(controller, state);
         state.active_tab = ActiveTab::CreatorStudio;
     }
     if (sidebar_nav_button(
             "nav_ledger",
             "Sales & Invoices",
             state.active_tab == ActiveTab::SalesInvoices,
-            icons::draw_ledger_icon)) {
+            icons::draw_ledger_icon,
+            scale)) {
+        stop_active_music_preview(controller, state);
         state.active_tab = ActiveTab::SalesInvoices;
         std::string err;
         (void)controller.refresh_sales_and_invoices_now(err);
@@ -1227,27 +1419,30 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
             "Relay Mode",
             state.active_tab == ActiveTab::Relay,
             icons::draw_relay_icon,
+            scale,
             rs.enabled ? kColAmber : 0U)) {
+        stop_active_music_preview(controller, state);
         state.active_tab = ActiveTab::Relay;
     }
     if (sidebar_nav_button(
             "nav_inspect",
             "Watermark Check",
             state.active_tab == ActiveTab::Inspector,
-            icons::draw_shield_icon)) {
+            icons::draw_shield_icon,
+            scale)) {
+        stop_active_music_preview(controller, state);
         state.active_tab = ActiveTab::Inspector;
     }
 
     // Bottom pinned Config & Reset
-    const float footer_h = 84.0F;
+    const float footer_h = 104.0F * scale;
     const float remaining_y = ImGui::GetContentRegionAvail().y - footer_h;
     if (remaining_y > 0.0F) {
         ImGui::Dummy(ImVec2(0.0F, remaining_y));
     }
     ImGui::Separator();
-    ImGui::Spacing();
 
-    if (sidebar_nav_button("nav_config", "Config", state.show_settings_popup, icons::draw_settings_icon)) {
+    if (sidebar_nav_button("nav_config", "Config", state.show_settings_popup, icons::draw_settings_icon, scale)) {
         sync_ui_buffers_from_controller(state, controller);
         state.settings_feedback.clear();
         state.settings_feedback_error = false;
@@ -1256,7 +1451,8 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
     }
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45F, 0.14F, 0.14F, 0.85F));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.62F, 0.19F, 0.19F, 1.0F));
-    if (ImGui::Button("Reset Profile", ImVec2(-FLT_MIN, 30.0F))) {
+    if (ImGui::Button("Reset Profile", ImVec2(-FLT_MIN, 34.0F * scale))) {
+        stop_active_music_preview(controller, state);
         std::string reset_err;
         if (controller.reset_profile(reset_err)) {
             sync_ui_buffers_from_controller(state, controller);
@@ -1277,6 +1473,7 @@ void render_sidebar(DesktopController& controller, UiState& state, float sidebar
 
     ImGui::EndChild();
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 void render_pull_progress_banner(DesktopController& controller, UiState& state) {
@@ -1336,6 +1533,7 @@ void render_store_detail_view(
     const auto& owned_tracks = own.local_tracks;
 
     if (ImGui::Button("<- Back to Storefront", ImVec2(170.0F, 32.0F))) {
+        stop_active_music_preview(controller, state);
         state.selected_detail_pack_id.clear();
         state.selected_detail_store_id.clear();
         return;
@@ -1390,6 +1588,7 @@ void render_store_detail_view(
                 ScopedFont sf(state.fonts.caption);
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15F, 0.21F, 0.31F, 1.0F));
                 if (ImGui::SmallButton(pk.tags[ti].c_str())) {
+                    stop_active_music_preview(controller, state);
                     toggle_tag_filter(state.active_tag_filters, pk.tags[ti]);
                     state.selected_detail_pack_id.clear();
                 }
@@ -1441,23 +1640,52 @@ void render_store_detail_view(
             ImGui::PopStyleColor(2);
             if (!pk.trailer_pack_id.empty()) {
                 ImGui::SameLine(0.0F, 10.0F);
-                const char* prev_lbl = is_movie ? "Watch Trailer (60s)" : "Preview (30s)";
-                if (ImGui::Button(prev_lbl, ImVec2(165.0F, 36.0F))) {
-                    std::string err;
-                    const bool started = controller.start_trailer_pull(
-                        st.seller_id,
-                        pk.trailer_pack_id,
-                        pk.title + (is_movie ? " (Trailer)" : " (30s Preview)"),
-                        err);
-                    state.buyer_feedback_error = !started;
-                    state.buyer_feedback = started ? std::string{} : err;
-                    if (started) {
-                        state.pending_preview_pack_id = pk.trailer_pack_id;
-                        state.pending_preview_is_video = is_movie;
+                if (is_movie) {
+                    if (ImGui::Button("Watch Trailer (60s)", ImVec2(165.0F, 36.0F))) {
+                        std::string err;
+                        const bool started = controller.start_trailer_pull(
+                            st.seller_id,
+                            pk.trailer_pack_id,
+                            pk.title + " (Trailer)",
+                            err);
+                        state.buyer_feedback_error = !started;
+                        state.buyer_feedback = started ? std::string{} : err;
+                        if (started) {
+                            state.pending_preview_pack_id = pk.trailer_pack_id;
+                            state.pending_preview_parent_pack_id = pk.pack_id;
+                            state.pending_preview_title = pk.title;
+                            state.pending_preview_artist = !pk.artist.empty() ? pk.artist : st.store_name;
+                            state.pending_preview_is_video = true;
+                        } else {
+                            controller.push_toast("error", "Trailer Pull Failed", err, 6.0F);
+                        }
+                    }
+                } else {
+                    const bool is_playing_prev = (state.active_music_preview_pack_id == pk.pack_id);
+                    const bool is_loading_prev =
+                        pull.active && state.pending_preview_parent_pack_id == pk.pack_id;
+                    ImGui::EndDisabled();
+                    ImGui::BeginDisabled(is_loading_prev || (pull.active && !is_playing_prev));
+                    if (is_playing_prev) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75F, 0.24F, 0.20F, 1.0F));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.30F, 0.24F, 1.0F));
+                    }
+                    const char* prev_lbl = is_loading_prev
+                        ? "Loading..."
+                        : (is_playing_prev ? "Stop Preview" : "Preview (30s)");
+                    if (ImGui::Button(prev_lbl, ImVec2(165.0F, 36.0F))) {
+                        toggle_music_preview_for_pack(controller, state, st, pk);
+                    }
+                    if (is_playing_prev) {
+                        ImGui::PopStyleColor(2);
                     }
                 }
             }
             ImGui::EndDisabled();
+            if (!is_movie && !pk.trailer_pack_id.empty()) {
+                ImGui::Spacing();
+                render_music_preview_progress_bar(controller, state, pk, 340.0F, 14.0F);
+            }
         }
         ImGui::EndTable();
     }
@@ -1835,13 +2063,14 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
 
                 ImGui::PushID(pk.pack_id.c_str());
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.102F, 0.114F, 0.141F, 1.0F));
-                ImGui::BeginChild("##pack_card", ImVec2(card_w - 2.0F, 368.0F), ImGuiChildFlags_Borders);
+                ImGui::BeginChild("##pack_card", ImVec2(card_w - 2.0F, 404.0F), ImGuiChildFlags_Borders);
 
                 const float inner_w = ImGui::GetContentRegionAvail().x;
                 const float art_h = 128.0F;
                 const ImTextureID cover_tex = state.textures.get_or_load_b64("pack_" + pk.pack_id, pk.cover_art_b64);
                 draw_cover_art_box(cover_tex, inner_w, art_h, is_movie, 6.0F);
                 if (ImGui::IsItemClicked()) {
+                    stop_active_music_preview(controller, state);
                     state.selected_detail_store_id = st.store_id;
                     state.selected_detail_pack_id = pk.pack_id;
                 }
@@ -1862,6 +2091,7 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 {
                     ScopedFont hf(state.fonts.header);
                     if (ImGui::Selectable(pk.title.c_str(), false, ImGuiSelectableFlags_None, ImVec2(inner_w, 24.0F))) {
+                        stop_active_music_preview(controller, state);
                         state.selected_detail_store_id = st.store_id;
                         state.selected_detail_pack_id = pk.pack_id;
                     }
@@ -1902,9 +2132,15 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 }
 
                 // Bottom action row pinned cleanly (Ownership-aware: NEVER show Buy when owned)
-                const float rem_h = ImGui::GetContentRegionAvail().y - 34.0F;
+                const bool show_music_prev_bar = !own.is_owned && !is_movie && !pk.trailer_pack_id.empty();
+                const float bottom_block_h = show_music_prev_bar ? 52.0F : 34.0F;
+                const float rem_h = ImGui::GetContentRegionAvail().y - bottom_block_h;
                 if (rem_h > 0.0F) {
                     ImGui::Dummy(ImVec2(0.0F, rem_h));
+                }
+
+                if (show_music_prev_bar) {
+                    render_music_preview_progress_bar(controller, state, pk, -FLT_MIN, 12.0F);
                 }
 
                 if (own.is_owned) {
@@ -1935,36 +2171,65 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                         set_redownload_tooltip(own);
                     }
                 } else {
-                    ImGui::BeginDisabled(pull.active);
                     if (!pk.trailer_pack_id.empty()) {
-                        const char* prev_lbl = is_movie ? "Trailer (60s)" : "Preview (30s)";
-                        if (ImGui::Button(prev_lbl, ImVec2(104.0F, 30.0F))) {
-                            std::string err;
-                            const bool started = controller.start_trailer_pull(
-                                st.seller_id,
-                                pk.trailer_pack_id,
-                                pk.title + (is_movie ? " (Trailer)" : " (30s Preview)"),
-                                err);
-                            state.buyer_feedback_error = !started;
-                            state.buyer_feedback = started ? std::string{} : err;
-                            if (started) {
-                                state.pending_preview_pack_id = pk.trailer_pack_id;
-                                state.pending_preview_is_video = is_movie;
+                        if (is_movie) {
+                            ImGui::BeginDisabled(pull.active);
+                            if (ImGui::Button("Trailer (60s)", ImVec2(108.0F, 30.0F))) {
+                                std::string err;
+                                const bool started = controller.start_trailer_pull(
+                                    st.seller_id,
+                                    pk.trailer_pack_id,
+                                    pk.title + " (Trailer)",
+                                    err);
+                                state.buyer_feedback_error = !started;
+                                state.buyer_feedback = started ? std::string{} : err;
+                                if (started) {
+                                    state.pending_preview_pack_id = pk.trailer_pack_id;
+                                    state.pending_preview_parent_pack_id = pk.pack_id;
+                                    state.pending_preview_title = pk.title;
+                                    state.pending_preview_artist = !pk.artist.empty() ? pk.artist : st.store_name;
+                                    state.pending_preview_is_video = true;
+                                } else {
+                                    controller.push_toast("error", "Trailer Pull Failed", err, 6.0F);
+                                }
                             }
+                            ImGui::EndDisabled();
+                        } else {
+                            const bool is_playing_prev = (state.active_music_preview_pack_id == pk.pack_id);
+                            const bool is_loading_prev =
+                                pull.active && state.pending_preview_parent_pack_id == pk.pack_id;
+                            ImGui::BeginDisabled(is_loading_prev || (pull.active && !is_playing_prev));
+                            if (is_playing_prev) {
+                                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75F, 0.24F, 0.20F, 1.0F));
+                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.30F, 0.24F, 1.0F));
+                            }
+                            const char* prev_lbl = is_loading_prev
+                                ? "Loading..."
+                                : (is_playing_prev ? "Stop Preview" : "Preview (30s)");
+                            if (ImGui::Button(prev_lbl, ImVec2(114.0F, 30.0F))) {
+                                toggle_music_preview_for_pack(controller, state, st, pk);
+                            }
+                            if (is_playing_prev) {
+                                ImGui::PopStyleColor(2);
+                            }
+                            ImGui::EndDisabled();
                         }
                         ImGui::SameLine(0.0F, 6.0F);
                     } else {
                         if (ImGui::Button("Tracks", ImVec2(66.0F, 30.0F))) {
+                            stop_active_music_preview(controller, state);
                             state.selected_detail_store_id = st.store_id;
                             state.selected_detail_pack_id = pk.pack_id;
                         }
                         ImGui::SameLine(0.0F, 6.0F);
                     }
 
+                    ImGui::BeginDisabled(pull.active);
                     const std::string buy_txt = "Buy " + format_usd_cents(pk.price_cents);
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13F, 0.60F, 0.34F, 1.0F));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16F, 0.72F, 0.42F, 1.0F));
                     if (ImGui::Button(buy_txt.c_str(), ImVec2(-FLT_MIN, 30.0F))) {
+                        stop_active_music_preview(controller, state);
                         std::string err;
                         state.buyer_feedback_error = !controller.start_buy_and_pull(
                             st.seller_id, pk.pack_id, pk.price_cents, err, pk.title);
@@ -2427,6 +2692,8 @@ void render_video_canvas_with_hud(
                 set_video_fullscreen(hwnd, state, false);
                 state.video_theater_mode = false;
                 controller.video_player().unload();
+                state.textures.clear_video_texture();
+                state.video_frame_serial = 0;
                 state.video_pane_open = false;
             }
         }
@@ -3265,11 +3532,32 @@ void render_seller_view(HWND hwnd, DesktopController& controller, UiState& state
             ImGui::TextColored(kVecRed, "Select 1 to 5 tags before publishing.");
         }
 
+        const MountProgressState mount = controller.mount_progress();
+        if (state.mount_was_active && !mount.active) {
+            if (mount.succeeded) {
+                state.seller_feedback_error = false;
+                state.seller_feedback = (mount.media_type == "MOVIE")
+                    ? "Movie + 60s-capped Trailer mounted & published."
+                    : "Music pack + 30s preview mounted & published.";
+                copy_to_buf(state.pack_id_buf.data(), state.pack_id_buf.size(), DesktopController::generate_uuid_v4());
+                state.scanned_folder_preview.clear();
+            } else if (mount.cancelled) {
+                state.seller_feedback_error = false;
+                state.seller_feedback = "Pack mount cancelled.";
+            } else if (mount.failed) {
+                state.seller_feedback_error = true;
+                state.seller_feedback = mount.error_message.empty() ? "Pack mount failed." : mount.error_message;
+            }
+        }
+        state.mount_was_active = mount.active;
+
         ImGui::Spacing();
-        const bool publish_disabled = state.creator_tags.empty() || state.creator_tags.size() > 5U ||
+        const bool publish_disabled = mount.active || state.creator_tags.empty() || state.creator_tags.size() > 5U ||
             (is_movie && state.trailer_path_buf[0] == '\0');
         ImGui::BeginDisabled(publish_disabled);
-        if (ImGui::Button("Mount Pack", ImVec2(std::min(190.0F, ImGui::GetContentRegionAvail().x), 34.0F))) {
+        if (ImGui::Button(
+                mount.active ? "Processing..." : "Mount Pack",
+                ImVec2(std::min(190.0F, ImGui::GetContentRegionAvail().x), 34.0F))) {
             const auto price_cents = static_cast<std::int64_t>(std::llround(static_cast<double>(state.price_usd) * 100.0));
             std::string preview_rel;
             if (!is_movie && !state.scanned_folder_preview.empty()) {
@@ -3280,7 +3568,7 @@ void render_seller_view(HWND hwnd, DesktopController& controller, UiState& state
                 preview_rel = state.scanned_folder_preview[static_cast<std::size_t>(idx)].relative_path;
             }
             std::string err;
-            const bool ok = controller.seller_mount_pack(
+            const bool started = controller.start_seller_mount_pack_async(
                 SellerMountPackRequest{
                     .pack_id = state.pack_id_buf.data(),
                     .folder_path = std::filesystem::path(state.folder_path_buf.data()),
@@ -3295,18 +3583,27 @@ void render_seller_view(HWND hwnd, DesktopController& controller, UiState& state
                     .preview_track_rel_path = std::move(preview_rel),
                 },
                 err);
-            state.seller_feedback_error = !ok;
-            if (ok) {
-                state.seller_feedback = is_movie
-                    ? "Movie + 60s-capped Trailer mounted & published."
-                    : "Music pack + 30s preview mounted & published.";
-                copy_to_buf(state.pack_id_buf.data(), state.pack_id_buf.size(), DesktopController::generate_uuid_v4());
-                state.scanned_folder_preview.clear();
-            } else {
+            if (!started) {
+                state.seller_feedback_error = true;
                 state.seller_feedback = err;
+                controller.push_toast("error", "Mount Failed", err, 6.0F);
+            } else {
+                state.mount_was_active = true;
+                state.seller_feedback_error = false;
+                state.seller_feedback = "Processing media & preview in background...";
             }
         }
         ImGui::EndDisabled();
+
+        if (mount.active) {
+            ImGui::SameLine(0.0F, 10.0F);
+            ImGui::BeginDisabled(mount.cancelling);
+            if (ImGui::Button("Cancel", ImVec2(90.0F, 34.0F))) {
+                controller.cancel_seller_mount();
+            }
+            ImGui::EndDisabled();
+            ImGui::TextColored(kVecAmber, "%s", mount.stage_message.c_str());
+        }
 
         if (!state.seller_feedback.empty()) {
             ImGui::Spacing();
@@ -4097,18 +4394,42 @@ void shutdown_ui_state(UiState& state) {
 }
 
 void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
+    // Surface async video decode/load errors as visible UI toasts
+    {
+        std::string vid_err;
+        if (controller.video_player().consume_last_error(vid_err)) {
+            controller.push_toast("error", "Video Preview Error", vid_err, 8.0F);
+            if (state.video_fullscreen) {
+                set_video_fullscreen(hwnd, state, false);
+            }
+            state.video_pane_open = false;
+            state.video_theater_mode = false;
+            state.textures.clear_video_texture();
+            state.video_frame_serial = 0;
+            state.library_feedback_error = true;
+            state.library_feedback = vid_err;
+            state.buyer_feedback_error = true;
+            state.buyer_feedback = vid_err;
+        }
+    }
+
+    // Auto-stop active 30s music preview when it reaches 30.0s or ends
+    if (!state.active_music_preview_pack_id.empty()) {
+        const PlaybackStatus a_st = controller.audio_player().status();
+        if (!a_st.loaded || (!a_st.playing && !a_st.paused) || a_st.at_end || a_st.cursor_seconds >= 30.0F) {
+            stop_active_music_preview(controller, state);
+        }
+    }
+
     // Auto-audition pulled 30s Music / 60s Movie previews with secondary playback cap
     if (!state.pending_preview_pack_id.empty()) {
         const PullProgressState pull = controller.pull_progress();
         if (!pull.active && pull.pack_id == state.pending_preview_pack_id) {
             if (pull.succeeded) {
-                std::filesystem::path preview_path;
-                for (const auto& lt : controller.library_tracks()) {
-                    if (lt.pack_id == state.pending_preview_pack_id) {
-                        preview_path = lt.full_path;
-                        break;
-                    }
-                }
+                std::filesystem::path preview_path = controller.find_local_preview_file(
+                    state.pending_preview_parent_pack_id,
+                    state.pending_preview_pack_id,
+                    state.pending_preview_is_video);
                 if (preview_path.empty() && !pull.final_path.empty()) {
                     preview_path = std::filesystem::path(pull.final_path);
                 }
@@ -4118,25 +4439,51 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
                         LibraryTrack dummy_tr{};
                         dummy_tr.pack_id = state.pending_preview_pack_id;
                         dummy_tr.full_path = preview_path;
-                        dummy_tr.pack_title = "Trailer Preview (60s cap)";
+                        dummy_tr.pack_title = state.pending_preview_title.empty()
+                            ? "Trailer Preview (60s cap)"
+                            : (state.pending_preview_title + " (Trailer)");
+                        dummy_tr.artist = state.pending_preview_artist;
                         dummy_tr.is_video = true;
-                        if (load_video_with_sidecars(controller, state, dummy_tr, err)) {
-                            controller.video_player().set_preview_cap_seconds(60.0);
+                        if (load_video_with_sidecars(controller, state, dummy_tr, err, 60.0)) {
+                            state.video_theater_mode = true;
+                        } else {
+                            controller.push_toast("error", "Video Preview Error", err, 8.0F);
                         }
                     } else {
-                        LibraryTrack dummy_tr{};
-                        dummy_tr.pack_id = state.pending_preview_pack_id;
-                        dummy_tr.full_path = preview_path;
-                        dummy_tr.pack_title = "Music Preview (30s cap)";
-                        dummy_tr.is_video = false;
-                        if (start_audio_track(controller, state, dummy_tr, err)) {
-                            controller.audio_player().set_preview_cap_seconds(30.0F);
-                            state.audio_auto_advance_armed = false;
+                        const std::string target_pack_id = !state.pending_preview_parent_pack_id.empty()
+                            ? state.pending_preview_parent_pack_id
+                            : state.pending_preview_pack_id;
+                        if (!start_music_preview_from_file(
+                                controller,
+                                state,
+                                target_pack_id,
+                                state.pending_preview_pack_id,
+                                state.pending_preview_title,
+                                state.pending_preview_artist,
+                                preview_path,
+                                err)) {
+                            controller.push_toast("error", "Music Preview Error", err, 6.0F);
                         }
                     }
+                } else {
+                    controller.push_toast(
+                        "error",
+                        "Preview Unavailable",
+                        "Preview file was pulled but no playable media file was found.",
+                        6.0F);
                 }
+            } else if (pull.failed) {
+                const std::string msg = pull.status_message.empty()
+                    ? "Failed to pull preview from seeder."
+                    : pull.status_message;
+                state.buyer_feedback_error = true;
+                state.buyer_feedback = msg;
+                controller.push_toast("error", "Preview Failed", msg, 7.0F);
             }
             state.pending_preview_pack_id.clear();
+            state.pending_preview_parent_pack_id.clear();
+            state.pending_preview_title.clear();
+            state.pending_preview_artist.clear();
         }
     }
 
@@ -4213,7 +4560,8 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
     const float now_playing_h = 80.0F;
     const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
     const float workspace_h = std::max(260.0F, ImGui::GetContentRegionAvail().y - now_playing_h - spacing_y);
-    const float sidebar_w = 232.0F;
+    const float ui_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+    const float sidebar_w = std::max(264.0F, 272.0F * ui_scale);
 
     if (ImGui::BeginTable("##app_shell_split", 2, ImGuiTableFlags_SizingStretchProp, ImVec2(0.0F, workspace_h))) {
         ImGui::TableSetupColumn("sidebar", ImGuiTableColumnFlags_WidthFixed, sidebar_w);

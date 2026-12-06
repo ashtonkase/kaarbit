@@ -95,7 +95,13 @@ struct UiState {
     std::string selected_detail_store_id;
     std::string selected_detail_pack_id;
     std::string pending_preview_pack_id;
+    std::string pending_preview_parent_pack_id;
+    std::string pending_preview_title;
+    std::string pending_preview_artist;
     bool pending_preview_is_video{false};
+    std::string active_music_preview_pack_id;
+    std::string active_music_preview_trailer_id;
+    bool mount_was_active{false};
     std::string buyer_feedback;
     bool buyer_feedback_error{false};
     bool dismiss_completed_pull_bar{false};

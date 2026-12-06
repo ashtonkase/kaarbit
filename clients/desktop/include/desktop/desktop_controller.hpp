@@ -11,8 +11,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -93,6 +95,16 @@ public:
     bool seller_mount_pack(
         const SellerMountPackRequest& req,
         std::string& out_error);
+    bool start_seller_mount_pack_async(
+        const SellerMountPackRequest& req,
+        std::string& out_error);
+    void cancel_seller_mount();
+    MountProgressState mount_progress() const;
+    bool wait_for_mount_completion(std::chrono::milliseconds timeout);
+    std::filesystem::path find_local_preview_file(
+        const std::string& pack_id,
+        const std::string& trailer_pack_id,
+        bool want_video = false) const;
     bool set_store_icon(const std::filesystem::path& image_path, std::string& out_error);
     std::string store_icon_b64() const;
     bool seller_set_store_open(bool is_open, std::string& out_error);
@@ -213,7 +225,9 @@ private:
         bool write_manifest,
         bool publish_to_server,
         bool persist_after,
-        std::string& out_error);
+        std::string& out_error,
+        const std::atomic<bool>* cancel_flag = nullptr,
+        const std::function<void(std::string_view)>& on_stage = {});
 
     mutable std::mutex state_mu_;
     DesktopConfig config_;
@@ -251,6 +265,12 @@ private:
     std::condition_variable pull_cv_;
     PullProgressState pull_progress_{};
     std::thread pull_thread_;
+
+    mutable std::mutex mount_mu_;
+    std::condition_variable mount_cv_;
+    MountProgressState mount_progress_{};
+    std::atomic<bool> mount_cancel_{false};
+    std::thread mount_thread_;
 
     std::mutex poller_mu_;
     std::condition_variable poller_cv_;

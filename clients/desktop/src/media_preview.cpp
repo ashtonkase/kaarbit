@@ -1,4 +1,5 @@
 #include "desktop/media_preview.hpp"
+#include "desktop/video_player.hpp"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -27,6 +28,22 @@ extern "C" {
 namespace desktop {
 
 namespace {
+
+constexpr int kMaxVideoDimension = 16384;
+
+bool is_cancelled(const std::atomic<bool>* cancel_flag) noexcept {
+    return cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire);
+}
+
+std::string path_to_utf8(const std::filesystem::path& p) {
+    const std::u8string u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+int ffmpeg_interrupt_cb(void* opaque) noexcept {
+    const auto* cancel_flag = static_cast<const std::atomic<bool>*>(opaque);
+    return is_cancelled(cancel_flag) ? 1 : 0;
+}
 
 std::string av_err_str(int errnum) {
     char buf[AV_ERROR_MAX_STRING_SIZE]{};
@@ -113,7 +130,13 @@ bool slice_pcm_wav_with_miniaudio(
     const std::filesystem::path& source_audio_path,
     const std::filesystem::path& output_wav_path,
     double max_seconds,
-    std::string& out_error) {
+    std::string& out_error,
+    const std::atomic<bool>* cancel_flag = nullptr) {
+    if (is_cancelled(cancel_flag)) {
+        out_error = "Audio preview generation cancelled";
+        return false;
+    }
+
     ma_decoder decoder{};
     ma_decoder_config dec_cfg = ma_decoder_config_init(ma_format_s16, 0, 0);
     const std::wstring wpath = source_audio_path.wstring();
@@ -123,59 +146,84 @@ bool slice_pcm_wav_with_miniaudio(
         return false;
     }
 
-    const ma_uint32 sample_rate = decoder.outputSampleRate > 0U ? decoder.outputSampleRate : 44100U;
-    const ma_uint32 channels = decoder.outputChannels > 0U ? decoder.outputChannels : 2U;
+    const ma_uint32 sample_rate = decoder.outputSampleRate;
+    const ma_uint32 channels = decoder.outputChannels;
+    if (sample_rate < 1000U || sample_rate > 384000U || channels == 0U || channels > 16U) {
+        ma_decoder_uninit(&decoder);
+        out_error = "Unsupported audio format parameters in " + source_audio_path.string();
+        return false;
+    }
+
     const auto max_frames = static_cast<ma_uint64>(
         std::max(1.0, std::floor(max_seconds * static_cast<double>(sample_rate))));
 
     std::vector<std::int16_t> pcm;
+    ma_uint64 known_total_frames = 0;
+    ma_uint64 target_frames = max_frames;
+    if (ma_decoder_get_length_in_pcm_frames(&decoder, &known_total_frames) == MA_SUCCESS &&
+        known_total_frames > 0ULL) {
+        target_frames = std::min(known_total_frames, max_frames);
+    }
+
+    constexpr ma_uint64 kChunkFrames = 16384ULL;
+    std::vector<std::int16_t> chunk(static_cast<std::size_t>(kChunkFrames) * channels);
     ma_uint64 total_frames = 0;
-    if (ma_decoder_get_length_in_pcm_frames(&decoder, &total_frames) == MA_SUCCESS && total_frames > 0ULL) {
-        const ma_uint64 target_frames = std::min(total_frames, max_frames);
-        pcm.resize(static_cast<std::size_t>(target_frames) * channels);
+    bool cancelled = false;
+    while (total_frames < target_frames) {
+        if (is_cancelled(cancel_flag)) {
+            cancelled = true;
+            break;
+        }
+        const ma_uint64 to_read = std::min<ma_uint64>(kChunkFrames, target_frames - total_frames);
         ma_uint64 frames_read = 0;
-        (void)ma_decoder_read_pcm_frames(&decoder, pcm.data(), target_frames, &frames_read);
-        pcm.resize(static_cast<std::size_t>(frames_read) * channels);
-        total_frames = frames_read;
-    } else {
-        std::vector<std::int16_t> chunk(static_cast<std::size_t>(4096U) * channels);
-        while (total_frames < max_frames) {
-            const ma_uint64 to_read = std::min<ma_uint64>(4096ULL, max_frames - total_frames);
-            ma_uint64 frames_read = 0;
-            const ma_result rrc = ma_decoder_read_pcm_frames(&decoder, chunk.data(), to_read, &frames_read);
-            if (frames_read == 0ULL) {
-                break;
-            }
-            pcm.insert(
-                pcm.end(),
-                chunk.begin(),
-                chunk.begin() + static_cast<std::ptrdiff_t>(frames_read * channels));
-            total_frames += frames_read;
-            if (rrc != MA_SUCCESS) {
-                break;
-            }
+        const ma_result rrc = ma_decoder_read_pcm_frames(&decoder, chunk.data(), to_read, &frames_read);
+        if (frames_read == 0ULL) {
+            break;
+        }
+        pcm.insert(
+            pcm.end(),
+            chunk.begin(),
+            chunk.begin() + static_cast<std::ptrdiff_t>(frames_read * channels));
+        total_frames += frames_read;
+        if (rrc != MA_SUCCESS) {
+            break;
         }
     }
 
     ma_decoder_uninit(&decoder);
+
+    if (cancelled || is_cancelled(cancel_flag)) {
+        std::error_code rm_ec;
+        std::filesystem::remove(output_wav_path, rm_ec);
+        out_error = "Audio preview generation cancelled";
+        return false;
+    }
 
     if (total_frames == 0ULL) {
         out_error = "Audio file contained 0 decodable PCM frames: " + source_audio_path.string();
         return false;
     }
 
-    return write_pcm16_wav(
-        output_wav_path,
-        sample_rate,
-        static_cast<std::uint16_t>(channels),
-        pcm.data(),
-        total_frames,
-        out_error);
+    if (!write_pcm16_wav(
+            output_wav_path,
+            sample_rate,
+            static_cast<std::uint16_t>(channels),
+            pcm.data(),
+            total_frames,
+            out_error)) {
+        std::error_code rm_ec;
+        std::filesystem::remove(output_wav_path, rm_ec);
+        return false;
+    }
+    return true;
 }
 
 struct AvFormatInputGuard {
     AVFormatContext* ctx{nullptr};
     ~AvFormatInputGuard() {
+        reset();
+    }
+    void reset() noexcept {
         if (ctx != nullptr) {
             avformat_close_input(&ctx);
         }
@@ -185,11 +233,15 @@ struct AvFormatInputGuard {
 struct AvFormatOutputGuard {
     AVFormatContext* ctx{nullptr};
     ~AvFormatOutputGuard() {
+        reset();
+    }
+    void reset() noexcept {
         if (ctx != nullptr) {
             if (ctx->oformat != nullptr && !(ctx->oformat->flags & AVFMT_NOFILE) && ctx->pb != nullptr) {
                 avio_closep(&ctx->pb);
             }
             avformat_free_context(ctx);
+            ctx = nullptr;
         }
     }
 };
@@ -203,13 +255,57 @@ struct AvPacketGuard {
     }
 };
 
+bool open_ffmpeg_input(
+    const std::filesystem::path& input_path,
+    AvFormatInputGuard& out_guard,
+    const std::atomic<bool>* cancel_flag,
+    std::string& out_error) {
+    if (is_cancelled(cancel_flag)) {
+        out_error = "Media operation cancelled";
+        return false;
+    }
+    if (cancel_flag != nullptr) {
+        out_guard.ctx = avformat_alloc_context();
+        if (out_guard.ctx == nullptr) {
+            out_error = "avformat_alloc_context failed";
+            return false;
+        }
+        out_guard.ctx->interrupt_callback.callback = &ffmpeg_interrupt_cb;
+        out_guard.ctx->interrupt_callback.opaque = const_cast<std::atomic<bool>*>(cancel_flag);
+    }
+
+    const std::string in_utf8 = path_to_utf8(input_path);
+    int rc = avformat_open_input(&out_guard.ctx, in_utf8.c_str(), nullptr, nullptr);
+    if (rc < 0 || out_guard.ctx == nullptr) {
+        out_error = is_cancelled(cancel_flag)
+            ? "Media operation cancelled"
+            : ("avformat_open_input failed: " + av_err_str(rc));
+        return false;
+    }
+    rc = avformat_find_stream_info(out_guard.ctx, nullptr);
+    if (rc < 0) {
+        out_error = is_cancelled(cancel_flag)
+            ? "Media operation cancelled"
+            : ("avformat_find_stream_info failed: " + av_err_str(rc));
+        return false;
+    }
+    return true;
+}
+
 bool remux_stream_copy_capped(
     const std::filesystem::path& source_path,
     const std::filesystem::path& output_path,
     double max_seconds,
     bool enable_faststart,
-    std::string& out_error) {
+    bool require_video_stream,
+    std::string& out_error,
+    const std::atomic<bool>* cancel_flag = nullptr) {
     std::error_code ec;
+    if (std::filesystem::exists(output_path, ec) &&
+        std::filesystem::equivalent(source_path, output_path, ec)) {
+        out_error = "Preview output path cannot match source media path";
+        return false;
+    }
     if (output_path.has_parent_path()) {
         std::filesystem::create_directories(output_path.parent_path(), ec);
         if (ec) {
@@ -219,22 +315,18 @@ bool remux_stream_copy_capped(
     }
 
     AvFormatInputGuard in_guard{};
-    const std::string in_utf8 = source_path.string();
-    int rc = avformat_open_input(&in_guard.ctx, in_utf8.c_str(), nullptr, nullptr);
-    if (rc < 0) {
-        out_error = "avformat_open_input failed: " + av_err_str(rc);
+    if (!open_ffmpeg_input(source_path, in_guard, cancel_flag, out_error)) {
         return false;
     }
-    rc = avformat_find_stream_info(in_guard.ctx, nullptr);
-    if (rc < 0) {
-        out_error = "avformat_find_stream_info failed: " + av_err_str(rc);
+    if (in_guard.ctx == nullptr || in_guard.ctx->streams == nullptr || in_guard.ctx->nb_streams == 0U) {
+        out_error = "Media file contains no streams: " + source_path.string();
         return false;
     }
 
     AvFormatOutputGuard out_guard{};
-    const std::string out_utf8 = output_path.string();
-    rc = avformat_alloc_output_context2(&out_guard.ctx, nullptr, nullptr, out_utf8.c_str());
-    if (rc < 0 || out_guard.ctx == nullptr) {
+    const std::string out_utf8 = path_to_utf8(output_path);
+    int rc = avformat_alloc_output_context2(&out_guard.ctx, nullptr, nullptr, out_utf8.c_str());
+    if (rc < 0 || out_guard.ctx == nullptr || out_guard.ctx->oformat == nullptr) {
         out_error = "avformat_alloc_output_context2 failed: " + av_err_str(rc);
         return false;
     }
@@ -246,12 +338,29 @@ bool remux_stream_copy_capped(
 
     for (unsigned int i = 0; i < nb_streams; ++i) {
         const AVStream* in_st = in_guard.ctx->streams[i];
-        const AVMediaType mtype = in_st->codecpar->codec_type;
-        if (mtype != AVMEDIA_TYPE_VIDEO && mtype != AVMEDIA_TYPE_AUDIO && mtype != AVMEDIA_TYPE_SUBTITLE) {
+        if (in_st == nullptr || in_st->codecpar == nullptr) {
             continue;
         }
-        if (mtype == AVMEDIA_TYPE_VIDEO && primary_video_in_idx < 0) {
-            primary_video_in_idx = static_cast<int>(i);
+        if ((in_st->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+            continue;
+        }
+        const AVMediaType mtype = in_st->codecpar->codec_type;
+        if (mtype != AVMEDIA_TYPE_VIDEO && mtype != AVMEDIA_TYPE_AUDIO) {
+            continue;
+        }
+        if (mtype == AVMEDIA_TYPE_VIDEO) {
+            if (in_st->codecpar->width <= 0 ||
+                in_st->codecpar->height <= 0 ||
+                in_st->codecpar->width > kMaxVideoDimension ||
+                in_st->codecpar->height > kMaxVideoDimension) {
+                continue;
+            }
+            if (avcodec_find_decoder(in_st->codecpar->codec_id) == nullptr) {
+                continue;
+            }
+            if (primary_video_in_idx < 0) {
+                primary_video_in_idx = static_cast<int>(i);
+            }
         }
         AVStream* out_st = avformat_new_stream(out_guard.ctx, nullptr);
         if (out_st == nullptr) {
@@ -269,10 +378,23 @@ bool remux_stream_copy_capped(
         stream_map[i] = out_stream_idx++;
     }
 
+    if (require_video_stream && primary_video_in_idx < 0) {
+        out_error = "No supported decodable video stream found in " + source_path.filename().string();
+        return false;
+    }
     if (out_stream_idx == 0) {
         out_error = "No copyable media streams found in " + source_path.string();
         return false;
     }
+
+    bool output_opened = false;
+    auto cleanup_partial_output = [&]() {
+        out_guard.reset();
+        if (output_opened) {
+            std::error_code rm_ec;
+            std::filesystem::remove(output_path, rm_ec);
+        }
+    };
 
     if (!(out_guard.ctx->oformat->flags & AVFMT_NOFILE)) {
         rc = avio_open(&out_guard.ctx->pb, out_utf8.c_str(), AVIO_FLAG_WRITE);
@@ -280,6 +402,7 @@ bool remux_stream_copy_capped(
             out_error = "avio_open failed: " + av_err_str(rc);
             return false;
         }
+        output_opened = true;
     }
 
     AVDictionary* mux_opts = nullptr;
@@ -290,12 +413,14 @@ bool remux_stream_copy_capped(
     av_dict_free(&mux_opts);
     if (rc < 0) {
         out_error = "avformat_write_header failed: " + av_err_str(rc);
+        cleanup_partial_output();
         return false;
     }
 
     AvPacketGuard pkt_guard{av_packet_alloc()};
     if (pkt_guard.pkt == nullptr) {
         out_error = "av_packet_alloc failed";
+        cleanup_partial_output();
         return false;
     }
 
@@ -303,8 +428,9 @@ bool remux_stream_copy_capped(
     std::vector<int64_t> first_ts(nb_streams, 0);
     std::vector<int64_t> last_out_dts(nb_streams, AV_NOPTS_VALUE);
     std::vector<bool> stream_done(nb_streams, false);
+    std::uint64_t packets_written = 0;
 
-    while (av_read_frame(in_guard.ctx, pkt_guard.pkt) >= 0) {
+    while (!is_cancelled(cancel_flag) && av_read_frame(in_guard.ctx, pkt_guard.pkt) >= 0) {
         AVPacket* pkt = pkt_guard.pkt;
         const int in_idx = pkt->stream_index;
         if (in_idx < 0 || static_cast<unsigned int>(in_idx) >= nb_streams) {
@@ -319,6 +445,10 @@ bool remux_stream_copy_capped(
 
         const AVStream* in_st = in_guard.ctx->streams[in_idx];
         const AVStream* out_st = out_guard.ctx->streams[mapped_idx];
+        if (in_st == nullptr || out_st == nullptr || in_st->time_base.den <= 0 || out_st->time_base.den <= 0) {
+            av_packet_unref(pkt);
+            continue;
+        }
 
         const int64_t raw_ts = (pkt->dts != AV_NOPTS_VALUE) ? pkt->dts : pkt->pts;
         if (raw_ts != AV_NOPTS_VALUE) {
@@ -336,6 +466,19 @@ bool remux_stream_copy_capped(
                     break;
                 }
                 continue;
+            }
+        }
+
+        if (have_first_ts[static_cast<std::size_t>(in_idx)]) {
+            const int64_t base_ts = first_ts[static_cast<std::size_t>(in_idx)];
+            if (pkt->dts != AV_NOPTS_VALUE) {
+                pkt->dts = std::max<int64_t>(0, pkt->dts - base_ts);
+            }
+            if (pkt->pts != AV_NOPTS_VALUE) {
+                pkt->pts = std::max<int64_t>(0, pkt->pts - base_ts);
+            }
+            if (pkt->dts != AV_NOPTS_VALUE && pkt->pts != AV_NOPTS_VALUE && pkt->pts < pkt->dts) {
+                pkt->pts = pkt->dts;
             }
         }
 
@@ -358,13 +501,28 @@ bool remux_stream_copy_capped(
         av_packet_unref(pkt);
         if (rc < 0) {
             out_error = "av_interleaved_write_frame failed: " + av_err_str(rc);
+            cleanup_partial_output();
             return false;
         }
+        ++packets_written;
+    }
+
+    if (is_cancelled(cancel_flag)) {
+        out_error = "Media preview generation cancelled";
+        cleanup_partial_output();
+        return false;
+    }
+
+    if (packets_written == 0ULL) {
+        out_error = "No media packets could be written for preview";
+        cleanup_partial_output();
+        return false;
     }
 
     rc = av_write_trailer(out_guard.ctx);
     if (rc < 0) {
         out_error = "av_write_trailer failed: " + av_err_str(rc);
+        cleanup_partial_output();
         return false;
     }
 
@@ -402,29 +560,30 @@ bool probe_media_duration_seconds(
     }
 
     AvFormatInputGuard in_guard{};
-    const std::string utf8 = input_path.string();
-    int rc = avformat_open_input(&in_guard.ctx, utf8.c_str(), nullptr, nullptr);
-    if (rc < 0) {
-        out_error = "avformat_open_input failed: " + av_err_str(rc);
+    if (!open_ffmpeg_input(input_path, in_guard, nullptr, out_error)) {
         return false;
     }
-    rc = avformat_find_stream_info(in_guard.ctx, nullptr);
-    if (rc < 0) {
-        out_error = "avformat_find_stream_info failed: " + av_err_str(rc);
+    if (in_guard.ctx == nullptr) {
+        out_error = "Failed to open media format context";
         return false;
     }
 
-    if (in_guard.ctx->duration > 0) {
+    if (in_guard.ctx->duration != AV_NOPTS_VALUE && in_guard.ctx->duration > 0) {
         out_duration_sec = static_cast<double>(in_guard.ctx->duration) / static_cast<double>(AV_TIME_BASE);
         return true;
     }
 
     double max_stream_sec = 0.0;
-    for (unsigned int i = 0; i < in_guard.ctx->nb_streams; ++i) {
-        const AVStream* st = in_guard.ctx->streams[i];
-        if (st->duration > 0 && st->time_base.den > 0) {
-            const double sec = static_cast<double>(st->duration) * av_q2d(st->time_base);
-            max_stream_sec = std::max(max_stream_sec, sec);
+    if (in_guard.ctx->streams != nullptr) {
+        for (unsigned int i = 0; i < in_guard.ctx->nb_streams; ++i) {
+            const AVStream* st = in_guard.ctx->streams[i];
+            if (st != nullptr &&
+                st->duration != AV_NOPTS_VALUE &&
+                st->duration > 0 &&
+                st->time_base.den > 0) {
+                const double sec = static_cast<double>(st->duration) * av_q2d(st->time_base);
+                max_stream_sec = std::max(max_stream_sec, sec);
+            }
         }
     }
     out_duration_sec = max_stream_sec;
@@ -435,11 +594,20 @@ bool generate_music_preview_30s(
     const std::filesystem::path& source_audio_path,
     const std::filesystem::path& output_preview_path,
     std::string& out_error,
-    double max_seconds) {
+    double max_seconds,
+    const std::atomic<bool>* cancel_flag) {
+    if (is_cancelled(cancel_flag)) {
+        out_error = "Music preview generation cancelled";
+        return false;
+    }
     std::error_code ec;
     if (source_audio_path.empty() || !std::filesystem::exists(source_audio_path, ec) ||
         !std::filesystem::is_regular_file(source_audio_path, ec)) {
         out_error = "Source audio file does not exist: " + source_audio_path.string();
+        return false;
+    }
+    if (std::filesystem::file_size(source_audio_path, ec) == 0ULL) {
+        out_error = "Source audio file is empty (0 bytes): " + source_audio_path.string();
         return false;
     }
     if (max_seconds <= 0.0) {
@@ -449,16 +617,29 @@ bool generate_music_preview_30s(
     const std::string src_ext = lowercase_ext(source_audio_path);
     const std::string dst_ext = lowercase_ext(output_preview_path);
     if (src_ext == ".wav" || dst_ext == ".wav") {
-        return slice_pcm_wav_with_miniaudio(source_audio_path, output_preview_path, max_seconds, out_error);
+        return slice_pcm_wav_with_miniaudio(
+            source_audio_path, output_preview_path, max_seconds, out_error, cancel_flag);
     }
 
     std::string remux_err;
-    if (remux_stream_copy_capped(source_audio_path, output_preview_path, max_seconds, false, remux_err)) {
+    if (remux_stream_copy_capped(
+            source_audio_path,
+            output_preview_path,
+            max_seconds,
+            false,
+            false,
+            remux_err,
+            cancel_flag)) {
         return true;
+    }
+    if (is_cancelled(cancel_flag)) {
+        out_error = remux_err;
+        return false;
     }
 
     // Fallback to miniaudio PCM slice if stream copy is unsupported for this audio container.
-    return slice_pcm_wav_with_miniaudio(source_audio_path, output_preview_path, max_seconds, out_error);
+    return slice_pcm_wav_with_miniaudio(
+        source_audio_path, output_preview_path, max_seconds, out_error, cancel_flag);
 }
 
 bool trim_movie_trailer_60s(
@@ -466,24 +647,53 @@ bool trim_movie_trailer_60s(
     const std::filesystem::path& output_trailer_path,
     bool& out_was_trimmed,
     std::string& out_error,
-    double max_seconds) {
+    double max_seconds,
+    const std::atomic<bool>* cancel_flag) {
     out_was_trimmed = false;
+    if (is_cancelled(cancel_flag)) {
+        out_error = "Trailer preparation cancelled";
+        return false;
+    }
     std::error_code ec;
     if (source_video_path.empty() || !std::filesystem::exists(source_video_path, ec) ||
         !std::filesystem::is_regular_file(source_video_path, ec)) {
         out_error = "Trailer video file does not exist: " + source_video_path.string();
         return false;
     }
+    if (std::filesystem::file_size(source_video_path, ec) == 0ULL) {
+        out_error = "Trailer video file is empty (0 bytes): " + source_video_path.string();
+        return false;
+    }
+    if (std::filesystem::exists(output_trailer_path, ec) &&
+        std::filesystem::equivalent(source_video_path, output_trailer_path, ec)) {
+        out_error = "Trailer output path cannot match source video path";
+        return false;
+    }
     if (max_seconds <= 0.0) {
         max_seconds = kMaxMovieTrailerSeconds;
     }
 
-    double duration_sec = 0.0;
-    if (!probe_media_duration_seconds(source_video_path, duration_sec, out_error)) {
+    VideoMediaInfo vinfo{};
+    if (!VideoPlayer::verify_video_decodable(source_video_path, vinfo, out_error)) {
+        return false;
+    }
+    if (is_cancelled(cancel_flag)) {
+        out_error = "Trailer preparation cancelled";
         return false;
     }
 
+    double duration_sec = vinfo.duration_seconds;
+    if (duration_sec <= 0.0) {
+        if (!probe_media_duration_seconds(source_video_path, duration_sec, out_error)) {
+            return false;
+        }
+    }
+
     if (duration_sec > 0.0 && duration_sec <= max_seconds + 0.05) {
+        if (is_cancelled(cancel_flag)) {
+            out_error = "Trailer preparation cancelled";
+            return false;
+        }
         if (output_trailer_path.has_parent_path()) {
             std::filesystem::create_directories(output_trailer_path.parent_path(), ec);
         }
@@ -504,7 +714,13 @@ bool trim_movie_trailer_60s(
     const std::string ext = lowercase_ext(output_trailer_path);
     const bool use_faststart = (ext == ".mp4" || ext == ".mov" || ext == ".m4v");
     return remux_stream_copy_capped(
-        source_video_path, output_trailer_path, max_seconds, use_faststart, out_error);
+        source_video_path,
+        output_trailer_path,
+        max_seconds,
+        use_faststart,
+        true,
+        out_error,
+        cancel_flag);
 }
 
 } // namespace desktop

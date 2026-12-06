@@ -694,6 +694,11 @@ void DesktopController::disconnect() {
         pull_thread_.join();
     }
 
+    mount_cancel_.store(true, std::memory_order_release);
+    if (mount_thread_.joinable()) {
+        mount_thread_.join();
+    }
+
     audio_player_.stop();
     video_player_.unload();
 
@@ -934,6 +939,178 @@ bool DesktopController::seller_mount_pack(
     return seller_mount_pack_internal(req, true, true, true, out_error);
 }
 
+bool DesktopController::start_seller_mount_pack_async(
+    const SellerMountPackRequest& req,
+    std::string& out_error) {
+    {
+        std::lock_guard lock(mount_mu_);
+        if (mount_progress_.active) {
+            out_error = "Another pack upload / preview job is already in progress";
+            return false;
+        }
+    }
+
+    if (mount_thread_.joinable()) {
+        mount_thread_.join();
+    }
+
+    mount_cancel_.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(mount_mu_);
+        mount_progress_ = MountProgressState{
+            .active = true,
+            .cancelling = false,
+            .succeeded = false,
+            .failed = false,
+            .cancelled = false,
+            .pack_id = req.pack_id,
+            .media_type = normalize_media_type_str(req.media_type),
+            .stage_message = "Preparing media pack...",
+            .error_message = {},
+        };
+    }
+
+    mount_thread_ = std::thread([this, req]() {
+        auto on_stage = [this](std::string_view stage) {
+            std::lock_guard lock(mount_mu_);
+            mount_progress_.stage_message = std::string(stage);
+        };
+
+        std::string err;
+        const bool ok = seller_mount_pack_internal(
+            req,
+            true,
+            true,
+            true,
+            err,
+            &mount_cancel_,
+            on_stage);
+        const bool was_cancelled = mount_cancel_.load(std::memory_order_acquire);
+
+        {
+            std::lock_guard lock(mount_mu_);
+            mount_progress_.active = false;
+            mount_progress_.cancelling = false;
+            if (ok) {
+                mount_progress_.succeeded = true;
+                mount_progress_.failed = false;
+                mount_progress_.cancelled = false;
+                mount_progress_.stage_message = "Pack mounted & published";
+                mount_progress_.error_message.clear();
+            } else if (was_cancelled) {
+                mount_progress_.succeeded = false;
+                mount_progress_.failed = false;
+                mount_progress_.cancelled = true;
+                mount_progress_.stage_message = "Pack mount cancelled";
+                mount_progress_.error_message = err;
+            } else {
+                mount_progress_.succeeded = false;
+                mount_progress_.failed = true;
+                mount_progress_.cancelled = false;
+                mount_progress_.stage_message = "Pack mount failed";
+                mount_progress_.error_message = err;
+            }
+        }
+        mount_cv_.notify_all();
+
+        const std::string label = req.title.empty() ? req.pack_id : req.title;
+        if (ok) {
+            push_toast(
+                "pack_mounted",
+                "Pack Mounted",
+                label + " (" + normalize_media_type_str(req.media_type) + ") is ready.",
+                5.0F);
+        } else if (was_cancelled) {
+            push_toast("info", "Pack Mount Cancelled", "Cancelled mounting " + label + ".", 5.0F);
+        } else {
+            push_toast(
+                "error",
+                "Pack Upload / Preview Failed",
+                err.empty() ? ("Failed to mount " + label) : err,
+                8.0F);
+        }
+    });
+
+    return true;
+}
+
+void DesktopController::cancel_seller_mount() {
+    mount_cancel_.store(true, std::memory_order_release);
+    std::lock_guard lock(mount_mu_);
+    if (mount_progress_.active) {
+        mount_progress_.cancelling = true;
+        mount_progress_.stage_message = "Cancelling...";
+    }
+}
+
+MountProgressState DesktopController::mount_progress() const {
+    std::lock_guard lock(mount_mu_);
+    return mount_progress_;
+}
+
+bool DesktopController::wait_for_mount_completion(std::chrono::milliseconds timeout) {
+    std::unique_lock lock(mount_mu_);
+    return mount_cv_.wait_for(lock, timeout, [&]() {
+        return !mount_progress_.active;
+    });
+}
+
+std::filesystem::path DesktopController::find_local_preview_file(
+    const std::string& pack_id,
+    const std::string& trailer_pack_id,
+    bool want_video) const {
+    std::error_code ec;
+    std::vector<LibraryTrack> tracks_copy;
+    std::vector<MountedPackView> mounted_copy;
+    std::filesystem::path dl_dir;
+    {
+        std::lock_guard lock(state_mu_);
+        tracks_copy = library_tracks_;
+        mounted_copy = mounted_packs_;
+        dl_dir = config_.download_dir;
+    }
+
+    if (!trailer_pack_id.empty()) {
+        for (const auto& tr : tracks_copy) {
+            if (tr.pack_id == trailer_pack_id && tr.is_video == want_video &&
+                !tr.full_path.empty() &&
+                std::filesystem::exists(tr.full_path, ec) &&
+                std::filesystem::is_regular_file(tr.full_path, ec)) {
+                return tr.full_path;
+            }
+        }
+    }
+
+    for (const auto& mp : mounted_copy) {
+        const bool match = (!pack_id.empty() && mp.pack_id == pack_id) ||
+                           (!trailer_pack_id.empty() && mp.trailer_pack_id == trailer_pack_id);
+        if (match && !mp.preview_file_path.empty() &&
+            std::filesystem::exists(mp.preview_file_path, ec) &&
+            std::filesystem::is_regular_file(mp.preview_file_path, ec)) {
+            if (is_video_extension(mp.preview_file_path) == want_video) {
+                return mp.preview_file_path;
+            }
+        }
+    }
+
+    if (!trailer_pack_id.empty() && !dl_dir.empty()) {
+        const auto tr_dir = dl_dir / trailer_pack_id;
+        if (std::filesystem::exists(tr_dir, ec) && std::filesystem::is_directory(tr_dir, ec)) {
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(tr_dir, ec)) {
+                if (ec || !entry.is_regular_file(ec)) {
+                    continue;
+                }
+                if (is_supported_media_file(entry.path()) &&
+                    is_video_extension(entry.path()) == want_video) {
+                    return entry.path();
+                }
+            }
+        }
+    }
+
+    return {};
+}
+
 bool DesktopController::set_store_icon(const std::filesystem::path& image_path, std::string& out_error) {
     std::string b64;
     if (!encode_image_file_to_thumbnail_b64(image_path, b64, out_error)) {
@@ -959,7 +1136,26 @@ bool DesktopController::seller_mount_pack_internal(
     bool write_manifest,
     bool publish_to_server,
     bool persist_after,
-    std::string& out_error) {
+    std::string& out_error,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(std::string_view)>& on_stage) {
+    auto report_stage = [&](std::string_view stage) {
+        if (on_stage) {
+            on_stage(stage);
+        }
+    };
+    auto check_cancelled = [&]() -> bool {
+        if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
+            out_error = "Pack mount cancelled";
+            return true;
+        }
+        return false;
+    };
+
+    if (check_cancelled()) {
+        return false;
+    }
+
     const std::string& pack_id = req.pack_id;
     const std::filesystem::path& folder_path = req.folder_path;
     const std::string media_type = normalize_media_type_str(req.media_type);
@@ -1002,9 +1198,13 @@ bool DesktopController::seller_mount_pack_internal(
     }
 
     // Scan ALL supported media files inside folder (not just the first .wav).
+    report_stage("Scanning media files...");
     std::vector<PackMediaFile> media_files = scan_supported_media_files(folder_path);
     if (media_files.empty()) {
         out_error = "No supported media files (.wav, .flac, .mp3, .ogg, .aac, .m4a, .aiff, .opus, .mp4, .mov, .mkv, .webm) found in selected folder";
+        return false;
+    }
+    if (check_cancelled()) {
         return false;
     }
 
@@ -1050,11 +1250,15 @@ bool DesktopController::seller_mount_pack_internal(
 
     std::string cover_art_b64 = req.cover_art_b64;
     if (cover_art_b64.empty() && !req.cover_art_path.empty()) {
+        report_stage("Encoding cover art...");
         std::string img_err;
         if (!encode_image_file_to_thumbnail_b64(req.cover_art_path, cover_art_b64, img_err)) {
             out_error = "Cover art error: " + img_err;
             return false;
         }
+    }
+    if (check_cancelled()) {
+        return false;
     }
 
     CoreNode* node = nullptr;
@@ -1085,6 +1289,7 @@ bool DesktopController::seller_mount_pack_internal(
     // - MOVIE: cap trailer to <= 60s via libavformat stream-copy (+faststart)
     // - MUSIC: generate <= 30s preview from Track 1 (or creator-selected track)
     if (media_type == "MOVIE") {
+        report_stage("Validating & capping 60s video trailer...");
         std::string tr_ext = lowercase_ext(req.trailer_file_path);
         if (tr_ext.empty()) {
             tr_ext = ".mp4";
@@ -1093,12 +1298,19 @@ bool DesktopController::seller_mount_pack_internal(
         if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
             bool was_trimmed = false;
             std::string trim_err;
-            if (!trim_movie_trailer_60s(req.trailer_file_path, preview_file_path, was_trimmed, trim_err)) {
+            if (!trim_movie_trailer_60s(
+                    req.trailer_file_path,
+                    preview_file_path,
+                    was_trimmed,
+                    trim_err,
+                    kMaxMovieTrailerSeconds,
+                    cancel_flag)) {
                 out_error = "Failed to cap movie trailer to 60s: " + trim_err;
                 return false;
             }
         }
     } else {
+        report_stage("Generating 30s audio preview...");
         std::filesystem::path src_audio;
         if (!req.preview_track_rel_path.empty()) {
             const std::filesystem::path candidate = std::filesystem::is_directory(folder_path, ec)
@@ -1122,20 +1334,43 @@ bool DesktopController::seller_mount_pack_internal(
             preview_file_path = seller_previews_dir / (trailer_pack_id + prev_ext);
             if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
                 std::string prev_err;
-                if (!generate_music_preview_30s(src_audio, preview_file_path, prev_err)) {
+                if (!generate_music_preview_30s(
+                        src_audio,
+                        preview_file_path,
+                        prev_err,
+                        kMaxMusicPreviewSeconds,
+                        cancel_flag)) {
+                    if (check_cancelled()) {
+                        return false;
+                    }
                     // Fallback to .wav slice if stream-copy failed on non-wav container
                     preview_file_path = seller_previews_dir / (trailer_pack_id + ".wav");
-                    if (!generate_music_preview_30s(src_audio, preview_file_path, prev_err)) {
+                    if (!generate_music_preview_30s(
+                            src_audio,
+                            preview_file_path,
+                            prev_err,
+                            kMaxMusicPreviewSeconds,
+                            cancel_flag)) {
+                        if (check_cancelled()) {
+                            return false;
+                        }
                         preview_file_path.clear();
                     }
                 }
             }
         }
     }
+    if (check_cancelled()) {
+        if (!preview_file_path.empty()) {
+            std::filesystem::remove(preview_file_path, ec);
+        }
+        return false;
+    }
 
     const bool has_preview_asset = !preview_file_path.empty() && std::filesystem::exists(preview_file_path, ec);
 
     if (publish_to_server) {
+        report_stage("Publishing pack metadata...");
         PublishPackApiResponse pub_res{};
         std::string pub_err;
         const bool pub_ok = client.publish_pack(
@@ -1165,6 +1400,14 @@ bool DesktopController::seller_mount_pack_internal(
         }
     }
 
+    if (check_cancelled()) {
+        if (!preview_file_path.empty()) {
+            std::filesystem::remove(preview_file_path, ec);
+        }
+        return false;
+    }
+
+    report_stage("Mounting & hashing pack files...");
     const auto seller_manifests_dir = storage_dir / "seller_manifests";
     std::filesystem::create_directories(seller_manifests_dir, ec);
 

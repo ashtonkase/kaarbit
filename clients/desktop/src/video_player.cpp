@@ -9,6 +9,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
@@ -33,6 +34,44 @@ namespace {
 constexpr ma_uint32 kAudioSampleRate = 48000U;
 constexpr ma_uint32 kAudioChannels = 2U;
 constexpr ma_uint32 kRingBufferFrames = 48000U * 2U; // 2 seconds of stereo f32
+constexpr int kMaxVideoDimension = 16384;
+constexpr std::uint64_t kMaxRgbaFrameBytes = 128ULL * 1024ULL * 1024ULL;
+
+std::string path_to_utf8(const std::filesystem::path& p) {
+    const std::u8string u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+int ffmpeg_interrupt_cb(void* opaque) noexcept {
+    const auto* flag = static_cast<const std::atomic<bool>*>(opaque);
+    return (flag != nullptr && flag->load(std::memory_order_acquire)) ? 1 : 0;
+}
+
+AVPixelFormat normalize_sws_pix_fmt(AVPixelFormat fmt) noexcept {
+    switch (fmt) {
+        case AV_PIX_FMT_YUVJ420P:
+            return AV_PIX_FMT_YUV420P;
+        case AV_PIX_FMT_YUVJ422P:
+            return AV_PIX_FMT_YUV422P;
+        case AV_PIX_FMT_YUVJ444P:
+            return AV_PIX_FMT_YUV444P;
+        case AV_PIX_FMT_YUVJ440P:
+            return AV_PIX_FMT_YUV440P;
+        default:
+            return fmt;
+    }
+}
+
+bool is_sws_supported_pix_fmt(AVPixelFormat fmt) noexcept {
+    if (fmt == AV_PIX_FMT_NONE) {
+        return false;
+    }
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(fmt);
+    if (desc == nullptr || (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0ULL) {
+        return false;
+    }
+    return true;
+}
 
 std::string av_err_str(int errnum) {
     char buf[AV_ERROR_MAX_STRING_SIZE]{};
@@ -59,6 +98,7 @@ struct VideoPlayer::Impl {
     AVRational audio_tb{1, 1000};
 
     // Audio device + ring buffer
+    mutable std::mutex audio_rb_mu;
     ma_pcm_rb audio_rb{};
     bool rb_initialized{false};
     ma_device audio_dev{};
@@ -72,7 +112,7 @@ struct VideoPlayer::Impl {
     double cb_src_frac{0.0};
     float cb_prev_l{0.0F};
     float cb_prev_r{0.0F};
-    double audio_clock_base_sec{0.0};
+    std::atomic<double> audio_clock_base_sec{0.0};
 
     // Media metadata
     bool loaded{false};
@@ -86,10 +126,14 @@ struct VideoPlayer::Impl {
     double preview_cap_seconds{0.0};
     std::string current_file_name;
     std::filesystem::path current_path;
+    std::string last_error;
 
-    // Decode thread control
+    // Decode & async loader thread control
     std::atomic<bool> stop_thread{false};
     std::thread decode_thread;
+    std::atomic<bool> cancel_load{false};
+    std::atomic<bool> loading{false};
+    std::thread loader_thread;
     bool seek_requested{false};
     double seek_target_sec{0.0};
 
@@ -101,10 +145,17 @@ struct VideoPlayer::Impl {
     std::uint64_t frame_serial{0};
 
     ~Impl() {
-        unload_internal();
+        cancel_load.store(true, std::memory_order_release);
+        stop_thread.store(true, std::memory_order_release);
+        cv.notify_all();
+        if (loader_thread.joinable()) {
+            loader_thread.join();
+        }
+        unload_media_only();
     }
 
     void reset_audio_rb() {
+        std::lock_guard rb_lock(audio_rb_mu);
         if (rb_initialized) {
             ma_pcm_rb_reset(&audio_rb);
         }
@@ -121,9 +172,12 @@ struct VideoPlayer::Impl {
             ma_device_uninit(&audio_dev);
             audio_dev_initialized = false;
         }
-        if (rb_initialized) {
-            ma_pcm_rb_uninit(&audio_rb);
-            rb_initialized = false;
+        {
+            std::lock_guard rb_lock(audio_rb_mu);
+            if (rb_initialized) {
+                ma_pcm_rb_uninit(&audio_rb);
+                rb_initialized = false;
+            }
         }
         if (sws_ctx) {
             sws_freeContext(sws_ctx);
@@ -145,7 +199,7 @@ struct VideoPlayer::Impl {
         audio_stream_idx = -1;
     }
 
-    void unload_internal() {
+    void unload_media_only() {
         {
             std::lock_guard lock(mu);
             stop_thread.store(true, std::memory_order_release);
@@ -171,6 +225,7 @@ struct VideoPlayer::Impl {
         current_path.clear();
         seek_requested = false;
         seek_target_sec = 0.0;
+        audio_clock_base_sec.store(0.0, std::memory_order_release);
         stop_thread.store(false, std::memory_order_release);
 
         std::lock_guard flock(frame_mu);
@@ -180,39 +235,108 @@ struct VideoPlayer::Impl {
         ++frame_serial;
     }
 
+    void unload_all() {
+        cancel_load.store(true, std::memory_order_release);
+        stop_thread.store(true, std::memory_order_release);
+        cv.notify_all();
+        if (loader_thread.joinable()) {
+            loader_thread.join();
+        }
+        unload_media_only();
+        cancel_load.store(false, std::memory_order_release);
+    }
+
+    void set_error(std::string err) {
+        std::lock_guard lock(mu);
+        last_error = std::move(err);
+    }
+
     void publish_rgba_frame(const AVFrame* frame) {
-        if (!frame || !sws_ctx || width <= 0 || height <= 0) {
+        if (frame == nullptr || frame->data[0] == nullptr || frame->linesize[0] == 0) {
             return;
         }
-        std::vector<std::uint8_t> rgba(
-            static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U);
+        const int fw = frame->width;
+        const int fh = frame->height;
+        if (fw <= 0 || fh <= 0 || fw > kMaxVideoDimension || fh > kMaxVideoDimension) {
+            return;
+        }
+        const std::uint64_t rgba_bytes64 =
+            static_cast<std::uint64_t>(fw) * static_cast<std::uint64_t>(fh) * 4ULL;
+        if (rgba_bytes64 == 0ULL || rgba_bytes64 > kMaxRgbaFrameBytes) {
+            return;
+        }
+        const AVPixelFormat src_fmt = normalize_sws_pix_fmt(static_cast<AVPixelFormat>(frame->format));
+        if (!is_sws_supported_pix_fmt(src_fmt)) {
+            return;
+        }
+
+        sws_ctx = sws_getCachedContext(
+            sws_ctx,
+            fw,
+            fh,
+            src_fmt,
+            fw,
+            fh,
+            AV_PIX_FMT_RGBA,
+            SWS_BILINEAR,
+            nullptr,
+            nullptr,
+            nullptr);
+        if (sws_ctx == nullptr) {
+            return;
+        }
+
+        std::vector<std::uint8_t> rgba;
+        try {
+            // 64-byte tail slack keeps sws_scale SIMD writes safe on odd widths (e.g. 127x95).
+            rgba.resize(static_cast<std::size_t>(rgba_bytes64) + 64U);
+        } catch (const std::bad_alloc&) {
+            set_error("Insufficient memory to allocate video frame buffer");
+            return;
+        }
+
         uint8_t* dst_slices[4] = {rgba.data(), nullptr, nullptr, nullptr};
-        int dst_strides[4] = {width * 4, 0, 0, 0};
-        sws_scale(
+        int dst_strides[4] = {fw * 4, 0, 0, 0};
+        const int scaled_h = sws_scale(
             sws_ctx,
             frame->data,
             frame->linesize,
             0,
-            height,
+            fh,
             dst_slices,
             dst_strides);
+        if (scaled_h <= 0) {
+            return;
+        }
+        rgba.resize(static_cast<std::size_t>(rgba_bytes64));
 
+        {
+            std::lock_guard lock(mu);
+            width = fw;
+            height = fh;
+        }
         std::lock_guard flock(frame_mu);
         latest_rgba = std::move(rgba);
-        latest_w = width;
-        latest_h = height;
+        latest_w = fw;
+        latest_h = fh;
         ++frame_serial;
     }
 
     void push_audio_frame(const AVFrame* frame) {
-        if (!frame || !swr_ctx || !rb_initialized) {
+        if (frame == nullptr || frame->nb_samples <= 0 || frame->extended_data == nullptr ||
+            swr_ctx == nullptr || !rb_initialized) {
             return;
         }
         const int max_out_samples = swr_get_out_samples(swr_ctx, frame->nb_samples);
-        if (max_out_samples <= 0) {
+        if (max_out_samples <= 0 || max_out_samples > 1048576) {
             return;
         }
-        std::vector<float> out_buf(static_cast<std::size_t>(max_out_samples) * kAudioChannels);
+        std::vector<float> out_buf;
+        try {
+            out_buf.resize(static_cast<std::size_t>(max_out_samples) * kAudioChannels);
+        } catch (const std::bad_alloc&) {
+            return;
+        }
         uint8_t* out_ptr = reinterpret_cast<uint8_t*>(out_buf.data());
         const int converted = swr_convert(
             swr_ctx,
@@ -233,23 +357,38 @@ struct VideoPlayer::Impl {
                     return;
                 }
             }
-            ma_uint32 writable = frames_left;
-            void* dst = nullptr;
-            if (ma_pcm_rb_acquire_write(&audio_rb, &writable, &dst) != MA_SUCCESS || writable == 0U) {
+            ma_uint32 written_now = 0;
+            {
+                std::lock_guard rb_lock(audio_rb_mu);
+                if (!rb_initialized) {
+                    return;
+                }
+                ma_uint32 writable = frames_left;
+                void* dst = nullptr;
+                if (ma_pcm_rb_acquire_write(&audio_rb, &writable, &dst) == MA_SUCCESS &&
+                    writable > 0U && dst != nullptr) {
+                    std::memcpy(
+                        dst,
+                        out_buf.data() + static_cast<std::size_t>(offset_frames) * kAudioChannels,
+                        static_cast<std::size_t>(writable) * kAudioChannels * sizeof(float));
+                    ma_pcm_rb_commit_write(&audio_rb, writable);
+                    written_now = writable;
+                }
+            }
+            if (written_now == 0U) {
                 std::this_thread::sleep_for(std::chrono::milliseconds{4});
                 continue;
             }
-            std::memcpy(
-                dst,
-                out_buf.data() + static_cast<std::size_t>(offset_frames) * kAudioChannels,
-                static_cast<std::size_t>(writable) * kAudioChannels * sizeof(float));
-            ma_pcm_rb_commit_write(&audio_rb, writable);
-            frames_left -= writable;
-            offset_frames += writable;
+            frames_left -= written_now;
+            offset_frames += written_now;
         }
     }
 
     void decode_loop() {
+        if (fmt_ctx == nullptr || v_dec == nullptr || video_tb.den <= 0) {
+            return;
+        }
+
         AVPacket* pkt = av_packet_alloc();
         AVFrame* frame = av_frame_alloc();
         if (!pkt || !frame) {
@@ -259,18 +398,20 @@ struct VideoPlayer::Impl {
             if (frame) {
                 av_frame_free(&frame);
             }
+            set_error("Failed to allocate FFmpeg packet/frame");
             return;
         }
 
-        // Decode and publish the very first frame immediately as a poster/preview.
-        bool first_frame_shown = false;
-        bool eof_reached = false;
-        auto wall_anchor = std::chrono::steady_clock::now();
-        double wall_pts_anchor = 0.0;
-        bool wall_anchor_valid = false;
-        float last_speed = playback_speed.load(std::memory_order_acquire);
+        try {
+            // Decode and publish the very first frame immediately as a poster/preview.
+            bool first_frame_shown = false;
+            bool eof_reached = false;
+            auto wall_anchor = std::chrono::steady_clock::now();
+            double wall_pts_anchor = 0.0;
+            bool wall_anchor_valid = false;
+            float last_speed = playback_speed.load(std::memory_order_acquire);
 
-        while (!stop_thread.load(std::memory_order_acquire)) {
+            while (!stop_thread.load(std::memory_order_acquire)) {
             bool do_seek = false;
             double seek_sec = 0.0;
             bool is_playing = false;
@@ -303,7 +444,7 @@ struct VideoPlayer::Impl {
                     reset_audio_rb();
                     {
                         std::lock_guard lock(mu);
-                        audio_clock_base_sec = seek_sec;
+                        audio_clock_base_sec.store(seek_sec, std::memory_order_release);
                         position_seconds = seek_sec;
                     }
                     eof_reached = false;
@@ -402,7 +543,7 @@ struct VideoPlayer::Impl {
                             }
                             if (has_audio && audio_dev_initialized) {
                                 const double audio_clk =
-                                    audio_clock_base_sec +
+                                    audio_clock_base_sec.load(std::memory_order_acquire) +
                                     static_cast<double>(audio_media_usec_played.load(std::memory_order_acquire)) /
                                         1000000.0;
                                 const double diff = (pts_sec - audio_clk) / static_cast<double>(cur_speed);
@@ -455,10 +596,22 @@ struct VideoPlayer::Impl {
             }
             av_packet_unref(pkt);
         }
+        } catch (const std::exception& ex) {
+            set_error(std::string("Video decode error: ") + ex.what());
+        } catch (...) {
+            set_error("Unknown video decode error");
+        }
 
         av_frame_free(&frame);
         av_packet_free(&pkt);
     }
+
+    bool open_and_start(
+        const std::filesystem::path& video_path,
+        double preview_cap_sec,
+        bool auto_play,
+        const std::atomic<bool>* cancel_flag,
+        std::string& out_error);
 };
 
 void VideoPlayer::Impl::ma_video_audio_callback(
@@ -471,7 +624,11 @@ void VideoPlayer::Impl::ma_video_audio_callback(
     const std::size_t total_samples = static_cast<std::size_t>(frame_count) * kAudioChannels;
     std::memset(out_f, 0, total_samples * sizeof(float));
 
-    if (!impl || !impl->audio_playing.load(std::memory_order_acquire) || !impl->rb_initialized) {
+    if (!impl || !impl->audio_playing.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::unique_lock rb_lock(impl->audio_rb_mu, std::try_to_lock);
+    if (!rb_lock.owns_lock() || !impl->rb_initialized) {
         return;
     }
 
@@ -577,29 +734,57 @@ bool open_ffmpeg_streams(
     AVCodecContext*& a_dec,
     int& v_idx,
     int& a_idx,
+    const std::atomic<bool>* cancel_flag,
     std::string& out_error) {
-    const std::string utf8_path = video_path.string();
+    if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
+        out_error = "Video load cancelled";
+        return false;
+    }
+    if (cancel_flag != nullptr) {
+        fmt_ctx = avformat_alloc_context();
+        if (fmt_ctx == nullptr) {
+            out_error = "avformat_alloc_context failed";
+            return false;
+        }
+        fmt_ctx->interrupt_callback.callback = &ffmpeg_interrupt_cb;
+        fmt_ctx->interrupt_callback.opaque = const_cast<std::atomic<bool>*>(cancel_flag);
+    }
+
+    const std::string utf8_path = path_to_utf8(video_path);
     int rc = avformat_open_input(&fmt_ctx, utf8_path.c_str(), nullptr, nullptr);
-    if (rc < 0) {
-        out_error = "avformat_open_input failed: " + av_err_str(rc);
+    if (rc < 0 || fmt_ctx == nullptr) {
+        out_error = (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire))
+            ? "Video load cancelled"
+            : ("avformat_open_input failed: " + av_err_str(rc));
         return false;
     }
     rc = avformat_find_stream_info(fmt_ctx, nullptr);
     if (rc < 0) {
-        out_error = "avformat_find_stream_info failed: " + av_err_str(rc);
+        out_error = (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire))
+            ? "Video load cancelled"
+            : ("avformat_find_stream_info failed: " + av_err_str(rc));
+        return false;
+    }
+    if (fmt_ctx->streams == nullptr || fmt_ctx->nb_streams == 0U) {
+        out_error = "Media file contains no streams";
         return false;
     }
 
     v_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-    if (v_idx < 0) {
+    if (v_idx < 0 || static_cast<unsigned int>(v_idx) >= fmt_ctx->nb_streams) {
         out_error = "No video stream found in " + video_path.filename().string();
         return false;
     }
 
     const AVStream* v_stream = fmt_ctx->streams[v_idx];
+    if (v_stream == nullptr || v_stream->codecpar == nullptr) {
+        out_error = "Invalid video stream parameters";
+        return false;
+    }
     const AVCodec* v_codec = avcodec_find_decoder(v_stream->codecpar->codec_id);
     if (!v_codec) {
-        out_error = "Unsupported video codec";
+        const char* cname = avcodec_get_name(v_stream->codecpar->codec_id);
+        out_error = std::string("Unsupported video codec: ") + (cname ? cname : "unknown");
         return false;
     }
     v_dec = avcodec_alloc_context3(v_codec);
@@ -612,20 +797,31 @@ bool open_ffmpeg_streams(
         out_error = "Failed to open video decoder";
         return false;
     }
-    if (v_dec->width <= 0 || v_dec->height <= 0) {
+    if (v_dec->width <= 0 || v_dec->height <= 0 ||
+        v_dec->width > kMaxVideoDimension || v_dec->height > kMaxVideoDimension) {
         out_error = "Invalid video frame dimensions";
+        return false;
+    }
+    const std::uint64_t frame_bytes =
+        static_cast<std::uint64_t>(v_dec->width) * static_cast<std::uint64_t>(v_dec->height) * 4ULL;
+    if (frame_bytes == 0ULL || frame_bytes > kMaxRgbaFrameBytes) {
+        out_error = "Video resolution exceeds maximum supported frame size";
         return false;
     }
 
     a_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-    if (a_idx >= 0) {
+    if (a_idx >= 0 && static_cast<unsigned int>(a_idx) < fmt_ctx->nb_streams) {
         const AVStream* a_stream = fmt_ctx->streams[a_idx];
-        const AVCodec* a_codec = avcodec_find_decoder(a_stream->codecpar->codec_id);
+        const AVCodec* a_codec = (a_stream != nullptr && a_stream->codecpar != nullptr)
+            ? avcodec_find_decoder(a_stream->codecpar->codec_id)
+            : nullptr;
         if (a_codec) {
             a_dec = avcodec_alloc_context3(a_codec);
             if (a_dec &&
                 avcodec_parameters_to_context(a_dec, a_stream->codecpar) >= 0 &&
-                avcodec_open2(a_dec, a_codec, nullptr) >= 0) {
+                avcodec_open2(a_dec, a_codec, nullptr) >= 0 &&
+                a_dec->sample_fmt != AV_SAMPLE_FMT_NONE &&
+                a_dec->sample_rate > 0) {
                 // Audio decoder ready.
             } else {
                 avcodec_free_context(&a_dec);
@@ -634,11 +830,158 @@ bool open_ffmpeg_streams(
         } else {
             a_idx = -1;
         }
+    } else {
+        a_idx = -1;
     }
     return true;
 }
 
 } // namespace
+
+bool VideoPlayer::Impl::open_and_start(
+    const std::filesystem::path& video_path,
+    double preview_cap_sec,
+    bool auto_play,
+    const std::atomic<bool>* cancel_flag,
+    std::string& out_error) {
+    VideoPlayer::Impl& impl = *this;
+    std::error_code ec;
+    if (video_path.empty() || !std::filesystem::exists(video_path, ec) ||
+        !std::filesystem::is_regular_file(video_path, ec)) {
+        out_error = "Video file does not exist: " + video_path.string();
+        return false;
+    }
+    if (std::filesystem::file_size(video_path, ec) == 0ULL) {
+        out_error = "Video file is empty (0 bytes): " + video_path.filename().string();
+        return false;
+    }
+
+    impl.unload_media_only();
+
+    AVFormatContext* new_fmt_ctx = nullptr;
+    AVCodecContext* new_v_dec = nullptr;
+    AVCodecContext* new_a_dec = nullptr;
+    int v_idx = -1;
+    int a_idx = -1;
+    if (!open_ffmpeg_streams(video_path, new_fmt_ctx, new_v_dec, new_a_dec, v_idx, a_idx, cancel_flag, out_error)) {
+        if (new_v_dec) avcodec_free_context(&new_v_dec);
+        if (new_a_dec) avcodec_free_context(&new_a_dec);
+        if (new_fmt_ctx) avformat_close_input(&new_fmt_ctx);
+        return false;
+    }
+
+    if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
+        if (new_v_dec) avcodec_free_context(&new_v_dec);
+        if (new_a_dec) avcodec_free_context(&new_a_dec);
+        if (new_fmt_ctx) avformat_close_input(&new_fmt_ctx);
+        out_error = "Video load cancelled";
+        return false;
+    }
+
+    SwrContext* new_swr_ctx = nullptr;
+    bool rb_ok = false;
+    bool dev_ok = false;
+
+    if (new_a_dec) {
+        AVChannelLayout out_ch_layout{};
+        AVChannelLayout in_ch_layout{};
+        av_channel_layout_default(&out_ch_layout, static_cast<int>(kAudioChannels));
+        if (new_a_dec->ch_layout.nb_channels > 0) {
+            if (av_channel_layout_copy(&in_ch_layout, &new_a_dec->ch_layout) < 0) {
+                av_channel_layout_default(&in_ch_layout, 2);
+            }
+        } else {
+            av_channel_layout_default(&in_ch_layout, 2);
+        }
+        if (swr_alloc_set_opts2(
+                &new_swr_ctx,
+                &out_ch_layout,
+                AV_SAMPLE_FMT_FLT,
+                static_cast<int>(kAudioSampleRate),
+                &in_ch_layout,
+                new_a_dec->sample_fmt,
+                new_a_dec->sample_rate > 0 ? new_a_dec->sample_rate : static_cast<int>(kAudioSampleRate),
+                0,
+                nullptr) == 0 &&
+            swr_init(new_swr_ctx) >= 0) {
+            {
+                std::lock_guard rb_lock(impl.audio_rb_mu);
+                if (ma_pcm_rb_init(
+                        ma_format_f32, kAudioChannels, kRingBufferFrames, nullptr, nullptr, &impl.audio_rb) == MA_SUCCESS) {
+                    impl.rb_initialized = true;
+                    rb_ok = true;
+                }
+            }
+            if (rb_ok) {
+                impl.cb_resample_buf.assign(static_cast<std::size_t>(8192U) * kAudioChannels, 0.0F);
+                impl.cb_src_frac = 0.0;
+                impl.cb_prev_l = 0.0F;
+                impl.cb_prev_r = 0.0F;
+                impl.audio_media_usec_played.store(0ULL, std::memory_order_release);
+                impl.audio_clock_base_sec.store(0.0, std::memory_order_release);
+                impl.audio_playing.store(false, std::memory_order_release);
+
+                ma_device_config dev_cfg = ma_device_config_init(ma_device_type_playback);
+                dev_cfg.playback.format = ma_format_f32;
+                dev_cfg.playback.channels = kAudioChannels;
+                dev_cfg.sampleRate = kAudioSampleRate;
+                dev_cfg.dataCallback = &VideoPlayer::Impl::ma_video_audio_callback;
+                dev_cfg.pUserData = &impl;
+                // Initialize and start directly in-place on impl.audio_dev (never a stack copy).
+                if (ma_device_init(nullptr, &dev_cfg, &impl.audio_dev) == MA_SUCCESS) {
+                    impl.audio_dev_initialized = true;
+                    dev_ok = true;
+                    (void)ma_device_start(&impl.audio_dev);
+                } else {
+                    std::lock_guard rb_lock(impl.audio_rb_mu);
+                    ma_pcm_rb_uninit(&impl.audio_rb);
+                    impl.rb_initialized = false;
+                    rb_ok = false;
+                }
+            }
+        } else if (new_swr_ctx) {
+            swr_free(&new_swr_ctx);
+        }
+        av_channel_layout_uninit(&in_ch_layout);
+        av_channel_layout_uninit(&out_ch_layout);
+    }
+
+    {
+        std::lock_guard lock(impl.mu);
+        impl.fmt_ctx = new_fmt_ctx;
+        impl.v_dec = new_v_dec;
+        impl.a_dec = new_a_dec;
+        impl.sws_ctx = nullptr; // Created lazily via sws_getCachedContext on first decoded frame
+        impl.swr_ctx = new_swr_ctx;
+        impl.video_stream_idx = v_idx;
+        impl.audio_stream_idx = a_idx;
+        impl.video_tb = new_fmt_ctx->streams[v_idx]->time_base;
+        if (a_idx >= 0) {
+            impl.audio_tb = new_fmt_ctx->streams[a_idx]->time_base;
+        }
+        impl.has_audio = (a_idx >= 0) && dev_ok && rb_ok;
+        impl.width = new_v_dec->width;
+        impl.height = new_v_dec->height;
+        impl.duration_seconds = (new_fmt_ctx->duration != AV_NOPTS_VALUE && new_fmt_ctx->duration > 0)
+            ? (static_cast<double>(new_fmt_ctx->duration) / static_cast<double>(AV_TIME_BASE))
+            : 0.0;
+        impl.position_seconds = 0.0;
+        impl.preview_cap_seconds = (preview_cap_sec > 0.0) ? preview_cap_sec : 0.0;
+        impl.current_path = video_path;
+        impl.current_file_name = video_path.filename().string();
+        impl.last_error.clear();
+        impl.loaded = true;
+        impl.playing = auto_play;
+        impl.paused = false;
+        impl.audio_playing.store(auto_play, std::memory_order_release);
+        impl.stop_thread.store(false, std::memory_order_release);
+        impl.decode_thread = std::thread([&impl]() {
+            impl.decode_loop();
+        });
+    }
+
+    return true;
+}
 
 VideoPlayer::VideoPlayer()
     : impl_(std::make_unique<Impl>()) {}
@@ -646,140 +989,48 @@ VideoPlayer::VideoPlayer()
 VideoPlayer::~VideoPlayer() = default;
 
 bool VideoPlayer::load_file(const std::filesystem::path& video_path, std::string& out_error) {
-    std::error_code ec;
-    if (video_path.empty() || !std::filesystem::exists(video_path, ec) ||
-        !std::filesystem::is_regular_file(video_path, ec)) {
-        out_error = "Video file does not exist: " + video_path.string();
-        return false;
-    }
+    impl_->unload_all();
+    return impl_->open_and_start(video_path, 0.0, false, nullptr, out_error);
+}
 
-    impl_->unload_internal();
-
-    AVFormatContext* fmt_ctx = nullptr;
-    AVCodecContext* v_dec = nullptr;
-    AVCodecContext* a_dec = nullptr;
-    int v_idx = -1;
-    int a_idx = -1;
-    if (!open_ffmpeg_streams(video_path, fmt_ctx, v_dec, a_dec, v_idx, a_idx, out_error)) {
-        if (v_dec) avcodec_free_context(&v_dec);
-        if (a_dec) avcodec_free_context(&a_dec);
-        if (fmt_ctx) avformat_close_input(&fmt_ctx);
-        return false;
-    }
-
-    SwsContext* sws_ctx = sws_getContext(
-        v_dec->width,
-        v_dec->height,
-        v_dec->pix_fmt,
-        v_dec->width,
-        v_dec->height,
-        AV_PIX_FMT_RGBA,
-        SWS_BILINEAR,
-        nullptr,
-        nullptr,
-        nullptr);
-    if (!sws_ctx) {
-        avcodec_free_context(&v_dec);
-        if (a_dec) avcodec_free_context(&a_dec);
-        avformat_close_input(&fmt_ctx);
-        out_error = "sws_getContext failed";
-        return false;
-    }
-
-    SwrContext* swr_ctx = nullptr;
-    bool rb_ok = false;
-    bool dev_ok = false;
-    ma_pcm_rb rb{};
-    ma_device dev{};
-
-    if (a_dec) {
-        AVChannelLayout out_ch_layout{};
-        av_channel_layout_default(&out_ch_layout, static_cast<int>(kAudioChannels));
-        AVChannelLayout in_ch_layout = a_dec->ch_layout;
-        if (in_ch_layout.nb_channels <= 0) {
-            av_channel_layout_default(&in_ch_layout, 2);
-        }
-        if (swr_alloc_set_opts2(
-                &swr_ctx,
-                &out_ch_layout,
-                AV_SAMPLE_FMT_FLT,
-                static_cast<int>(kAudioSampleRate),
-                &in_ch_layout,
-                a_dec->sample_fmt,
-                a_dec->sample_rate > 0 ? a_dec->sample_rate : static_cast<int>(kAudioSampleRate),
-                0,
-                nullptr) == 0 &&
-            swr_init(swr_ctx) >= 0) {
-            if (ma_pcm_rb_init(ma_format_f32, kAudioChannels, kRingBufferFrames, nullptr, nullptr, &rb) == MA_SUCCESS) {
-                rb_ok = true;
-                ma_device_config dev_cfg = ma_device_config_init(ma_device_type_playback);
-                dev_cfg.playback.format = ma_format_f32;
-                dev_cfg.playback.channels = kAudioChannels;
-                dev_cfg.sampleRate = kAudioSampleRate;
-                dev_cfg.dataCallback = &VideoPlayer::Impl::ma_video_audio_callback;
-                dev_cfg.pUserData = impl_.get();
-                if (ma_device_init(nullptr, &dev_cfg, &dev) == MA_SUCCESS) {
-                    dev_ok = true;
-                    (void)ma_device_start(&dev);
-                } else {
-                    // Headless fallback: keep wall-clock pacing.
-                    ma_pcm_rb_uninit(&rb);
-                    rb_ok = false;
-                }
-            }
-        } else if (swr_ctx) {
-            swr_free(&swr_ctx);
-        }
-        av_channel_layout_uninit(&out_ch_layout);
-    }
-
+void VideoPlayer::load_file_async(
+    const std::filesystem::path& video_path,
+    double preview_cap_seconds,
+    bool auto_play) {
+    impl_->unload_all();
     {
         std::lock_guard lock(impl_->mu);
-        impl_->fmt_ctx = fmt_ctx;
-        impl_->v_dec = v_dec;
-        impl_->a_dec = a_dec;
-        impl_->sws_ctx = sws_ctx;
-        impl_->swr_ctx = swr_ctx;
-        impl_->video_stream_idx = v_idx;
-        impl_->audio_stream_idx = a_idx;
-        impl_->video_tb = fmt_ctx->streams[v_idx]->time_base;
-        if (a_idx >= 0) {
-            impl_->audio_tb = fmt_ctx->streams[a_idx]->time_base;
-        }
-        impl_->audio_rb = rb;
-        impl_->rb_initialized = rb_ok;
-        impl_->audio_dev = dev;
-        impl_->audio_dev_initialized = dev_ok;
-        impl_->cb_resample_buf.assign(static_cast<std::size_t>(8192U) * kAudioChannels, 0.0F);
-        impl_->cb_src_frac = 0.0;
-        impl_->cb_prev_l = 0.0F;
-        impl_->cb_prev_r = 0.0F;
-        impl_->audio_media_usec_played.store(0ULL, std::memory_order_release);
-        impl_->audio_clock_base_sec = 0.0;
-
-        impl_->loaded = true;
-        impl_->playing = false;
-        impl_->paused = false;
-        impl_->has_audio = (a_idx >= 0);
-        impl_->width = v_dec->width;
-        impl_->height = v_dec->height;
-        impl_->duration_seconds = (fmt_ctx->duration > 0)
-            ? (static_cast<double>(fmt_ctx->duration) / static_cast<double>(AV_TIME_BASE))
-            : 0.0;
-        impl_->position_seconds = 0.0;
-        impl_->current_path = video_path;
-        impl_->current_file_name = video_path.filename().string();
-        impl_->stop_thread.store(false, std::memory_order_release);
-        impl_->decode_thread = std::thread([this]() {
-            impl_->decode_loop();
-        });
+        impl_->last_error.clear();
     }
+    impl_->cancel_load.store(false, std::memory_order_release);
+    impl_->loading.store(true, std::memory_order_release);
+    impl_->loader_thread = std::thread([this, video_path, preview_cap_seconds, auto_play]() {
+        std::string err;
+        const bool ok = impl_->open_and_start(
+            video_path, preview_cap_seconds, auto_play, &impl_->cancel_load, err);
+        if (!ok && !impl_->cancel_load.load(std::memory_order_acquire)) {
+            impl_->set_error(err.empty() ? "Failed to open video file" : std::move(err));
+        }
+        impl_->loading.store(false, std::memory_order_release);
+    });
+}
 
+bool VideoPlayer::is_loading() const {
+    return impl_->loading.load(std::memory_order_acquire);
+}
+
+bool VideoPlayer::consume_last_error(std::string& out_error) {
+    std::lock_guard lock(impl_->mu);
+    if (impl_->last_error.empty()) {
+        return false;
+    }
+    out_error = std::move(impl_->last_error);
+    impl_->last_error.clear();
     return true;
 }
 
 void VideoPlayer::unload() {
-    impl_->unload_internal();
+    impl_->unload_all();
 }
 
 bool VideoPlayer::play() {
@@ -918,13 +1169,17 @@ bool VideoPlayer::verify_video_decodable(
         out_error = "Video file missing: " + video_path.string();
         return false;
     }
+    if (std::filesystem::file_size(video_path, ec) == 0ULL) {
+        out_error = "Video file is empty (0 bytes): " + video_path.filename().string();
+        return false;
+    }
 
     AVFormatContext* fmt_ctx = nullptr;
     AVCodecContext* v_dec = nullptr;
     AVCodecContext* a_dec = nullptr;
     int v_idx = -1;
     int a_idx = -1;
-    if (!open_ffmpeg_streams(video_path, fmt_ctx, v_dec, a_dec, v_idx, a_idx, out_error)) {
+    if (!open_ffmpeg_streams(video_path, fmt_ctx, v_dec, a_dec, v_idx, a_idx, nullptr, out_error)) {
         if (v_dec) avcodec_free_context(&v_dec);
         if (a_dec) avcodec_free_context(&a_dec);
         if (fmt_ctx) avformat_close_input(&fmt_ctx);
@@ -934,7 +1189,7 @@ bool VideoPlayer::verify_video_decodable(
     out_info.width = v_dec->width;
     out_info.height = v_dec->height;
     out_info.has_audio = (a_idx >= 0);
-    if (fmt_ctx->duration > 0) {
+    if (fmt_ctx->duration != AV_NOPTS_VALUE && fmt_ctx->duration > 0) {
         out_info.duration_seconds =
             static_cast<double>(fmt_ctx->duration) / static_cast<double>(AV_TIME_BASE);
     }
@@ -943,25 +1198,55 @@ bool VideoPlayer::verify_video_decodable(
         out_info.fps = av_q2d(avg_fps);
     }
 
-    SwsContext* sws_ctx = sws_getContext(
-        v_dec->width, v_dec->height, v_dec->pix_fmt,
-        v_dec->width, v_dec->height, AV_PIX_FMT_RGBA,
-        SWS_BILINEAR, nullptr, nullptr, nullptr);
-
+    SwsContext* sws_ctx = nullptr;
     AVPacket* pkt = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     bool decoded_one = false;
 
-    if (sws_ctx && pkt && frame) {
+    auto try_scale_frame = [&](const AVFrame* f) -> bool {
+        if (f == nullptr || f->data[0] == nullptr || f->linesize[0] == 0) {
+            return false;
+        }
+        if (f->width <= 0 || f->height <= 0 ||
+            f->width > kMaxVideoDimension || f->height > kMaxVideoDimension) {
+            return false;
+        }
+        const std::uint64_t bytes =
+            static_cast<std::uint64_t>(f->width) * static_cast<std::uint64_t>(f->height) * 4ULL;
+        if (bytes == 0ULL || bytes > kMaxRgbaFrameBytes) {
+            return false;
+        }
+        const AVPixelFormat src_fmt = normalize_sws_pix_fmt(static_cast<AVPixelFormat>(f->format));
+        if (!is_sws_supported_pix_fmt(src_fmt)) {
+            return false;
+        }
+        sws_ctx = sws_getCachedContext(
+            sws_ctx, f->width, f->height, src_fmt,
+            f->width, f->height, AV_PIX_FMT_RGBA,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (!sws_ctx) {
+            return false;
+        }
+        try {
+            std::vector<std::uint8_t> rgba(static_cast<std::size_t>(bytes) + 64U);
+            uint8_t* dst[4] = {rgba.data(), nullptr, nullptr, nullptr};
+            int stride[4] = {f->width * 4, 0, 0, 0};
+            if (sws_scale(sws_ctx, f->data, f->linesize, 0, f->height, dst, stride) > 0) {
+                out_info.width = f->width;
+                out_info.height = f->height;
+                return true;
+            }
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        return false;
+    };
+
+    if (pkt && frame) {
         while (av_read_frame(fmt_ctx, pkt) >= 0 && !decoded_one) {
             if (pkt->stream_index == v_idx && avcodec_send_packet(v_dec, pkt) >= 0) {
                 if (avcodec_receive_frame(v_dec, frame) >= 0) {
-                    std::vector<std::uint8_t> rgba(
-                        static_cast<std::size_t>(v_dec->width) * static_cast<std::size_t>(v_dec->height) * 4U);
-                    uint8_t* dst[4] = {rgba.data(), nullptr, nullptr, nullptr};
-                    int stride[4] = {v_dec->width * 4, 0, 0, 0};
-                    sws_scale(sws_ctx, frame->data, frame->linesize, 0, v_dec->height, dst, stride);
-                    decoded_one = true;
+                    decoded_one = try_scale_frame(frame);
                 }
             }
             av_packet_unref(pkt);
@@ -969,7 +1254,7 @@ bool VideoPlayer::verify_video_decodable(
         if (!decoded_one) {
             (void)avcodec_send_packet(v_dec, nullptr);
             if (avcodec_receive_frame(v_dec, frame) >= 0) {
-                decoded_one = true;
+                decoded_one = try_scale_frame(frame);
             }
         }
     }

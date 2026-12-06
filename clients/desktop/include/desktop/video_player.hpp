@@ -42,6 +42,12 @@ public:
     VideoPlayer& operator=(const VideoPlayer&) = delete;
 
     bool load_file(const std::filesystem::path& video_path, std::string& out_error);
+    void load_file_async(
+        const std::filesystem::path& video_path,
+        double preview_cap_seconds = 0.0,
+        bool auto_play = true);
+    bool is_loading() const;
+    bool consume_last_error(std::string& out_error);
     void unload();
 
     bool play();
