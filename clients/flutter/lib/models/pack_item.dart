@@ -1,0 +1,152 @@
+import '../theme/kaarbit_theme.dart';
+
+class PackItem {
+  const PackItem({
+    required this.packId,
+    required this.sellerId,
+    required this.title,
+    required this.artist,
+    required this.mediaType,
+    this.storeId = '',
+    this.storeName = '',
+    this.reputationTag = 'New Seller',
+    this.sellerAvgRating = 0.0,
+    this.sellerRatingCount = 0,
+    this.priceCents = 0,
+    this.coverArtB64 = '',
+    this.coverUrl = '',
+    this.tags = const <String>[],
+    this.isOwned = false,
+    this.isCreator = false,
+    this.isArchived = false,
+    this.seederOnline = false,
+    this.isTrailer = false,
+    this.trailerPackId = '',
+    this.seriesId = '',
+    this.seriesTitle = '',
+    this.episodeNumber = 0,
+  });
+
+  final String packId;
+  final String sellerId;
+  final String title;
+  final String artist;
+  final String mediaType;
+  final String storeId;
+  final String storeName;
+  final String reputationTag;
+  final double sellerAvgRating;
+  final int sellerRatingCount;
+  final int priceCents;
+  final String coverArtB64;
+  final String coverUrl;
+  final List<String> tags;
+  final bool isOwned;
+  final bool isCreator;
+  final bool isArchived;
+  final bool seederOnline;
+  final bool isTrailer;
+  final String trailerPackId;
+  final String seriesId;
+  final String seriesTitle;
+  final int episodeNumber;
+
+  bool get hasAccess => isOwned || isCreator;
+
+  bool get isVideo {
+    final upper = mediaType.toUpperCase();
+    return upper == 'MOVIE' || upper == 'VIDEO';
+  }
+
+  String get formattedPrice => KaarbitTheme.formatUsdCents(priceCents);
+
+  factory PackItem.fromDiscoveryJson(Map<String, dynamic> json) {
+    final rawPack = json['pack'];
+    final packMap = rawPack is Map<String, dynamic> ? rawPack : json;
+    return PackItem(
+      packId: _readString(packMap['pack_id']),
+      sellerId: _readString(json['seller_id']).isNotEmpty
+          ? _readString(json['seller_id'])
+          : _readString(packMap['seller_id']),
+      title: _readString(packMap['title'], fallback: 'Untitled Pack'),
+      artist: _readString(packMap['artist'], fallback: _readString(json['store_name'], fallback: 'Unknown Creator')),
+      mediaType: _readString(packMap['media_type'], fallback: 'MUSIC'),
+      storeId: _readString(json['store_id']),
+      storeName: _readString(json['store_name']),
+      reputationTag: _readString(json['reputation_tag'], fallback: 'New Seller'),
+      sellerAvgRating: _readDouble(json['seller_avg_rating']),
+      sellerRatingCount: _readInt(json['seller_rating_count']),
+      priceCents: _readInt(packMap['price_cents']),
+      coverArtB64: _readString(packMap['cover_art_b64']),
+      coverUrl: _readString(packMap['cover_url']),
+      tags: _readStringList(packMap['tags']),
+      isOwned: _readBool(packMap['is_owned']),
+      isCreator: _readBool(packMap['is_creator']),
+      isArchived: _readBool(packMap['is_archived']),
+      seederOnline: _readBool(packMap['seeder_online']),
+      isTrailer: _readBool(packMap['is_trailer']),
+      trailerPackId: _readString(packMap['trailer_pack_id']),
+      seriesId: _readString(packMap['series_id']),
+      seriesTitle: _readString(packMap['series_title']),
+      episodeNumber: _readInt(packMap['episode_number']),
+    );
+  }
+
+  factory PackItem.fromCatalogJson(Map<String, dynamic> json) {
+    return PackItem(
+      packId: _readString(json['pack_id']),
+      sellerId: _readString(json['seller_id']),
+      title: _readString(json['title'], fallback: 'Untitled Pack'),
+      artist: _readString(json['artist'], fallback: 'Unknown Creator'),
+      mediaType: _readString(json['media_type'], fallback: 'MUSIC'),
+      priceCents: _readInt(json['price_cents']),
+      coverArtB64: _readString(json['cover_art_b64']),
+      coverUrl: _readString(json['cover_url']),
+      tags: _readStringList(json['tags']),
+      isOwned: _readBool(json['is_owned']),
+      isCreator: _readBool(json['is_creator']),
+      isArchived: _readBool(json['is_archived']),
+      seederOnline: _readBool(json['seeder_online']),
+      isTrailer: _readBool(json['is_trailer']),
+      trailerPackId: _readString(json['trailer_pack_id']),
+      seriesId: _readString(json['series_id']),
+      seriesTitle: _readString(json['series_title']),
+      episodeNumber: _readInt(json['episode_number']),
+    );
+  }
+
+  static String _readString(dynamic val, {String fallback = ''}) {
+    if (val is String) {
+      return val;
+    }
+    return fallback;
+  }
+
+  static int _readInt(dynamic val) {
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    if (val is String) return int.tryParse(val) ?? 0;
+    return 0;
+  }
+
+  static double _readDouble(dynamic val) {
+    if (val is double) return val;
+    if (val is num) return val.toDouble();
+    if (val is String) return double.tryParse(val) ?? 0.0;
+    return 0.0;
+  }
+
+  static bool _readBool(dynamic val) {
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) return val.toLowerCase() == 'true' || val == '1';
+    return false;
+  }
+
+  static List<String> _readStringList(dynamic val) {
+    if (val is List) {
+      return val.whereType<String>().toList(growable: false);
+    }
+    return const <String>[];
+  }
+}
