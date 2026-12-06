@@ -20,3 +20,7 @@ vcpkg_installed/
 *.part
 *.wav
 *.env
+
+# Local toolchains (Flutter, JDK, Android SDK/NDK, Gradle/Pub caches)
+.toolchains/
+
