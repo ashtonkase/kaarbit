@@ -299,7 +299,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         hasScrollBody: false,
         child: Center(
           child: Text(
-            'No series match the current filter. Create one in Manage Series!',
+            'No active series right now.',
             style: TextStyle(color: KaarbitTheme.textMuted),
           ),
         ),

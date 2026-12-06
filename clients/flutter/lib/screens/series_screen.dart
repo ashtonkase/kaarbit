@@ -109,12 +109,14 @@ class SeriesScreen extends StatelessWidget {
               child: Center(
                 child: appState.isBusy
                     ? const CircularProgressIndicator()
-                    : const Padding(
-                        padding: EdgeInsets.all(24),
+                    : Padding(
+                        padding: const EdgeInsets.all(24),
                         child: Text(
-                          'No series match the current filter. Create one in Manage Series!',
+                          appState.seriesList.isEmpty
+                              ? 'No active series right now.'
+                              : 'No series match the current filter. Create one in Manage Series!',
                           textAlign: TextAlign.center,
-                          style: TextStyle(color: KaarbitTheme.textMuted),
+                          style: const TextStyle(color: KaarbitTheme.textMuted),
                         ),
                       ),
               ),

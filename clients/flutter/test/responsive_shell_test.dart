@@ -179,8 +179,31 @@ Future<AppState> _buildTestAppState({
       );
     }
     if (path == '/series') {
+      final seriesPayload = <Map<String, dynamic>>[];
+      if (offlineDbHasStalePacks) {
+        seriesPayload.add(<String, dynamic>{
+          'id': 'ctest-offline-series-1',
+          'creator_id': 'ctest-offline-creator',
+          'title': 'Neon Midnight Chronicles offline',
+          'media_type': 'MUSIC',
+          'episode_count': 1,
+          'follower_count': 2,
+          'is_following': false,
+        });
+      }
+      if (!emptyBackend && !onlineStoreWithZeroMatches) {
+        seriesPayload.add(<String, dynamic>{
+          'id': 'online-series-1',
+          'creator_id': 's1',
+          'title': 'Lagos Live Sessions',
+          'media_type': 'MUSIC',
+          'episode_count': 2,
+          'follower_count': 5,
+          'is_following': false,
+        });
+      }
       return http.Response(
-        jsonEncode(<String, dynamic>{'series': <dynamic>[]}),
+        jsonEncode(<String, dynamic>{'series': seriesPayload}),
         200,
       );
     }
@@ -305,16 +328,14 @@ void main() {
       findsOneWidget,
     );
 
-    // 2. Series empty state
+    // 2. Series empty state (offline creator series hidden, 0 badge hidden)
+    expect(state.seriesList, isEmpty);
+    expect(find.text('Neon Midnight Chronicles offline'), findsNothing);
     state.setTab(NavTab.series);
     await tester.pumpAndSettle();
     expect(find.text('Creator Series & Episodic Drops'), findsOneWidget);
-    expect(
-      find.text(
-        'No series match the current filter. Create one in Manage Series!',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Neon Midnight Chronicles offline'), findsNothing);
+    expect(find.text('No active series right now.'), findsOneWidget);
 
     // 3. My Library empty state
     state.setTab(NavTab.library);
@@ -456,6 +477,34 @@ void main() {
         expect(chip.side, BorderSide.none);
       }
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Series tab shows only online creator series and updates sidebar count badge',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final state = await _buildTestAppState(
+      emptyBackend: false,
+      offlineDbHasStalePacks: true,
+    );
+    await tester.pumpWidget(KaarbitApp(appState: state));
+    await tester.pumpAndSettle();
+
+    // Only the online store's series ('s1') is visible; offline CTest series is hidden.
+    expect(state.seriesList.length, 1);
+    expect(state.seriesList.single.title, 'Lagos Live Sessions');
+    expect(find.text('Neon Midnight Chronicles offline'), findsNothing);
+
+    state.setTab(NavTab.series);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lagos Live Sessions'), findsOneWidget);
+    expect(find.text('Neon Midnight Chronicles offline'), findsNothing);
+    expect(find.text('No active series right now.'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

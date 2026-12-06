@@ -165,7 +165,9 @@ class AppState extends ChangeNotifier {
 
   List<PackItem> get discoverPacks => _discoverPacks;
   List<OnlineStoreEntry> get onlineStores => _onlineStores;
-  List<SeriesItem> get seriesList => _seriesList;
+  List<SeriesItem> get seriesList =>
+      filterOnlineSeries(_seriesList, _onlineStores);
+  List<SeriesItem> get allSeriesList => _seriesList;
   List<SeriesItem> get mySeries => _seriesList
       .where((s) => s.creatorId == api.currentUserId)
       .toList(growable: false);
@@ -527,6 +529,35 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Filters public series to those backed by a currently online creator store
+  /// (mirrors Discover's online-store presence filter).
+  static List<SeriesItem> filterOnlineSeries(
+    List<SeriesItem> series,
+    List<OnlineStoreEntry> onlineStores,
+  ) {
+    if (onlineStores.isEmpty) {
+      return const <SeriesItem>[];
+    }
+    final onlineSellerIds = <String>{};
+    final onlineStoreIds = <String>{};
+    final onlineSeriesIds = <String>{};
+    for (final st in onlineStores) {
+      if (st.sellerId.isNotEmpty) onlineSellerIds.add(st.sellerId);
+      if (st.storeId.isNotEmpty) onlineStoreIds.add(st.storeId);
+      for (final pk in st.packs) {
+        if (pk.seriesId.isNotEmpty) onlineSeriesIds.add(pk.seriesId);
+      }
+    }
+    return series.where((s) {
+      if (s.creatorId.isNotEmpty &&
+          (onlineSellerIds.contains(s.creatorId) ||
+              onlineStoreIds.contains(s.creatorId))) {
+        return true;
+      }
+      return s.id.isNotEmpty && onlineSeriesIds.contains(s.id);
+    }).toList(growable: false);
+  }
+
   Future<void> refreshSeries({bool silent = false}) async {
     if (!silent) {
       _isBusy = true;
@@ -534,7 +565,13 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      _seriesList = await api.fetchSeries();
+      final results = await Future.wait<dynamic>(<Future<dynamic>>[
+        api.fetchOnlineStores(),
+        api.fetchSeries(),
+      ]);
+      _onlineStores = results[0] as List<OnlineStoreEntry>;
+      _seriesList = results[1] as List<SeriesItem>;
+      _isOnline = true;
     } catch (e) {
       if (!silent) {
         _errorMessage = e.toString();
