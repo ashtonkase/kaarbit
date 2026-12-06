@@ -344,53 +344,41 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> playPack(PackItem pack, {required bool preview}) async {
-    await playback.playItem(
-      PlaybackItem(
-        packId: pack.packId,
-        title: pack.title,
-        artist: pack.artist,
-        mediaUrl: preview
-            ? api.previewMediaUrl(pack.packId)
-            : api.streamMediaUrl(pack.packId),
-        isVideo: pack.isVideo,
-        isPreview: preview,
-        coverArtB64: pack.coverArtB64,
-        coverUrl: pack.coverUrl,
-        httpHeaders: api.authHeaders,
-      ),
+    if (preview) {
+      final trailerId = pack.trailerPackId.isNotEmpty
+          ? pack.trailerPackId
+          : (pack.isTrailer ? pack.packId : '');
+      if (trailerId.isEmpty) {
+        playback.reportError('No preview trailer attached to this pack.');
+        return;
+      }
+      if (api.isAuthenticated &&
+          pack.sellerId.isNotEmpty &&
+          api.currentUserId != pack.sellerId) {
+        try {
+          final pull = await api.pullTrailer(
+            sellerId: pack.sellerId,
+            trailerPackId: trailerId,
+            packTitle: pack.title,
+          );
+          playback.reportError(
+            'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires a peer client.',
+          );
+          return;
+        } catch (e) {
+          playback.reportError(e.toString());
+          return;
+        }
+      }
+    }
+    playback.reportError(
+      'Direct media streaming is served P2P from online seeders, not HTTP on server.exe.',
     );
   }
 
   Future<void> playLibraryItem(LibraryItem item) async {
-    final queue = _activeLibrary
-        .map(
-          (entry) => PlaybackItem(
-            packId: entry.packId,
-            title: entry.packTitle,
-            artist: entry.artist,
-            mediaUrl: api.streamMediaUrl(entry.packId),
-            isVideo: entry.isVideo,
-            isPreview: false,
-            httpHeaders: api.authHeaders,
-          ),
-        )
-        .toList(growable: false);
-    final idx = queue.indexWhere((q) => q.packId == item.packId);
-    await playback.playQueue(
-      queue.isNotEmpty
-          ? queue
-          : <PlaybackItem>[
-              PlaybackItem(
-                packId: item.packId,
-                title: item.packTitle,
-                artist: item.artist,
-                mediaUrl: api.streamMediaUrl(item.packId),
-                isVideo: item.isVideo,
-                isPreview: false,
-                httpHeaders: api.authHeaders,
-              ),
-            ],
-      startIndex: idx < 0 ? 0 : idx,
+    playback.reportError(
+      'Owned packs transfer P2P from online seeders (seeder ${item.seederOnline ? 'online' : 'offline'}).',
     );
   }
 

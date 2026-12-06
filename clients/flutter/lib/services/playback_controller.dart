@@ -96,7 +96,7 @@ class MediaKitPlaybackBackend implements PlaybackBackend {
 }
 
 class PlaybackController extends ChangeNotifier {
-  PlaybackController({required PlaybackBackend backend}) : _backend = backend {
+  PlaybackController({required this._backend}) {
     _subscriptions.add(
       _backend.playingStream.listen((playing) {
         _isPlaying = playing;
@@ -242,6 +242,11 @@ class PlaybackController extends ChangeNotifier {
     _previewLimitReached = false;
     _lastError = null;
     await _backend.stop();
+    notifyListeners();
+  }
+
+  void reportError(String message) {
+    _lastError = message;
     notifyListeners();
   }
 

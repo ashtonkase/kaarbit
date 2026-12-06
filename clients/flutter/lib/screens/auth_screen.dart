@@ -1,5 +1,7 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/api_client.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 
@@ -13,14 +15,13 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  final _emailController = TextEditingController();
-  final _passwordController = TextEditingController();
+  final _uuidController = TextEditingController();
+  final _generatedUuidController = TextEditingController();
   final _nameController = TextEditingController();
-  final _localUuidController = TextEditingController();
+  final _emailController = TextEditingController();
   late final TextEditingController _serverController;
 
-  bool _isRegister = false;
-  bool _useLocalUuid = false;
+  bool _isCreateAccount = false;
   bool _submitting = false;
   String? _error;
 
@@ -28,16 +29,24 @@ class _AuthScreenState extends State<AuthScreen> {
   void initState() {
     super.initState();
     _serverController = TextEditingController(text: widget.appState.api.baseUrl);
+    _generatedUuidController.text = ApiClient.generateUuidV4();
   }
 
   @override
   void dispose() {
-    _emailController.dispose();
-    _passwordController.dispose();
+    _uuidController.dispose();
+    _generatedUuidController.dispose();
     _nameController.dispose();
-    _localUuidController.dispose();
+    _emailController.dispose();
     _serverController.dispose();
     super.dispose();
+  }
+
+  void _regenerateUuid() {
+    setState(() {
+      _generatedUuidController.text = ApiClient.generateUuidV4();
+      _error = null;
+    });
   }
 
   Future<void> _submit() async {
@@ -51,23 +60,15 @@ class _AuthScreenState extends State<AuthScreen> {
         await widget.appState.api.setBaseUrl(serverUrl);
       }
 
-      if (_useLocalUuid) {
-        await widget.appState.api.signInLocalProfile(
-          userId: _localUuidController.text,
-          displayName: _nameController.text,
-        );
-      } else if (_isRegister) {
-        await widget.appState.api.register(
-          email: _emailController.text,
-          password: _passwordController.text,
-          displayName: _nameController.text,
-        );
-      } else {
-        await widget.appState.api.login(
-          email: _emailController.text,
-          password: _passwordController.text,
-        );
-      }
+      final targetUuid = _isCreateAccount
+          ? _generatedUuidController.text
+          : _uuidController.text;
+
+      await widget.appState.api.signInWithUuid(
+        userId: targetUuid,
+        displayName: _nameController.text,
+        email: _emailController.text,
+      );
 
       await widget.appState.refreshAll();
     } catch (e) {
@@ -89,7 +90,7 @@ class _AuthScreenState extends State<AuthScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
+            constraints: const BoxConstraints(maxWidth: 460),
             child: Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
@@ -141,75 +142,117 @@ class _AuthScreenState extends State<AuthScreen> {
                     controller: _serverController,
                     decoration: const InputDecoration(
                       labelText: 'Control Plane Server URL',
-                      hintText: 'https://api.kaarbit.ng or trycloudflare.com',
+                      hintText: 'http://127.0.0.1:8080 or https://api.kaarbit.ng',
                       prefixIcon: Icon(Icons.dns_rounded, size: 18),
                     ),
                     keyboardType: TextInputType.url,
                   ),
-                  const SizedBox(height: 12),
-                  Row(
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: <Widget>[
-                      Expanded(
-                        child: SegmentedButton<bool>(
-                          segments: const <ButtonSegment<bool>>[
-                            ButtonSegment<bool>(value: false, label: Text('Sign In')),
-                            ButtonSegment<bool>(value: true, label: Text('Register')),
-                          ],
-                          selected: <bool>{_isRegister},
-                          onSelectionChanged: (s) {
-                            setState(() {
-                              _useLocalUuid = false;
-                              _isRegister = s.first;
-                            });
-                          },
-                        ),
+                      ActionChip(
+                        label: const Text('Local (127.0.0.1:8080)'),
+                        onPressed: _submitting
+                            ? null
+                            : () => _serverController.text = 'http://127.0.0.1:8080',
+                      ),
+                      ActionChip(
+                        label: const Text('Production (api.kaarbit.ng)'),
+                        onPressed: _submitting
+                            ? null
+                            : () => _serverController.text = 'https://api.kaarbit.ng',
                       ),
                     ],
                   ),
                   const SizedBox(height: 14),
-                  if (_useLocalUuid) ...<Widget>[
-                    TextField(
-                      controller: _localUuidController,
-                      decoration: const InputDecoration(
-                        labelText: 'User UUID',
-                        hintText: '00000000-0000-4000-8000-000000000001',
+                  SegmentedButton<bool>(
+                    segments: const <ButtonSegment<bool>>[
+                      ButtonSegment<bool>(
+                        value: false,
+                        label: Text('Sign In (UUID)'),
                       ),
-                    ),
-                    const SizedBox(height: 12),
+                      ButtonSegment<bool>(
+                        value: true,
+                        label: Text('Create Account'),
+                      ),
+                    ],
+                    selected: <bool>{_isCreateAccount},
+                    onSelectionChanged: (s) {
+                      setState(() {
+                        _isCreateAccount = s.first;
+                        _error = null;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  if (_isCreateAccount) ...<Widget>[
                     TextField(
-                      controller: _nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Display Handle',
-                        hintText: 'Creator',
+                      controller: _generatedUuidController,
+                      readOnly: true,
+                      decoration: InputDecoration(
+                        labelText: 'New Account UUIDv4',
+                        helperText:
+                            'Save this UUID to access your wallet & library on any device.',
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            IconButton(
+                              tooltip: 'Copy UUID',
+                              icon: const Icon(Icons.copy_rounded, size: 18),
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(
+                                    text: _generatedUuidController.text,
+                                  ),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Account UUID copied.'),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              tooltip: 'Generate New UUID',
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              onPressed: _submitting ? null : _regenerateUuid,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ] else ...<Widget>[
-                    if (_isRegister) ...<Widget>[
-                      TextField(
-                        controller: _nameController,
-                        decoration: const InputDecoration(
-                          labelText: 'Display Name / Handle',
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
                     TextField(
-                      controller: _emailController,
+                      controller: _uuidController,
                       decoration: const InputDecoration(
-                        labelText: 'Email',
+                        labelText: 'Existing KAARBIT Account UUID',
+                        hintText: '550e8400-e29b-41d4-a716-446655440000',
+                        prefixIcon: Icon(Icons.key_rounded, size: 18),
                       ),
-                      keyboardType: TextInputType.emailAddress,
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _passwordController,
-                      decoration: const InputDecoration(
-                        labelText: 'Password',
-                      ),
-                      obscureText: true,
                       onSubmitted: (_) => _submit(),
                     ),
                   ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _nameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Display Name / Handle (optional)',
+                      hintText: 'KAARBIT Member',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _emailController,
+                    decoration: const InputDecoration(
+                      labelText: 'Email for Paystack Receipts (optional)',
+                      hintText: 'buyer@kaarbit.ng',
+                    ),
+                    keyboardType: TextInputType.emailAddress,
+                    onSubmitted: (_) => _submit(),
+                  ),
                   if (_error != null) ...<Widget>[
                     const SizedBox(height: 12),
                     Container(
@@ -238,24 +281,9 @@ class _AuthScreenState extends State<AuthScreen> {
                       child: Text(
                         _submitting
                             ? 'Connecting...'
-                            : (_useLocalUuid
-                                ? 'Continue with UUID'
-                                : (_isRegister ? 'Create Account' : 'Sign In')),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextButton(
-                    onPressed: _submitting
-                        ? null
-                        : () => setState(() => _useLocalUuid = !_useLocalUuid),
-                    child: Text(
-                      _useLocalUuid
-                          ? 'Use Email & Password instead'
-                          : 'Use Local / Dev UUID Profile',
-                      style: const TextStyle(
-                        color: KaarbitTheme.textMuted,
-                        fontSize: 12,
+                            : (_isCreateAccount
+                                ? 'Create Instant Account'
+                                : 'Sign In with UUID'),
                       ),
                     ),
                   ),

@@ -57,14 +57,36 @@ class AccountScreen extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              session?.userId ?? '',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: KaarbitTheme.textMuted,
-                                fontSize: 12,
-                              ),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    session?.userId ?? '',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: KaarbitTheme.textMuted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                if (session != null && session.userId.isNotEmpty)
+                                  IconButton(
+                                    tooltip: 'Copy Account UUID',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      Clipboard.setData(
+                                        ClipboardData(text: session.userId),
+                                      );
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('Account UUID copied.'),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.copy_rounded, size: 15),
+                                  ),
+                              ],
                             ),
                           ],
                         ),

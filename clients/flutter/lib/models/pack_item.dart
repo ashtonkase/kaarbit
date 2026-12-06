@@ -12,10 +12,14 @@ class PackItem {
     this.reputationTag = 'New Seller',
     this.sellerAvgRating = 0.0,
     this.sellerRatingCount = 0,
+    this.sellerVerifiedSalesCount = 0,
     this.priceCents = 0,
     this.coverArtB64 = '',
     this.coverUrl = '',
     this.tags = const <String>[],
+    this.trackNames = const <String>[],
+    this.fileName = '',
+    this.fileCount = 1,
     this.isOwned = false,
     this.isCreator = false,
     this.isArchived = false,
@@ -25,6 +29,15 @@ class PackItem {
     this.seriesId = '',
     this.seriesTitle = '',
     this.episodeNumber = 0,
+    this.remainingFreeDownloads = 0,
+    this.nextRedownloadFeeCents = 0,
+    this.createdAtUnix = 0,
+    this.sales7d = 0,
+    this.totalSales = 0,
+    this.packAvgRating = 0.0,
+    this.packRatingCount = 0,
+    this.bayesianRating = 0.0,
+    this.trendingScore = 0.0,
   });
 
   final String packId;
@@ -37,10 +50,14 @@ class PackItem {
   final String reputationTag;
   final double sellerAvgRating;
   final int sellerRatingCount;
+  final int sellerVerifiedSalesCount;
   final int priceCents;
   final String coverArtB64;
   final String coverUrl;
   final List<String> tags;
+  final List<String> trackNames;
+  final String fileName;
+  final int fileCount;
   final bool isOwned;
   final bool isCreator;
   final bool isArchived;
@@ -50,6 +67,15 @@ class PackItem {
   final String seriesId;
   final String seriesTitle;
   final int episodeNumber;
+  final int remainingFreeDownloads;
+  final int nextRedownloadFeeCents;
+  final int createdAtUnix;
+  final int sales7d;
+  final int totalSales;
+  final double packAvgRating;
+  final int packRatingCount;
+  final double bayesianRating;
+  final double trendingScore;
 
   bool get hasAccess => isOwned || isCreator;
 
@@ -69,17 +95,24 @@ class PackItem {
           ? _readString(json['seller_id'])
           : _readString(packMap['seller_id']),
       title: _readString(packMap['title'], fallback: 'Untitled Pack'),
-      artist: _readString(packMap['artist'], fallback: _readString(json['store_name'], fallback: 'Unknown Creator')),
+      artist: _readString(
+        packMap['artist'],
+        fallback: _readString(json['store_name'], fallback: 'Unknown Creator'),
+      ),
       mediaType: _readString(packMap['media_type'], fallback: 'MUSIC'),
       storeId: _readString(json['store_id']),
       storeName: _readString(json['store_name']),
       reputationTag: _readString(json['reputation_tag'], fallback: 'New Seller'),
       sellerAvgRating: _readDouble(json['seller_avg_rating']),
       sellerRatingCount: _readInt(json['seller_rating_count']),
+      sellerVerifiedSalesCount: _readInt(json['seller_verified_sales_count']),
       priceCents: _readInt(packMap['price_cents']),
       coverArtB64: _readString(packMap['cover_art_b64']),
       coverUrl: _readString(packMap['cover_url']),
       tags: _readStringList(packMap['tags']),
+      trackNames: _readStringList(packMap['track_names']),
+      fileName: _readString(packMap['file_name']),
+      fileCount: _readInt(packMap['file_count'], fallback: 1),
       isOwned: _readBool(packMap['is_owned']),
       isCreator: _readBool(packMap['is_creator']),
       isArchived: _readBool(packMap['is_archived']),
@@ -89,6 +122,15 @@ class PackItem {
       seriesId: _readString(packMap['series_id']),
       seriesTitle: _readString(packMap['series_title']),
       episodeNumber: _readInt(packMap['episode_number']),
+      remainingFreeDownloads: _readInt(packMap['remaining_free_downloads']),
+      nextRedownloadFeeCents: _readInt(packMap['next_redownload_fee_cents']),
+      createdAtUnix: _readInt(packMap['created_at_unix']),
+      sales7d: _readInt(packMap['sales_7d']),
+      totalSales: _readInt(packMap['total_sales']),
+      packAvgRating: _readDouble(packMap['pack_avg_rating']),
+      packRatingCount: _readInt(packMap['pack_rating_count']),
+      bayesianRating: _readDouble(packMap['bayesian_rating']),
+      trendingScore: _readDouble(packMap['trending_score']),
     );
   }
 
@@ -112,6 +154,7 @@ class PackItem {
       seriesId: _readString(json['series_id']),
       seriesTitle: _readString(json['series_title']),
       episodeNumber: _readInt(json['episode_number']),
+      createdAtUnix: _readInt(json['created_at_unix']),
     );
   }
 
@@ -122,11 +165,11 @@ class PackItem {
     return fallback;
   }
 
-  static int _readInt(dynamic val) {
+  static int _readInt(dynamic val, {int fallback = 0}) {
     if (val is int) return val;
     if (val is num) return val.toInt();
-    if (val is String) return int.tryParse(val) ?? 0;
-    return 0;
+    if (val is String) return int.tryParse(val) ?? fallback;
+    return fallback;
   }
 
   static double _readDouble(dynamic val) {
