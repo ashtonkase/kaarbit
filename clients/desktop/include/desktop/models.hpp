@@ -504,6 +504,7 @@ struct PersistedProfileState {
     PersistedEqualizerConfig equalizer{};
     std::vector<PersistedMountedPack> mounted_packs;
     std::vector<PersistedLibraryEntry> local_library;
+    std::vector<std::string> dismissed_notice_ids;
 };
 
 struct DuplicatePackWarning {

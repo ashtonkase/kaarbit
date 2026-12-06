@@ -65,6 +65,28 @@ struct WsWalletCreditedPayload {
 
 namespace {
 
+std::string make_notice_content_key(std::string_view title, std::string_view body) {
+    const std::string len_str = std::to_string(title.size());
+    std::string key;
+    key.reserve(8U + len_str.size() + 1U + title.size() + 1U + body.size());
+    key.append("content:");
+    key.append(len_str);
+    key.push_back(':');
+    key.append(title);
+    key.push_back(':');
+    key.append(body);
+    return key;
+}
+
+bool is_notice_dismissed(
+    const std::unordered_set<std::string>& dismissed_ids,
+    const AdminNoticeEntry& notice) {
+    if (!notice.id.empty() && dismissed_ids.contains(notice.id)) {
+        return true;
+    }
+    return dismissed_ids.contains(make_notice_content_key(notice.title, notice.body));
+}
+
 void ensure_sodium_init_once() {
     static std::once_flag once;
     std::call_once(once, []() {
@@ -519,6 +541,15 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         relay_stats_ = RelayStats{};
         series_list_.clear();
         drop_notifications_ = NotificationsListApiResponse{};
+        admin_notices_.clear();
+        dismissed_notice_ids_.clear();
+        if (has_loaded_state) {
+            for (const auto& dismissed_id : loaded_state.dismissed_notice_ids) {
+                if (!dismissed_id.empty()) {
+                    dismissed_notice_ids_.insert(dismissed_id);
+                }
+            }
+        }
         store_icon_path_ = has_loaded_state ? std::filesystem::path(loaded_state.store_icon_path) : std::filesystem::path{};
         store_icon_b64_ = has_loaded_state ? loaded_state.store_icon_b64 : std::string{};
         pack_meta_cache_.clear();
@@ -783,6 +814,13 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
                 .size_bytes = tr.size_bytes,
             });
         }
+        snapshot.dismissed_notice_ids.reserve(dismissed_notice_ids_.size());
+        for (const auto& dismissed_id : dismissed_notice_ids_) {
+            if (!dismissed_id.empty()) {
+                snapshot.dismissed_notice_ids.push_back(dismissed_id);
+            }
+        }
+        std::sort(snapshot.dismissed_notice_ids.begin(), snapshot.dismissed_notice_ids.end());
     }
 
     std::error_code ec;
@@ -2709,14 +2747,23 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
         ws_event_detail::WsAdminMessagePayload ev{};
         if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, json_sv)) {
             if (!ev.title.empty() && !ev.body.empty()) {
+                AdminNoticeEntry incoming{
+                    .id = ev.message_id,
+                    .target_user_id = ev.target_user_id,
+                    .is_broadcast = ev.is_broadcast,
+                    .title = ev.title,
+                    .body = ev.body,
+                    .created_at_utc = ev.created_at_utc,
+                };
+                bool should_toast = false;
                 {
                     std::lock_guard lock(self->state_mu_);
-                    const bool dismissed = !ev.message_id.empty() &&
-                        self->dismissed_notice_ids_.contains(ev.message_id);
+                    const bool dismissed = is_notice_dismissed(self->dismissed_notice_ids_, incoming);
                     if (!dismissed) {
                         bool exists = false;
                         for (const auto& existing : self->admin_notices_) {
-                            if (!ev.message_id.empty() && existing.id == ev.message_id) {
+                            if ((!incoming.id.empty() && existing.id == incoming.id) ||
+                                (existing.title == incoming.title && existing.body == incoming.body)) {
                                 exists = true;
                                 break;
                             }
@@ -2724,23 +2771,19 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
                         if (!exists) {
                             self->admin_notices_.insert(
                                 self->admin_notices_.begin(),
-                                AdminNoticeEntry{
-                                    .id = ev.message_id,
-                                    .target_user_id = ev.target_user_id,
-                                    .is_broadcast = ev.is_broadcast,
-                                    .title = ev.title,
-                                    .body = ev.body,
-                                    .created_at_utc = ev.created_at_utc,
-                                });
+                                std::move(incoming));
                             if (self->admin_notices_.size() > 10U) {
                                 self->admin_notices_.resize(10U);
                             }
+                            should_toast = true;
                         }
                     }
                 }
-                const std::string toast_title =
-                    std::string(ev.is_broadcast ? "[ADMIN BROADCAST] " : "[ADMIN NOTICE] ") + ev.title;
-                self->push_toast("admin_message", toast_title, ev.body, 12.0F);
+                if (should_toast) {
+                    const std::string toast_title =
+                        std::string(ev.is_broadcast ? "[ADMIN BROADCAST] " : "[ADMIN NOTICE] ") + ev.title;
+                    self->push_toast("admin_message", toast_title, ev.body, 12.0F);
+                }
             }
         }
         return;
@@ -2900,8 +2943,16 @@ bool DesktopController::refresh_admin_messages_now(std::string& out_error) {
     std::lock_guard lock(state_mu_);
     std::vector<AdminNoticeEntry> filtered;
     filtered.reserve(resp.messages.size());
+    std::unordered_set<std::string> seen_ids;
+    std::unordered_set<std::string> seen_content;
     for (auto& msg : resp.messages) {
-        if (!msg.id.empty() && dismissed_notice_ids_.contains(msg.id)) {
+        if (is_notice_dismissed(dismissed_notice_ids_, msg)) {
+            continue;
+        }
+        if (!msg.id.empty() && !seen_ids.insert(msg.id).second) {
+            continue;
+        }
+        if (!seen_content.insert(make_notice_content_key(msg.title, msg.body)).second) {
             continue;
         }
         filtered.push_back(std::move(msg));
@@ -2919,15 +2970,27 @@ std::vector<AdminNoticeEntry> DesktopController::active_admin_notices() const {
 }
 
 void DesktopController::dismiss_admin_notice(const std::string& notice_id) {
-    std::lock_guard lock(state_mu_);
-    if (!notice_id.empty()) {
-        dismissed_notice_ids_.insert(notice_id);
+    {
+        std::lock_guard lock(state_mu_);
+        if (!notice_id.empty()) {
+            dismissed_notice_ids_.insert(notice_id);
+        }
+        for (const auto& n : admin_notices_) {
+            const std::string content_key = make_notice_content_key(n.title, n.body);
+            if ((!notice_id.empty() && n.id == notice_id) || content_key == notice_id) {
+                dismissed_notice_ids_.insert(content_key);
+                if (!n.id.empty()) {
+                    dismissed_notice_ids_.insert(n.id);
+                }
+            }
+        }
+        admin_notices_.erase(
+            std::remove_if(admin_notices_.begin(), admin_notices_.end(), [&](const AdminNoticeEntry& n) {
+                return is_notice_dismissed(dismissed_notice_ids_, n);
+            }),
+            admin_notices_.end());
     }
-    admin_notices_.erase(
-        std::remove_if(admin_notices_.begin(), admin_notices_.end(), [&](const AdminNoticeEntry& n) {
-            return n.id == notice_id;
-        }),
-        admin_notices_.end());
+    save_profile_state_best_effort();
 }
 
 bool DesktopController::refresh_series_now(std::string& out_error) {

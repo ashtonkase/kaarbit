@@ -694,7 +694,108 @@ void run_desktop_pass3_checks(
             err),
         "DesktopController::submit_abuse_report failed: " + err);
 
-    buyer.disconnect();
+    // Pass 7E: Verify network notice deduplication and persistent dismissal across polls & restarts
+    {
+        auto send_admin_msg = [&](std::string title, std::string body_text) {
+            boost::asio::io_context tmp_ioc{1};
+            const control_plane::AdminSendMessageRequest msg{
+                .target_user_id = buyer_cfg.user_id,
+                .title = std::move(title),
+                .body = std::move(body_text),
+            };
+            std::string body;
+            (void)glz::write_json(msg, body);
+            http::response<http::string_body> res;
+            boost::asio::co_spawn(
+                tmp_ioc.get_executor(),
+                [&]() -> boost::asio::awaitable<void> {
+                    res = co_await send_http_request(
+                        port, http::verb::post, "/admin/message", body, kAdminKey);
+                },
+                boost::asio::detached);
+            tmp_ioc.run();
+            require(res.result() == http::status::ok, "Pass 7E admin message send failed");
+        };
+
+        // Send a duplicate of "Desktop Live Notice" (same title + body) and a second distinct notice
+        send_admin_msg("Desktop Live Notice", "Your account is verified.");
+        send_admin_msg("Maintenance Window", "Scheduled upgrade at 02:00 UTC.");
+
+        require(buyer.refresh_admin_messages_now(err), "refresh_admin_messages_now failed: " + err);
+
+        auto count_title = [](const std::vector<desktop::AdminNoticeEntry>& list, std::string_view title) {
+            int cnt = 0;
+            for (const auto& item : list) {
+                if (item.title == title) {
+                    ++cnt;
+                }
+            }
+            return cnt;
+        };
+
+        const auto after_poll = buyer.active_admin_notices();
+        require(count_title(after_poll, "Desktop Live Notice") == 1,
+                "Expected duplicate network notice to be deduplicated to 1 entry");
+        require(count_title(after_poll, "Maintenance Window") == 1,
+                "Expected distinct Maintenance Window notice to appear once");
+
+        std::string dismissed_id;
+        for (const auto& item : after_poll) {
+            if (item.title == "Desktop Live Notice") {
+                dismissed_id = item.id;
+                break;
+            }
+        }
+        require(!dismissed_id.empty(), "Expected non-empty notice ID for Desktop Live Notice");
+
+        buyer.dismiss_admin_notice(dismissed_id);
+        {
+            const auto after_dismiss = buyer.active_admin_notices();
+            require(count_title(after_dismiss, "Desktop Live Notice") == 0,
+                    "Dismissed notice must disappear immediately");
+            require(count_title(after_dismiss, "Maintenance Window") == 1,
+                    "Undismissed notice must remain visible");
+        }
+
+        // Repeated poll refreshes must not bring back the dismissed notice
+        for (int poll_i = 0; poll_i < 3; ++poll_i) {
+            require(buyer.refresh_admin_messages_now(err), "Repeated refresh_admin_messages_now failed: " + err);
+            const auto refreshed = buyer.active_admin_notices();
+            require(count_title(refreshed, "Desktop Live Notice") == 0,
+                    "Dismissed notice reappeared after poll refresh");
+            require(count_title(refreshed, "Maintenance Window") == 1,
+                    "Maintenance Window notice missing after poll refresh");
+        }
+
+        // Verify dismissed_notice_ids persisted to disk
+        desktop::PersistedProfileState saved{};
+        const bool reloaded = desktop::DesktopController::load_profile_state(
+            buyer_cfg.state_file_path, saved, err);
+        require(reloaded, "Failed to reload buyer state.json: " + err);
+        bool persisted_found = false;
+        for (const auto& did : saved.dismissed_notice_ids) {
+            if (did == dismissed_id) {
+                persisted_found = true;
+                break;
+            }
+        }
+        require(persisted_found, "dismissed_notice_ids was not persisted to state.json");
+
+        buyer.disconnect();
+
+        // Simulate app restart with same state.json and verify dismissed notice stays dismissed
+        desktop::DesktopController buyer_restarted;
+        require(buyer_restarted.connect(buyer_cfg, err), "Desktop buyer restart connect failed: " + err);
+        require(buyer_restarted.refresh_admin_messages_now(err),
+                "Restarted refresh_admin_messages_now failed: " + err);
+        const auto after_restart = buyer_restarted.active_admin_notices();
+        require(count_title(after_restart, "Desktop Live Notice") == 0,
+                "Dismissed notice reappeared after client restart");
+        require(count_title(after_restart, "Maintenance Window") == 1,
+                "Maintenance Window notice missing after client restart");
+        buyer_restarted.disconnect();
+    }
+
     std::error_code ec;
     std::filesystem::remove_all(temp_root, ec);
 }

@@ -46,6 +46,7 @@ enum class DiscoveryShelf {
 struct UiFonts {
     ImFont* body{nullptr};
     ImFont* header{nullptr};
+    ImFont* brand{nullptr};
     ImFont* title{nullptr};
     ImFont* caption{nullptr};
 };
