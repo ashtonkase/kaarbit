@@ -10,18 +10,19 @@
   <script src="https://js.paystack.co/v1/inline.js" defer></script>
   <style>
     :root {
-      --bg: #111015;
-      --surface: #18161E;
-      --surface-2: #221F2A;
-      --surface-hover: #2B2735;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --text: #F4F3F7;
-      --muted: #9A96A6;
-      --blue: #F05A28;
-      --blue-hover: #FF6F3C;
-      --accent: #F05A28;
-      --accent-hover: #FF6F3C;
+      --bg: #0B0E14;
+      --surface: #111622;
+      --surface-2: #171E2E;
+      --surface-hover: #1F293D;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.24);
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --blue: #2563EB;
+      --blue-hover: #3B82F6;
+      --blue-active: #1D4ED8;
+      --accent: #2563EB;
+      --accent-hover: #3B82F6;
       --green: #22C55E;
       --amber: #F59E0B;
       --red: #EF4444;
@@ -54,7 +55,7 @@
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(24, 22, 30, 0.94);
+      background: rgba(17, 22, 34, 0.94);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
     }
@@ -212,7 +213,7 @@
     }
 
     .hero-strip {
-      background: linear-gradient(135deg, rgba(240, 90, 40, 0.16) 0%, rgba(34, 31, 42, 0.92) 100%);
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.16) 0%, rgba(17, 22, 34, 0.94) 100%);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 18px 20px;
@@ -297,13 +298,13 @@
 
     .tag-chip:hover { color: var(--text); border-color: var(--border-strong); }
     .tag-chip.active {
-      background: rgba(240, 90, 40, 0.22);
+      background: rgba(37, 99, 235, 0.22);
       border-color: var(--accent);
-      color: #FFAD8F;
+      color: #93C5FD;
     }
 
     .card.stacked-card {
-      box-shadow: 0 -4px 0 -1px var(--surface-2), 0 -8px 0 -2px rgba(240, 90, 40, 0.22);
+      box-shadow: 0 -4px 0 -1px var(--surface-2), 0 -8px 0 -2px rgba(37, 99, 235, 0.22);
     }
 
     .grid {
@@ -1743,6 +1744,22 @@
         bindEvents();
         await fetchPublicConfig();
         await fetchDiscovery();
+
+        const params = new URLSearchParams(window.location.search);
+        const sharedPackId = (params.get('pack') || '').trim();
+        const sharedSeriesId = (params.get('series') || '').trim();
+        if (sharedPackId) {
+          const matched = state.items.find((it) => it && it.pack_id === sharedPackId);
+          if (matched) {
+            openDetailModal(matched);
+          }
+        } else if (sharedSeriesId) {
+          state.shelf = 'SERIES';
+          document.querySelectorAll('#shelfTabs .tab-btn').forEach((b) => {
+            b.classList.toggle('active', b.getAttribute('data-shelf') === 'SERIES');
+          });
+          await fetchDiscovery();
+        }
       }
 
       init();

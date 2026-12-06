@@ -14,6 +14,12 @@
 
 namespace desktop::ui {
 
+struct TextureInfo {
+    ImTextureID id{0};
+    int width{0};
+    int height{0};
+};
+
 class Dx11TextureManager {
 public:
     Dx11TextureManager() = default;
@@ -25,13 +31,17 @@ public:
     void init(ID3D11Device* device, ID3D11DeviceContext* context);
     void shutdown();
 
+    TextureInfo get_or_load_b64_info(const std::string& cache_key, std::string_view b64);
+    TextureInfo get_or_load_file_info(const std::filesystem::path& image_path);
     ImTextureID get_or_load_b64(const std::string& cache_key, std::string_view b64);
     ImTextureID get_or_load_file(const std::filesystem::path& image_path);
 
     ImTextureID update_video_frame(
         const std::vector<std::uint8_t>& rgba,
         int width,
-        int height);
+        int height,
+        int src_row_pitch = 0,
+        std::string* out_error = nullptr);
     void clear_video_texture();
 
     ImTextureID current_video_texture() const noexcept;

@@ -22,6 +22,8 @@ extern "C" {
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <iostream>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -38,6 +40,12 @@ bool is_cancelled(const std::atomic<bool>* cancel_flag) noexcept {
 std::string path_to_utf8(const std::filesystem::path& p) {
     const std::u8string u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::string format_preview_error(std::string_view stage, const std::string& detail) {
+    std::string msg = "[" + std::string(stage) + "] " + detail;
+    std::cerr << "[MediaPreview] " << msg << '\n';
+    return msg;
 }
 
 int ffmpeg_interrupt_cb(void* opaque) noexcept {
@@ -267,7 +275,7 @@ bool open_ffmpeg_input(
     if (cancel_flag != nullptr) {
         out_guard.ctx = avformat_alloc_context();
         if (out_guard.ctx == nullptr) {
-            out_error = "avformat_alloc_context failed";
+            out_error = format_preview_error("open_input", "avformat_alloc_context failed");
             return false;
         }
         out_guard.ctx->interrupt_callback.callback = &ffmpeg_interrupt_cb;
@@ -279,14 +287,14 @@ bool open_ffmpeg_input(
     if (rc < 0 || out_guard.ctx == nullptr) {
         out_error = is_cancelled(cancel_flag)
             ? "Media operation cancelled"
-            : ("avformat_open_input failed: " + av_err_str(rc));
+            : format_preview_error("open_input", "avformat_open_input(" + in_utf8 + ") failed: " + av_err_str(rc));
         return false;
     }
     rc = avformat_find_stream_info(out_guard.ctx, nullptr);
     if (rc < 0) {
         out_error = is_cancelled(cancel_flag)
             ? "Media operation cancelled"
-            : ("avformat_find_stream_info failed: " + av_err_str(rc));
+            : format_preview_error("find_stream", "avformat_find_stream_info(" + in_utf8 + ") failed: " + av_err_str(rc));
         return false;
     }
     return true;
@@ -319,7 +327,7 @@ bool remux_stream_copy_capped(
         return false;
     }
     if (in_guard.ctx == nullptr || in_guard.ctx->streams == nullptr || in_guard.ctx->nb_streams == 0U) {
-        out_error = "Media file contains no streams: " + source_path.string();
+        out_error = format_preview_error("find_stream", "Media file contains no streams: " + path_to_utf8(source_path));
         return false;
     }
 
@@ -327,7 +335,7 @@ bool remux_stream_copy_capped(
     const std::string out_utf8 = path_to_utf8(output_path);
     int rc = avformat_alloc_output_context2(&out_guard.ctx, nullptr, nullptr, out_utf8.c_str());
     if (rc < 0 || out_guard.ctx == nullptr || out_guard.ctx->oformat == nullptr) {
-        out_error = "avformat_alloc_output_context2 failed: " + av_err_str(rc);
+        out_error = format_preview_error("remux_output", "avformat_alloc_output_context2 failed: " + av_err_str(rc));
         return false;
     }
 
@@ -379,11 +387,11 @@ bool remux_stream_copy_capped(
     }
 
     if (require_video_stream && primary_video_in_idx < 0) {
-        out_error = "No supported decodable video stream found in " + source_path.filename().string();
+        out_error = format_preview_error("find_stream", "No supported decodable video stream found in " + path_to_utf8(source_path.filename()));
         return false;
     }
     if (out_stream_idx == 0) {
-        out_error = "No copyable media streams found in " + source_path.string();
+        out_error = format_preview_error("find_stream", "No copyable media streams found in " + path_to_utf8(source_path));
         return false;
     }
 
@@ -399,7 +407,7 @@ bool remux_stream_copy_capped(
     if (!(out_guard.ctx->oformat->flags & AVFMT_NOFILE)) {
         rc = avio_open(&out_guard.ctx->pb, out_utf8.c_str(), AVIO_FLAG_WRITE);
         if (rc < 0) {
-            out_error = "avio_open failed: " + av_err_str(rc);
+            out_error = format_preview_error("remux_output", "avio_open failed: " + av_err_str(rc));
             return false;
         }
         output_opened = true;
@@ -412,7 +420,7 @@ bool remux_stream_copy_capped(
     rc = avformat_write_header(out_guard.ctx, &mux_opts);
     av_dict_free(&mux_opts);
     if (rc < 0) {
-        out_error = "avformat_write_header failed: " + av_err_str(rc);
+        out_error = format_preview_error("remux_header", "avformat_write_header failed: " + av_err_str(rc));
         cleanup_partial_output();
         return false;
     }
@@ -500,7 +508,7 @@ bool remux_stream_copy_capped(
         rc = av_interleaved_write_frame(out_guard.ctx, pkt);
         av_packet_unref(pkt);
         if (rc < 0) {
-            out_error = "av_interleaved_write_frame failed: " + av_err_str(rc);
+            out_error = format_preview_error("remux_packet", "av_interleaved_write_frame failed: " + av_err_str(rc));
             cleanup_partial_output();
             return false;
         }
@@ -514,14 +522,14 @@ bool remux_stream_copy_capped(
     }
 
     if (packets_written == 0ULL) {
-        out_error = "No media packets could be written for preview";
+        out_error = format_preview_error("remux_packet", "No media packets could be written for preview");
         cleanup_partial_output();
         return false;
     }
 
     rc = av_write_trailer(out_guard.ctx);
     if (rc < 0) {
-        out_error = "av_write_trailer failed: " + av_err_str(rc);
+        out_error = format_preview_error("remux_trailer", "av_write_trailer failed: " + av_err_str(rc));
         cleanup_partial_output();
         return false;
     }
@@ -539,7 +547,7 @@ bool probe_media_duration_seconds(
     std::error_code ec;
     if (input_path.empty() || !std::filesystem::exists(input_path, ec) ||
         !std::filesystem::is_regular_file(input_path, ec)) {
-        out_error = "Media file does not exist: " + input_path.string();
+        out_error = format_preview_error("open_input", "Media file does not exist: " + path_to_utf8(input_path));
         return false;
     }
 
@@ -657,11 +665,11 @@ bool trim_movie_trailer_60s(
     std::error_code ec;
     if (source_video_path.empty() || !std::filesystem::exists(source_video_path, ec) ||
         !std::filesystem::is_regular_file(source_video_path, ec)) {
-        out_error = "Trailer video file does not exist: " + source_video_path.string();
+        out_error = format_preview_error("open_input", "Trailer video file does not exist: " + path_to_utf8(source_video_path));
         return false;
     }
     if (std::filesystem::file_size(source_video_path, ec) == 0ULL) {
-        out_error = "Trailer video file is empty (0 bytes): " + source_video_path.string();
+        out_error = format_preview_error("open_input", "Trailer video file is empty (0 bytes): " + path_to_utf8(source_video_path));
         return false;
     }
     if (std::filesystem::exists(output_trailer_path, ec) &&

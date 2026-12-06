@@ -302,6 +302,8 @@ void test_invalid_and_corrupt_video_inputs(const std::filesystem::path& temp_roo
         desktop::VideoMediaInfo vinfo{};
         require(!desktop::VideoPlayer::verify_video_decodable(bad, vinfo, err) && !err.empty(),
                 "verify_video_decodable should reject invalid input: " + bad.string());
+        require(err.find('[') != std::string::npos && err.find(']') != std::string::npos,
+                "Expected structured [stage] diagnostic in error: " + err);
 
         bool trimmed = false;
         const auto out_trim = temp_root / ("trim_fail_" + bad.filename().string());
@@ -409,6 +411,146 @@ void test_edge_case_valid_videos_and_audio_uaf_fix(const std::filesystem::path& 
                 "Pre-cancelled trim_movie_trailer_60s must return false");
         require(!std::filesystem::exists(cancelled_out),
                 "Cancelled trim must not leave output file");
+    }
+
+    // 5. Video-only stream (no audio track) must succeed cleanly
+    {
+        const auto video_only_mkv = temp_root / "video_only_160x120.mkv";
+        generate_synthetic_video(video_only_mkv, 160, 120, 12, 2, false);
+
+        desktop::VideoMediaInfo vo_info{};
+        require(desktop::VideoPlayer::verify_video_decodable(video_only_mkv, vo_info, err),
+                "verify_video_decodable failed for video-only stream: " + err);
+        require(!vo_info.has_audio && vo_info.width == 160 && vo_info.height == 120,
+                "Expected 160x120 video-only metadata");
+
+        desktop::VideoPlayer vp;
+        require(vp.load_file(video_only_mkv, err), "VideoPlayer::load_file failed for video-only stream: " + err);
+        require(!vp.status().has_audio, "Video-only stream must report has_audio == false");
+        require(vp.play(), "VideoPlayer::play failed for video-only stream");
+
+        std::uint64_t serial = 0;
+        std::vector<std::uint8_t> rgba;
+        int w = 0;
+        int h = 0;
+        int decoded_frames = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{4};
+        while (std::chrono::steady_clock::now() < deadline && decoded_frames < 3) {
+            if (vp.fetch_latest_frame_rgba(serial, rgba, w, h)) {
+                ++decoded_frames;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{15});
+        }
+        require(decoded_frames >= 2 && w == 160 && h == 120,
+                "Expected multiple decoded frames for video-only stream");
+        require(vp.seek(0.5), "VideoPlayer::seek failed for video-only stream");
+        std::string unexpected_err;
+        require(!vp.consume_last_error(unexpected_err),
+                "Unexpected error on video-only stream: " + unexpected_err);
+        vp.unload();
+    }
+
+    // 6. Odd & non-multiple-of-16 dimensions: verify both 4-arg packed and 5-arg pitched stride
+    {
+        struct DimCase {
+            int w;
+            int h;
+            const char* name;
+        };
+        const DimCase cases[] = {
+            {127, 95, "odd_stride_127x95.mkv"},
+            {133, 77, "odd_stride_133x77.mkv"},
+            {198, 111, "non16_stride_198x111.mkv"},
+        };
+        for (const auto& dc : cases) {
+            const auto p = temp_root / dc.name;
+            generate_synthetic_video(p, dc.w, dc.h, 10, 1, false);
+            desktop::VideoPlayer vp;
+            require(vp.load_file(p, err), std::string("Failed to load ") + dc.name + ": " + err);
+            require(vp.play(), std::string("Failed to play ") + dc.name);
+
+            std::uint64_t serial = 0;
+            std::vector<std::uint8_t> pitched_rgba;
+            int w = 0;
+            int h = 0;
+            int pitch = 0;
+            bool got_pitched = false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{4};
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (vp.fetch_latest_frame_rgba(serial, pitched_rgba, w, h, pitch)) {
+                    got_pitched = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds{15});
+            }
+            require(got_pitched && w == dc.w && h == dc.h,
+                    std::string("Failed pitched fetch for ") + dc.name);
+            require(pitch >= dc.w * 4 && (pitch % 32) == 0,
+                    std::string("Expected 32-byte aligned pitch for ") + dc.name);
+            require(pitched_rgba.size() == static_cast<std::size_t>(pitch) * static_cast<std::size_t>(dc.h),
+                    std::string("Unexpected pitched buffer size for ") + dc.name);
+            // Verify first and last row alpha channel intact (no stride overwrite/corruption)
+            const std::size_t last_row_off = static_cast<std::size_t>(dc.h - 1) * static_cast<std::size_t>(pitch);
+            const std::size_t last_px_off = last_row_off + static_cast<std::size_t>(dc.w - 1) * 4U;
+            require(pitched_rgba[3] == 255U && pitched_rgba[last_px_off + 3U] == 255U,
+                    std::string("Corrupt RGBA alpha in first/last row for ") + dc.name);
+            vp.unload();
+        }
+    }
+
+    // 7. Rapid preview switching between video-only and audio+video clips
+    {
+        desktop::VideoPlayer vp;
+        std::filesystem::path final_path;
+        for (int i = 0; i < 6; ++i) {
+            final_path = (i % 2 == 0) ? odd_mkv : av_mkv;
+            vp.load_file_async(final_path, 60.0, true);
+            if (i % 2 == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{8});
+            }
+        }
+        const auto load_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{6};
+        while (vp.is_loading() && std::chrono::steady_clock::now() < load_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        require(!vp.is_loading(), "Rapid preview switching did not settle in time");
+        std::string switch_err;
+        require(!vp.consume_last_error(switch_err),
+                "Rapid preview switching produced error: " + switch_err);
+        const auto st = vp.status();
+        require(st.loaded && st.current_path == final_path,
+                "Rapid preview switching did not land on final clip");
+        require(st.width == 128 && st.height == 96,
+                "Final clip after rapid switching should be 128x96");
+
+        std::uint64_t serial = 0;
+        std::vector<std::uint8_t> rgba;
+        int w = 0;
+        int h = 0;
+        bool got_final = false;
+        const auto frame_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{4};
+        while (std::chrono::steady_clock::now() < frame_deadline) {
+            if (vp.fetch_latest_frame_rgba(serial, rgba, w, h)) {
+                got_final = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{15});
+        }
+        require(got_final && w == 128 && h == 96,
+                "Final clip after rapid switching did not produce valid frame");
+        vp.unload();
+    }
+
+    // 8. UTF-8 non-ASCII Windows path support
+    {
+        const auto utf8_mkv = temp_root / std::filesystem::path(u8"caf\u00e9_preview_\u2014_test.mkv");
+        generate_synthetic_video(utf8_mkv, 128, 96, 10, 1, false);
+        desktop::VideoMediaInfo u_info{};
+        require(desktop::VideoPlayer::verify_video_decodable(utf8_mkv, u_info, err),
+                "verify_video_decodable failed on UTF-8 path: " + err);
+        desktop::VideoPlayer vp;
+        require(vp.load_file(utf8_mkv, err), "VideoPlayer::load_file failed on UTF-8 path: " + err);
+        vp.unload();
     }
 }
 

@@ -65,11 +65,19 @@ public:
     VideoPlaybackStatus status() const;
 
     // Copies the latest decoded RGBA frame if frame_serial > in_out_serial.
+    // The 4-arg overload always returns tightly packed width * height * 4 bytes.
     bool fetch_latest_frame_rgba(
         std::uint64_t& in_out_serial,
         std::vector<std::uint8_t>& out_rgba,
         int& out_width,
         int& out_height) const;
+
+    bool fetch_latest_frame_rgba(
+        std::uint64_t& in_out_serial,
+        std::vector<std::uint8_t>& out_rgba,
+        int& out_width,
+        int& out_height,
+        int& out_row_pitch) const;
 
     static bool verify_video_decodable(
         const std::filesystem::path& video_path,

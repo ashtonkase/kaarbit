@@ -53,12 +53,13 @@ struct UiFonts {
 struct UiState {
     ActiveTab active_tab{ActiveTab::Discover};
     Dx11TextureManager textures;
-    ImTextureID brand_icon_tex{0};
+    TextureInfo brand_icon_info{};
     UiFonts fonts{};
     float dpi_scale{1.0F};
 
     // Connection settings & Config modal buffers
     std::array<char, 256> server_url_buf{};
+    std::array<char, 256> quick_server_url_buf{};
     std::array<char, 64> user_handle_buf{};
     std::array<char, 64> user_id_buf{};
     std::array<char, 512> storage_dir_buf{};
@@ -71,6 +72,9 @@ struct UiState {
     std::string settings_feedback;
     bool settings_feedback_error{false};
     float copy_id_feedback_timer{0.0F};
+    float copy_server_url_timer{0.0F};
+    float copy_share_url_timer{0.0F};
+    std::string last_copied_share_id;
 
     // Creator Studio (Seller) form buffers
     std::array<char, 64> pack_id_buf{};
@@ -90,6 +94,8 @@ struct UiState {
     int creator_episode_number{1};
     std::string seller_feedback;
     bool seller_feedback_error{false};
+    std::string last_published_pack_id;
+    std::string last_published_pack_title;
 
     // Manage Series form & Series view filter
     std::array<char, 128> series_title_buf{};
@@ -100,8 +106,8 @@ struct UiState {
     std::string series_feedback;
     bool series_feedback_error{false};
 
-    // Right Inspector Panel (collapsible) & Top-Bar Notification Bell
-    bool inspector_open{true};
+    // Slide-over Detail Drawer & Top-Bar Notification Bell
+    bool inspector_open{false};
     std::string inspector_store_id;
     std::string inspector_pack_id;
     std::string inspector_series_id;
@@ -170,7 +176,9 @@ struct UiState {
     std::uint64_t video_frame_serial{0};
     int video_tex_w{0};
     int video_tex_h{0};
+    int video_tex_pitch{0};
     std::vector<std::uint8_t> video_rgba_scratch;
+    std::string video_error_banner;
 
     // Audio Queue & 5-Band Equalizer UI state
     PlaybackQueue audio_queue;

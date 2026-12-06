@@ -249,13 +249,14 @@ asio::awaitable<void> run_series_and_notifications_e2e(
                 "Expected marked_count == 1 and unread_count == 0");
     }
 
-    // 7. Verify web storefront HTML reflects Pass 7B palette & Series tab
+    // 7. Verify web storefront HTML reflects Pass 7D Blue/Black palette & Series tab
     {
         const auto web_res = co_await send_http_request(port, http::verb::get, "/");
         require(web_res.result() == http::status::ok, "GET / failed");
-        require(web_res.body().find("#111015") != std::string::npos, "Web UI missing #111015");
-        require(web_res.body().find("#18161E") != std::string::npos, "Web UI missing #18161E");
-        require(web_res.body().find("#F05A28") != std::string::npos, "Web UI missing #F05A28");
+        require(web_res.body().find("#0B0E14") != std::string::npos, "Web UI missing #0B0E14");
+        require(web_res.body().find("#111622") != std::string::npos, "Web UI missing #111622");
+        require(web_res.body().find("#2563EB") != std::string::npos, "Web UI missing #2563EB");
+        require(web_res.body().find("#F05A28") == std::string::npos, "Web UI must not contain orange #F05A28");
         require(web_res.body().find("data-shelf=\"SERIES\"") != std::string::npos,
                 "Web UI missing Series tab");
     }

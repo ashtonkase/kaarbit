@@ -24,6 +24,8 @@ extern "C" {
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <iostream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -77,6 +79,12 @@ std::string av_err_str(int errnum) {
     char buf[AV_ERROR_MAX_STRING_SIZE]{};
     av_strerror(errnum, buf, sizeof(buf));
     return std::string(buf);
+}
+
+std::string format_stage_error(std::string_view stage, const std::string& detail) {
+    std::string msg = "[" + std::string(stage) + "] " + detail;
+    std::cerr << "[VideoPlayer] " << msg << '\n';
+    return msg;
 }
 
 } // namespace
@@ -133,6 +141,7 @@ struct VideoPlayer::Impl {
     std::thread decode_thread;
     std::atomic<bool> cancel_load{false};
     std::atomic<bool> loading{false};
+    std::atomic<std::uint64_t> load_generation{0};
     std::thread loader_thread;
     bool seek_requested{false};
     double seek_target_sec{0.0};
@@ -142,6 +151,7 @@ struct VideoPlayer::Impl {
     std::vector<std::uint8_t> latest_rgba;
     int latest_w{0};
     int latest_h{0};
+    int latest_row_pitch{0};
     std::uint64_t frame_serial{0};
 
     ~Impl() {
@@ -232,6 +242,7 @@ struct VideoPlayer::Impl {
         latest_rgba.clear();
         latest_w = 0;
         latest_h = 0;
+        latest_row_pitch = 0;
         ++frame_serial;
     }
 
@@ -253,20 +264,33 @@ struct VideoPlayer::Impl {
 
     void publish_rgba_frame(const AVFrame* frame) {
         if (frame == nullptr || frame->data[0] == nullptr || frame->linesize[0] == 0) {
+            set_error(format_stage_error("decode_frame", "Decoded video frame had null plane or zero linesize"));
             return;
         }
         const int fw = frame->width;
         const int fh = frame->height;
         if (fw <= 0 || fh <= 0 || fw > kMaxVideoDimension || fh > kMaxVideoDimension) {
+            set_error(format_stage_error(
+                "decode_frame",
+                "Invalid decoded frame dimensions: " + std::to_string(fw) + "x" + std::to_string(fh)));
             return;
         }
-        const std::uint64_t rgba_bytes64 =
-            static_cast<std::uint64_t>(fw) * static_cast<std::uint64_t>(fh) * 4ULL;
-        if (rgba_bytes64 == 0ULL || rgba_bytes64 > kMaxRgbaFrameBytes) {
+        const int aligned_stride = ((fw * 4) + 31) & ~31;
+        const std::uint64_t pitched_bytes64 =
+            static_cast<std::uint64_t>(aligned_stride) * static_cast<std::uint64_t>(fh);
+        if (pitched_bytes64 == 0ULL || pitched_bytes64 > kMaxRgbaFrameBytes) {
+            set_error(format_stage_error(
+                "sws_scale",
+                "Frame buffer exceeds max supported size for " + std::to_string(fw) + "x" + std::to_string(fh)));
             return;
         }
-        const AVPixelFormat src_fmt = normalize_sws_pix_fmt(static_cast<AVPixelFormat>(frame->format));
+        const AVPixelFormat raw_fmt = static_cast<AVPixelFormat>(frame->format);
+        const AVPixelFormat src_fmt = normalize_sws_pix_fmt(raw_fmt);
         if (!is_sws_supported_pix_fmt(src_fmt)) {
+            const char* fname = av_get_pix_fmt_name(raw_fmt);
+            set_error(format_stage_error(
+                "sws_scale",
+                std::string("Unsupported pixel format: ") + (fname ? fname : "unknown")));
             return;
         }
 
@@ -283,20 +307,25 @@ struct VideoPlayer::Impl {
             nullptr,
             nullptr);
         if (sws_ctx == nullptr) {
+            const char* fname = av_get_pix_fmt_name(src_fmt);
+            set_error(format_stage_error(
+                "sws_scale",
+                "sws_getCachedContext failed for " + std::to_string(fw) + "x" + std::to_string(fh) +
+                    " fmt=" + (fname ? fname : "unknown")));
             return;
         }
 
         std::vector<std::uint8_t> rgba;
         try {
             // 64-byte tail slack keeps sws_scale SIMD writes safe on odd widths (e.g. 127x95).
-            rgba.resize(static_cast<std::size_t>(rgba_bytes64) + 64U);
+            rgba.resize(static_cast<std::size_t>(pitched_bytes64) + 64U);
         } catch (const std::bad_alloc&) {
-            set_error("Insufficient memory to allocate video frame buffer");
+            set_error(format_stage_error("sws_scale", "Insufficient memory to allocate video frame buffer"));
             return;
         }
 
         uint8_t* dst_slices[4] = {rgba.data(), nullptr, nullptr, nullptr};
-        int dst_strides[4] = {fw * 4, 0, 0, 0};
+        int dst_strides[4] = {aligned_stride, 0, 0, 0};
         const int scaled_h = sws_scale(
             sws_ctx,
             frame->data,
@@ -306,9 +335,14 @@ struct VideoPlayer::Impl {
             dst_slices,
             dst_strides);
         if (scaled_h <= 0) {
+            set_error(format_stage_error(
+                "sws_scale",
+                "sws_scale returned " + std::to_string(scaled_h) + " for " +
+                    std::to_string(fw) + "x" + std::to_string(fh) +
+                    " (src_linesize=" + std::to_string(frame->linesize[0]) + ")"));
             return;
         }
-        rgba.resize(static_cast<std::size_t>(rgba_bytes64));
+        rgba.resize(static_cast<std::size_t>(pitched_bytes64));
 
         {
             std::lock_guard lock(mu);
@@ -319,6 +353,7 @@ struct VideoPlayer::Impl {
         latest_rgba = std::move(rgba);
         latest_w = fw;
         latest_h = fh;
+        latest_row_pitch = aligned_stride;
         ++frame_serial;
     }
 
@@ -350,7 +385,10 @@ struct VideoPlayer::Impl {
 
         ma_uint32 frames_left = static_cast<ma_uint32>(converted);
         ma_uint32 offset_frames = 0;
-        while (frames_left > 0U && !stop_thread.load(std::memory_order_acquire)) {
+        int wait_iters = 0;
+        while (frames_left > 0U &&
+               !stop_thread.load(std::memory_order_acquire) &&
+               audio_playing.load(std::memory_order_acquire)) {
             {
                 std::lock_guard lock(mu);
                 if (seek_requested) {
@@ -376,9 +414,13 @@ struct VideoPlayer::Impl {
                 }
             }
             if (written_now == 0U) {
+                if (++wait_iters > 50) {
+                    return;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds{4});
                 continue;
             }
+            wait_iters = 0;
             frames_left -= written_now;
             offset_frames += written_now;
         }
@@ -509,6 +551,9 @@ struct VideoPlayer::Impl {
 
             const int rd = av_read_frame(fmt_ctx, pkt);
             if (rd < 0) {
+                if (rd != AVERROR_EOF && !stop_thread.load(std::memory_order_acquire)) {
+                    set_error(format_stage_error("decode_frame", "av_read_frame failed: " + av_err_str(rd)));
+                }
                 // Flush video decoder
                 (void)avcodec_send_packet(v_dec, nullptr);
                 while (avcodec_receive_frame(v_dec, frame) >= 0) {
@@ -518,14 +563,25 @@ struct VideoPlayer::Impl {
                 continue;
             }
 
-            if (pkt->stream_index == audio_stream_idx && a_dec) {
+            if (pkt->stream_index == audio_stream_idx && a_dec && swr_ctx &&
+                has_audio && audio_dev_initialized && is_playing) {
                 if (avcodec_send_packet(a_dec, pkt) >= 0) {
                     while (avcodec_receive_frame(a_dec, frame) >= 0) {
                         push_audio_frame(frame);
                     }
                 }
             } else if (pkt->stream_index == video_stream_idx) {
-                if (avcodec_send_packet(v_dec, pkt) >= 0) {
+                int send_rc = avcodec_send_packet(v_dec, pkt);
+                if (send_rc == AVERROR(EAGAIN)) {
+                    while (avcodec_receive_frame(v_dec, frame) >= 0) {
+                        publish_rgba_frame(frame);
+                        first_frame_shown = true;
+                    }
+                    send_rc = avcodec_send_packet(v_dec, pkt);
+                }
+                if (send_rc < 0 && send_rc != AVERROR(EAGAIN) && send_rc != AVERROR_EOF) {
+                    set_error(format_stage_error("decode_frame", "avcodec_send_packet failed: " + av_err_str(send_rc)));
+                } else {
                     while (avcodec_receive_frame(v_dec, frame) >= 0) {
                         const int64_t best_ts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
                             ? frame->best_effort_timestamp
@@ -743,7 +799,7 @@ bool open_ffmpeg_streams(
     if (cancel_flag != nullptr) {
         fmt_ctx = avformat_alloc_context();
         if (fmt_ctx == nullptr) {
-            out_error = "avformat_alloc_context failed";
+            out_error = format_stage_error("open_input", "avformat_alloc_context failed");
             return false;
         }
         fmt_ctx->interrupt_callback.callback = &ffmpeg_interrupt_cb;
@@ -755,57 +811,94 @@ bool open_ffmpeg_streams(
     if (rc < 0 || fmt_ctx == nullptr) {
         out_error = (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire))
             ? "Video load cancelled"
-            : ("avformat_open_input failed: " + av_err_str(rc));
+            : format_stage_error("open_input", "avformat_open_input(" + utf8_path + ") failed: " + av_err_str(rc));
         return false;
     }
     rc = avformat_find_stream_info(fmt_ctx, nullptr);
     if (rc < 0) {
         out_error = (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire))
             ? "Video load cancelled"
-            : ("avformat_find_stream_info failed: " + av_err_str(rc));
+            : format_stage_error("find_stream", "avformat_find_stream_info(" + utf8_path + ") failed: " + av_err_str(rc));
         return false;
     }
     if (fmt_ctx->streams == nullptr || fmt_ctx->nb_streams == 0U) {
-        out_error = "Media file contains no streams";
+        out_error = format_stage_error("find_stream", "Media file contains no streams: " + utf8_path);
         return false;
     }
 
     v_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (v_idx >= 0 && static_cast<unsigned int>(v_idx) < fmt_ctx->nb_streams) {
+        const AVStream* cand = fmt_ctx->streams[v_idx];
+        if (cand == nullptr || (cand->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+            v_idx = -1;
+        }
+    }
     if (v_idx < 0 || static_cast<unsigned int>(v_idx) >= fmt_ctx->nb_streams) {
-        out_error = "No video stream found in " + video_path.filename().string();
+        for (unsigned int i = 0; i < fmt_ctx->nb_streams; ++i) {
+            const AVStream* st = fmt_ctx->streams[i];
+            if (st != nullptr && st->codecpar != nullptr &&
+                st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                (st->disposition & AV_DISPOSITION_ATTACHED_PIC) == 0) {
+                v_idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (v_idx < 0 || static_cast<unsigned int>(v_idx) >= fmt_ctx->nb_streams) {
+        out_error = format_stage_error(
+            "find_stream",
+            "No video stream found in " + path_to_utf8(video_path.filename()));
         return false;
     }
 
     const AVStream* v_stream = fmt_ctx->streams[v_idx];
     if (v_stream == nullptr || v_stream->codecpar == nullptr) {
-        out_error = "Invalid video stream parameters";
+        out_error = format_stage_error("find_stream", "Invalid video stream parameters");
         return false;
     }
     const AVCodec* v_codec = avcodec_find_decoder(v_stream->codecpar->codec_id);
     if (!v_codec) {
         const char* cname = avcodec_get_name(v_stream->codecpar->codec_id);
-        out_error = std::string("Unsupported video codec: ") + (cname ? cname : "unknown");
+        out_error = format_stage_error(
+            "open_video_codec",
+            std::string("Unsupported video codec: ") + (cname ? cname : "unknown"));
         return false;
     }
     v_dec = avcodec_alloc_context3(v_codec);
     if (!v_dec) {
-        out_error = "avcodec_alloc_context3(video) failed";
+        out_error = format_stage_error("open_video_codec", "avcodec_alloc_context3(video) failed");
         return false;
     }
-    if (avcodec_parameters_to_context(v_dec, v_stream->codecpar) < 0 ||
-        avcodec_open2(v_dec, v_codec, nullptr) < 0) {
-        out_error = "Failed to open video decoder";
+    rc = avcodec_parameters_to_context(v_dec, v_stream->codecpar);
+    if (rc < 0) {
+        out_error = format_stage_error(
+            "open_video_codec",
+            "avcodec_parameters_to_context(video) failed: " + av_err_str(rc));
+        return false;
+    }
+    rc = avcodec_open2(v_dec, v_codec, nullptr);
+    if (rc < 0) {
+        out_error = format_stage_error(
+            "open_video_codec",
+            std::string("avcodec_open2(") + (v_codec->name ? v_codec->name : "video") +
+                ") failed: " + av_err_str(rc));
         return false;
     }
     if (v_dec->width <= 0 || v_dec->height <= 0 ||
         v_dec->width > kMaxVideoDimension || v_dec->height > kMaxVideoDimension) {
-        out_error = "Invalid video frame dimensions";
+        out_error = format_stage_error(
+            "open_video_codec",
+            "Invalid video frame dimensions: " +
+                std::to_string(v_dec->width) + "x" + std::to_string(v_dec->height));
         return false;
     }
     const std::uint64_t frame_bytes =
         static_cast<std::uint64_t>(v_dec->width) * static_cast<std::uint64_t>(v_dec->height) * 4ULL;
     if (frame_bytes == 0ULL || frame_bytes > kMaxRgbaFrameBytes) {
-        out_error = "Video resolution exceeds maximum supported frame size";
+        out_error = format_stage_error(
+            "open_video_codec",
+            "Video resolution exceeds maximum supported frame size: " +
+                std::to_string(v_dec->width) + "x" + std::to_string(v_dec->height));
         return false;
     }
 
@@ -817,13 +910,17 @@ bool open_ffmpeg_streams(
             : nullptr;
         if (a_codec) {
             a_dec = avcodec_alloc_context3(a_codec);
-            if (a_dec &&
-                avcodec_parameters_to_context(a_dec, a_stream->codecpar) >= 0 &&
-                avcodec_open2(a_dec, a_codec, nullptr) >= 0 &&
+            int a_rc = a_dec ? avcodec_parameters_to_context(a_dec, a_stream->codecpar) : AVERROR(ENOMEM);
+            if (a_rc >= 0) {
+                a_rc = avcodec_open2(a_dec, a_codec, nullptr);
+            }
+            if (a_rc >= 0 &&
                 a_dec->sample_fmt != AV_SAMPLE_FMT_NONE &&
                 a_dec->sample_rate > 0) {
                 // Audio decoder ready.
             } else {
+                std::cerr << "[VideoPlayer] [audio_init] Non-fatal audio decoder init failure (continuing video-only): "
+                          << av_err_str(a_rc) << '\n';
                 avcodec_free_context(&a_dec);
                 a_idx = -1;
             }
@@ -848,11 +945,11 @@ bool VideoPlayer::Impl::open_and_start(
     std::error_code ec;
     if (video_path.empty() || !std::filesystem::exists(video_path, ec) ||
         !std::filesystem::is_regular_file(video_path, ec)) {
-        out_error = "Video file does not exist: " + video_path.string();
+        out_error = format_stage_error("open_input", "Video file does not exist: " + path_to_utf8(video_path));
         return false;
     }
     if (std::filesystem::file_size(video_path, ec) == 0ULL) {
-        out_error = "Video file is empty (0 bytes): " + video_path.filename().string();
+        out_error = format_stage_error("open_input", "Video file is empty (0 bytes): " + path_to_utf8(video_path.filename()));
         return false;
     }
 
@@ -893,21 +990,26 @@ bool VideoPlayer::Impl::open_and_start(
         } else {
             av_channel_layout_default(&in_ch_layout, 2);
         }
-        if (swr_alloc_set_opts2(
-                &new_swr_ctx,
-                &out_ch_layout,
-                AV_SAMPLE_FMT_FLT,
-                static_cast<int>(kAudioSampleRate),
-                &in_ch_layout,
-                new_a_dec->sample_fmt,
-                new_a_dec->sample_rate > 0 ? new_a_dec->sample_rate : static_cast<int>(kAudioSampleRate),
-                0,
-                nullptr) == 0 &&
-            swr_init(new_swr_ctx) >= 0) {
+        const int swr_alloc_rc = swr_alloc_set_opts2(
+            &new_swr_ctx,
+            &out_ch_layout,
+            AV_SAMPLE_FMT_FLT,
+            static_cast<int>(kAudioSampleRate),
+            &in_ch_layout,
+            new_a_dec->sample_fmt,
+            new_a_dec->sample_rate > 0 ? new_a_dec->sample_rate : static_cast<int>(kAudioSampleRate),
+            0,
+            nullptr);
+        const int swr_init_rc = (swr_alloc_rc == 0 && new_swr_ctx != nullptr)
+            ? swr_init(new_swr_ctx)
+            : swr_alloc_rc;
+        if (swr_init_rc >= 0) {
+            ma_result rb_res = MA_ERROR;
             {
                 std::lock_guard rb_lock(impl.audio_rb_mu);
-                if (ma_pcm_rb_init(
-                        ma_format_f32, kAudioChannels, kRingBufferFrames, nullptr, nullptr, &impl.audio_rb) == MA_SUCCESS) {
+                rb_res = ma_pcm_rb_init(
+                    ma_format_f32, kAudioChannels, kRingBufferFrames, nullptr, nullptr, &impl.audio_rb);
+                if (rb_res == MA_SUCCESS) {
                     impl.rb_initialized = true;
                     rb_ok = true;
                 }
@@ -928,22 +1030,69 @@ bool VideoPlayer::Impl::open_and_start(
                 dev_cfg.dataCallback = &VideoPlayer::Impl::ma_video_audio_callback;
                 dev_cfg.pUserData = &impl;
                 // Initialize and start directly in-place on impl.audio_dev (never a stack copy).
-                if (ma_device_init(nullptr, &dev_cfg, &impl.audio_dev) == MA_SUCCESS) {
-                    impl.audio_dev_initialized = true;
-                    dev_ok = true;
-                    (void)ma_device_start(&impl.audio_dev);
+                const ma_result dev_init_res = ma_device_init(nullptr, &dev_cfg, &impl.audio_dev);
+                if (dev_init_res == MA_SUCCESS) {
+                    const ma_result dev_start_res = ma_device_start(&impl.audio_dev);
+                    if (dev_start_res == MA_SUCCESS) {
+                        impl.audio_dev_initialized = true;
+                        dev_ok = true;
+                    } else {
+                        std::cerr << "[VideoPlayer] [audio_init] Non-fatal ma_device_start failed (ma_result="
+                                  << static_cast<int>(dev_start_res) << "); continuing video-only playback\n";
+                        ma_device_uninit(&impl.audio_dev);
+                    }
                 } else {
+                    std::cerr << "[VideoPlayer] [audio_init] Non-fatal ma_device_init failed (ma_result="
+                              << static_cast<int>(dev_init_res) << "); continuing video-only playback\n";
+                }
+                if (!dev_ok) {
                     std::lock_guard rb_lock(impl.audio_rb_mu);
-                    ma_pcm_rb_uninit(&impl.audio_rb);
-                    impl.rb_initialized = false;
+                    if (impl.rb_initialized) {
+                        ma_pcm_rb_uninit(&impl.audio_rb);
+                        impl.rb_initialized = false;
+                    }
                     rb_ok = false;
                 }
+            } else {
+                std::cerr << "[VideoPlayer] [audio_init] Non-fatal ma_pcm_rb_init failed (ma_result="
+                          << static_cast<int>(rb_res) << "); continuing video-only playback\n";
             }
-        } else if (new_swr_ctx) {
-            swr_free(&new_swr_ctx);
+        } else {
+            std::cerr << "[VideoPlayer] [audio_init] Non-fatal swr_init failed (" << av_err_str(swr_init_rc)
+                      << "); continuing video-only playback\n";
+        }
+        if (!dev_ok || !rb_ok) {
+            if (new_swr_ctx) {
+                swr_free(&new_swr_ctx);
+            }
+            if (new_a_dec) {
+                avcodec_free_context(&new_a_dec);
+            }
+            a_idx = -1;
         }
         av_channel_layout_uninit(&in_ch_layout);
         av_channel_layout_uninit(&out_ch_layout);
+    }
+
+    if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
+        if (impl.audio_dev_initialized) {
+            ma_device_stop(&impl.audio_dev);
+            ma_device_uninit(&impl.audio_dev);
+            impl.audio_dev_initialized = false;
+        }
+        {
+            std::lock_guard rb_lock(impl.audio_rb_mu);
+            if (impl.rb_initialized) {
+                ma_pcm_rb_uninit(&impl.audio_rb);
+                impl.rb_initialized = false;
+            }
+        }
+        if (new_swr_ctx) swr_free(&new_swr_ctx);
+        if (new_v_dec) avcodec_free_context(&new_v_dec);
+        if (new_a_dec) avcodec_free_context(&new_a_dec);
+        if (new_fmt_ctx) avformat_close_input(&new_fmt_ctx);
+        out_error = "Video load cancelled";
+        return false;
     }
 
     {
@@ -955,25 +1104,31 @@ bool VideoPlayer::Impl::open_and_start(
         impl.swr_ctx = new_swr_ctx;
         impl.video_stream_idx = v_idx;
         impl.audio_stream_idx = a_idx;
-        impl.video_tb = new_fmt_ctx->streams[v_idx]->time_base;
-        if (a_idx >= 0) {
+        const AVStream* v_st = new_fmt_ctx->streams[v_idx];
+        impl.video_tb = (v_st != nullptr && v_st->time_base.den > 0) ? v_st->time_base : AVRational{1, 1000};
+        if (a_idx >= 0 && new_fmt_ctx->streams[a_idx] != nullptr) {
             impl.audio_tb = new_fmt_ctx->streams[a_idx]->time_base;
         }
         impl.has_audio = (a_idx >= 0) && dev_ok && rb_ok;
         impl.width = new_v_dec->width;
         impl.height = new_v_dec->height;
-        impl.duration_seconds = (new_fmt_ctx->duration != AV_NOPTS_VALUE && new_fmt_ctx->duration > 0)
+        double dur_sec = (new_fmt_ctx->duration != AV_NOPTS_VALUE && new_fmt_ctx->duration > 0)
             ? (static_cast<double>(new_fmt_ctx->duration) / static_cast<double>(AV_TIME_BASE))
             : 0.0;
+        if (dur_sec <= 0.0 && v_st != nullptr && v_st->duration != AV_NOPTS_VALUE && v_st->duration > 0 &&
+            impl.video_tb.den > 0) {
+            dur_sec = static_cast<double>(v_st->duration) * av_q2d(impl.video_tb);
+        }
+        impl.duration_seconds = dur_sec;
         impl.position_seconds = 0.0;
         impl.preview_cap_seconds = (preview_cap_sec > 0.0) ? preview_cap_sec : 0.0;
         impl.current_path = video_path;
-        impl.current_file_name = video_path.filename().string();
+        impl.current_file_name = path_to_utf8(video_path.filename());
         impl.last_error.clear();
         impl.loaded = true;
         impl.playing = auto_play;
         impl.paused = false;
-        impl.audio_playing.store(auto_play, std::memory_order_release);
+        impl.audio_playing.store(auto_play && impl.has_audio, std::memory_order_release);
         impl.stop_thread.store(false, std::memory_order_release);
         impl.decode_thread = std::thread([&impl]() {
             impl.decode_loop();
@@ -1002,16 +1157,21 @@ void VideoPlayer::load_file_async(
         std::lock_guard lock(impl_->mu);
         impl_->last_error.clear();
     }
+    const std::uint64_t gen = impl_->load_generation.fetch_add(1ULL, std::memory_order_acq_rel) + 1ULL;
     impl_->cancel_load.store(false, std::memory_order_release);
     impl_->loading.store(true, std::memory_order_release);
-    impl_->loader_thread = std::thread([this, video_path, preview_cap_seconds, auto_play]() {
+    impl_->loader_thread = std::thread([this, video_path, preview_cap_seconds, auto_play, gen]() {
         std::string err;
         const bool ok = impl_->open_and_start(
             video_path, preview_cap_seconds, auto_play, &impl_->cancel_load, err);
-        if (!ok && !impl_->cancel_load.load(std::memory_order_acquire)) {
-            impl_->set_error(err.empty() ? "Failed to open video file" : std::move(err));
+        if (!ok &&
+            !impl_->cancel_load.load(std::memory_order_acquire) &&
+            impl_->load_generation.load(std::memory_order_acquire) == gen) {
+            impl_->set_error(err.empty() ? format_stage_error("open_input", "Failed to open video file") : std::move(err));
         }
-        impl_->loading.store(false, std::memory_order_release);
+        if (impl_->load_generation.load(std::memory_order_acquire) == gen) {
+            impl_->loading.store(false, std::memory_order_release);
+        }
     });
 }
 
@@ -1145,7 +1305,8 @@ bool VideoPlayer::fetch_latest_frame_rgba(
     std::uint64_t& in_out_serial,
     std::vector<std::uint8_t>& out_rgba,
     int& out_width,
-    int& out_height) const {
+    int& out_height,
+    int& out_row_pitch) const {
     std::lock_guard flock(impl_->frame_mu);
     if (impl_->frame_serial == in_out_serial || impl_->latest_rgba.empty() ||
         impl_->latest_w <= 0 || impl_->latest_h <= 0) {
@@ -1155,6 +1316,36 @@ bool VideoPlayer::fetch_latest_frame_rgba(
     out_rgba = impl_->latest_rgba;
     out_width = impl_->latest_w;
     out_height = impl_->latest_h;
+    out_row_pitch = (impl_->latest_row_pitch > 0) ? impl_->latest_row_pitch : (impl_->latest_w * 4);
+    return true;
+}
+
+bool VideoPlayer::fetch_latest_frame_rgba(
+    std::uint64_t& in_out_serial,
+    std::vector<std::uint8_t>& out_rgba,
+    int& out_width,
+    int& out_height) const {
+    std::lock_guard flock(impl_->frame_mu);
+    if (impl_->frame_serial == in_out_serial || impl_->latest_rgba.empty() ||
+        impl_->latest_w <= 0 || impl_->latest_h <= 0) {
+        return false;
+    }
+    in_out_serial = impl_->frame_serial;
+    out_width = impl_->latest_w;
+    out_height = impl_->latest_h;
+    const int src_pitch = (impl_->latest_row_pitch > 0) ? impl_->latest_row_pitch : (impl_->latest_w * 4);
+    const std::size_t row_bytes = static_cast<std::size_t>(impl_->latest_w) * 4U;
+    if (src_pitch == static_cast<int>(row_bytes)) {
+        out_rgba = impl_->latest_rgba;
+    } else {
+        out_rgba.resize(row_bytes * static_cast<std::size_t>(impl_->latest_h));
+        for (int y = 0; y < impl_->latest_h; ++y) {
+            std::memcpy(
+                out_rgba.data() + static_cast<std::size_t>(y) * row_bytes,
+                impl_->latest_rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(src_pitch),
+                row_bytes);
+        }
+    }
     return true;
 }
 
@@ -1166,11 +1357,11 @@ bool VideoPlayer::verify_video_decodable(
     std::error_code ec;
     if (video_path.empty() || !std::filesystem::exists(video_path, ec) ||
         !std::filesystem::is_regular_file(video_path, ec)) {
-        out_error = "Video file missing: " + video_path.string();
+        out_error = format_stage_error("open_input", "Video file missing: " + path_to_utf8(video_path));
         return false;
     }
     if (std::filesystem::file_size(video_path, ec) == 0ULL) {
-        out_error = "Video file is empty (0 bytes): " + video_path.filename().string();
+        out_error = format_stage_error("open_input", "Video file is empty (0 bytes): " + path_to_utf8(video_path.filename()));
         return false;
     }
 
@@ -1202,22 +1393,34 @@ bool VideoPlayer::verify_video_decodable(
     AVPacket* pkt = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     bool decoded_one = false;
+    std::string last_frame_err;
 
     auto try_scale_frame = [&](const AVFrame* f) -> bool {
         if (f == nullptr || f->data[0] == nullptr || f->linesize[0] == 0) {
+            last_frame_err = format_stage_error("decode_frame", "Decoded frame had null plane or zero linesize");
             return false;
         }
         if (f->width <= 0 || f->height <= 0 ||
             f->width > kMaxVideoDimension || f->height > kMaxVideoDimension) {
+            last_frame_err = format_stage_error(
+                "decode_frame",
+                "Invalid frame dimensions: " + std::to_string(f->width) + "x" + std::to_string(f->height));
             return false;
         }
+        const int aligned_stride = ((f->width * 4) + 31) & ~31;
         const std::uint64_t bytes =
-            static_cast<std::uint64_t>(f->width) * static_cast<std::uint64_t>(f->height) * 4ULL;
+            static_cast<std::uint64_t>(aligned_stride) * static_cast<std::uint64_t>(f->height);
         if (bytes == 0ULL || bytes > kMaxRgbaFrameBytes) {
+            last_frame_err = format_stage_error("sws_scale", "Frame buffer exceeds maximum supported size");
             return false;
         }
-        const AVPixelFormat src_fmt = normalize_sws_pix_fmt(static_cast<AVPixelFormat>(f->format));
+        const AVPixelFormat raw_fmt = static_cast<AVPixelFormat>(f->format);
+        const AVPixelFormat src_fmt = normalize_sws_pix_fmt(raw_fmt);
         if (!is_sws_supported_pix_fmt(src_fmt)) {
+            const char* fname = av_get_pix_fmt_name(raw_fmt);
+            last_frame_err = format_stage_error(
+                "sws_scale",
+                std::string("Unsupported pixel format: ") + (fname ? fname : "unknown"));
             return false;
         }
         sws_ctx = sws_getCachedContext(
@@ -1225,18 +1428,22 @@ bool VideoPlayer::verify_video_decodable(
             f->width, f->height, AV_PIX_FMT_RGBA,
             SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (!sws_ctx) {
+            last_frame_err = format_stage_error("sws_scale", "sws_getCachedContext failed");
             return false;
         }
         try {
             std::vector<std::uint8_t> rgba(static_cast<std::size_t>(bytes) + 64U);
             uint8_t* dst[4] = {rgba.data(), nullptr, nullptr, nullptr};
-            int stride[4] = {f->width * 4, 0, 0, 0};
-            if (sws_scale(sws_ctx, f->data, f->linesize, 0, f->height, dst, stride) > 0) {
+            int stride[4] = {aligned_stride, 0, 0, 0};
+            const int scaled_h = sws_scale(sws_ctx, f->data, f->linesize, 0, f->height, dst, stride);
+            if (scaled_h > 0) {
                 out_info.width = f->width;
                 out_info.height = f->height;
                 return true;
             }
+            last_frame_err = format_stage_error("sws_scale", "sws_scale returned " + std::to_string(scaled_h));
         } catch (const std::bad_alloc&) {
+            last_frame_err = format_stage_error("sws_scale", "Insufficient memory for RGBA conversion");
             return false;
         }
         return false;
@@ -1267,7 +1474,11 @@ bool VideoPlayer::verify_video_decodable(
     avformat_close_input(&fmt_ctx);
 
     if (!decoded_one) {
-        out_error = "Failed to decode any video frame from " + video_path.filename().string();
+        out_error = !last_frame_err.empty()
+            ? last_frame_err
+            : format_stage_error(
+                  "decode_frame",
+                  "Failed to decode any video frame from " + path_to_utf8(video_path.filename()));
         return false;
     }
     return true;
