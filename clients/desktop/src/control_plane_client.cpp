@@ -683,4 +683,185 @@ bool ControlPlaneClient::fetch_user_messages(
     return true;
 }
 
+bool ControlPlaneClient::fetch_series(
+    std::vector<SeriesEntry>& out_series,
+    std::string& out_error,
+    const std::string& viewer_user_id,
+    const std::string& creator_id,
+    const std::string& media_type) const {
+    std::string target = "/series";
+    char sep = '?';
+    auto append_param = [&](const std::string& key, const std::string& val) {
+        if (val.empty()) {
+            return;
+        }
+        target += sep;
+        target += key + "=" + url_encode(val);
+        sep = '&';
+    };
+    append_param("user_id", viewer_user_id);
+    append_param("creator_id", creator_id);
+    if (!media_type.empty() && media_type != "ALL") {
+        append_param("media_type", media_type);
+    }
+
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", target, {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /series";
+        }
+        return false;
+    }
+    SeriesListApiResponse parsed{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(parsed, body)) {
+        out_error = "Failed to parse /series response JSON";
+        return false;
+    }
+    out_series = std::move(parsed.series);
+    return true;
+}
+
+bool ControlPlaneClient::create_series(
+    const CreateSeriesApiRequest& req,
+    CreateSeriesApiResponse& out_response,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/series", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /series";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /series response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::set_series_follow(
+    const std::string& series_id,
+    const std::string& user_id,
+    bool follow,
+    SeriesFollowApiResponse& out_response,
+    std::string& out_error) const {
+    if (series_id.empty() || user_id.empty()) {
+        out_error = "Missing series_id or user_id";
+        return false;
+    }
+    std::string req_json;
+    (void)glz::write_json(SeriesFollowApiRequest{.user_id = user_id}, req_json);
+    const std::string target = "/series/" + url_encode(series_id) + (follow ? "/follow" : "/unfollow");
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", target, req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from " + target;
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse follow response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::fetch_notifications(
+    const std::string& user_id,
+    NotificationsListApiResponse& out_notifications,
+    std::string& out_error,
+    bool unread_only) const {
+    if (user_id.empty()) {
+        out_error = "Missing user_id";
+        return false;
+    }
+    std::string target = "/notifications?user_id=" + url_encode(user_id);
+    if (unread_only) {
+        target += "&unread_only=1";
+    }
+
+    int status = 0;
+    std::string body;
+    if (!send_http("GET", target, {}, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /notifications";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_notifications, body)) {
+        out_error = "Failed to parse /notifications response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::mark_notifications_read(
+    const std::string& user_id,
+    const std::string& notification_id,
+    MarkNotificationsReadApiResponse& out_response,
+    std::string& out_error) const {
+    if (user_id.empty()) {
+        out_error = "Missing user_id";
+        return false;
+    }
+    std::string req_json;
+    (void)glz::write_json(
+        MarkNotificationsReadApiRequest{
+            .user_id = user_id,
+            .notification_id = notification_id,
+        },
+        req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/notifications/read", req_json, {}, status, body, out_error)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /notifications/read";
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse /notifications/read response JSON";
+        return false;
+    }
+    return true;
+}
+
 } // namespace desktop

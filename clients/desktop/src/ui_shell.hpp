@@ -19,12 +19,14 @@
 namespace desktop::ui {
 
 enum class ActiveTab {
-    Storefront = 0,
-    MyLibrary = 1,
-    CreatorStudio = 2,
-    SalesInvoices = 3,
-    Relay = 4,
-    Inspector = 5
+    Discover = 0,
+    Series = 1,
+    MyLibrary = 2,
+    PublishPack = 3,
+    ManageSeries = 4,
+    Payouts = 5,
+    Relay = 6,
+    Inspector = 7
 };
 
 enum class BuyerMediaFilter {
@@ -36,8 +38,9 @@ enum class BuyerMediaFilter {
 enum class DiscoveryShelf {
     Trending = 0,
     TopRated = 1,
-    NewUpcoming = 2,
-    BrowseAll = 3
+    NewDrops = 2,
+    Series = 3,
+    All = 4
 };
 
 struct UiFonts {
@@ -48,7 +51,7 @@ struct UiFonts {
 };
 
 struct UiState {
-    ActiveTab active_tab{ActiveTab::Storefront};
+    ActiveTab active_tab{ActiveTab::Discover};
     Dx11TextureManager textures;
     ImTextureID brand_icon_tex{0};
     UiFonts fonts{};
@@ -83,8 +86,27 @@ struct UiState {
     std::vector<std::string> creator_tags;
     std::array<char, 64> custom_tag_buf{};
     int creator_preview_track_idx{0};
+    std::string creator_selected_series_id;
+    int creator_episode_number{1};
     std::string seller_feedback;
     bool seller_feedback_error{false};
+
+    // Manage Series form & Series view filter
+    std::array<char, 128> series_title_buf{};
+    std::array<char, 512> series_desc_buf{};
+    std::array<char, 512> series_cover_path_buf{};
+    int series_media_type_idx{0}; // 0 = MUSIC, 1 = MOVIE, 2 = MIXED
+    int series_filter_idx{0};     // 0 = All, 1 = Following, 2 = Music, 3 = Movies
+    std::string series_feedback;
+    bool series_feedback_error{false};
+
+    // Right Inspector Panel (collapsible) & Top-Bar Notification Bell
+    bool inspector_open{true};
+    std::string inspector_store_id;
+    std::string inspector_pack_id;
+    std::string inspector_series_id;
+    int inspector_preview_track_idx{-1};
+    bool open_notifications_popup{false};
 
     // Storefront filter, discovery shelf, tag filters, search & detail view
     BuyerMediaFilter buyer_filter{BuyerMediaFilter::All};

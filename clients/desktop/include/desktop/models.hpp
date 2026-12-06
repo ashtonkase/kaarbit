@@ -28,6 +28,8 @@ struct PackManifest {
     std::string description;
     std::vector<std::string> tags;
     std::vector<PackMediaFile> files;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 struct OnlinePackEntry {
@@ -56,6 +58,9 @@ struct OnlinePackEntry {
     std::int32_t pack_rating_count{0};
     double bayesian_rating{0.0};
     double trending_score{0.0};
+    std::string series_id;
+    std::string series_title;
+    std::int32_t episode_number{0};
 };
 
 struct OnlineStoreEntry {
@@ -239,6 +244,8 @@ struct PublishPackApiRequest {
     bool has_inline_trailer{false};
     std::string trailer_title;
     std::vector<std::string> tags;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 struct PublishPackApiResponse {
@@ -248,6 +255,80 @@ struct PublishPackApiResponse {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::vector<std::string> tags;
+    std::string series_id;
+    std::int32_t episode_number{0};
+    std::int32_t notifications_sent{0};
+};
+
+struct SeriesEntry {
+    std::string id;
+    std::string creator_id;
+    std::string title;
+    std::string description;
+    std::string cover_url;
+    std::string media_type{"MUSIC"};
+    std::int32_t episode_count{0};
+    std::int32_t follower_count{0};
+    bool is_following{false};
+    std::string created_at_utc;
+    std::string latest_pack_id;
+    std::string latest_pack_title;
+};
+
+struct SeriesListApiResponse {
+    std::vector<SeriesEntry> series;
+};
+
+struct CreateSeriesApiRequest {
+    std::string creator_id;
+    std::string title;
+    std::string description;
+    std::string cover_url;
+    std::string media_type{"MUSIC"};
+};
+
+struct CreateSeriesApiResponse {
+    std::string status;
+    SeriesEntry series;
+};
+
+struct SeriesFollowApiRequest {
+    std::string user_id;
+};
+
+struct SeriesFollowApiResponse {
+    std::string status;
+    std::string series_id;
+    std::string user_id;
+    bool is_following{false};
+    std::int32_t follower_count{0};
+};
+
+struct DropNotificationEntry {
+    std::string id;
+    std::string user_id;
+    std::string series_id;
+    std::string pack_id;
+    std::string message;
+    bool is_read{false};
+    std::string created_at_utc;
+};
+
+struct NotificationsListApiResponse {
+    std::string user_id;
+    std::int32_t unread_count{0};
+    std::vector<DropNotificationEntry> notifications;
+};
+
+struct MarkNotificationsReadApiRequest {
+    std::string user_id;
+    std::string notification_id;
+};
+
+struct MarkNotificationsReadApiResponse {
+    std::string status;
+    std::int32_t marked_count{0};
+    std::int32_t unread_count{0};
 };
 
 struct TrailerPullApiRequest {
@@ -334,6 +415,8 @@ struct MountedPackView {
     std::vector<std::string> tags;
     std::filesystem::path folder_path;
     std::vector<PackMediaFile> media_files;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 struct PersistedMountedPack {
@@ -351,6 +434,8 @@ struct PersistedMountedPack {
     std::vector<std::string> tags;
     std::string folder_path;
     std::vector<PackMediaFile> media_files;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 struct PersistedRelayConfig {

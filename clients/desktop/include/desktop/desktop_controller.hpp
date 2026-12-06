@@ -48,6 +48,8 @@ struct SellerMountPackRequest {
     std::string cover_art_b64;
     std::vector<std::string> tags;
     std::string preview_track_rel_path;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 class DesktopController {
@@ -177,6 +179,24 @@ public:
     std::vector<AdminNoticeEntry> active_admin_notices() const;
     void dismiss_admin_notice(const std::string& notice_id);
 
+    // Series & Drop Notifications
+    bool refresh_series_now(std::string& out_error);
+    std::vector<SeriesEntry> series_list() const;
+    bool create_series(
+        const std::string& title,
+        const std::string& description,
+        const std::filesystem::path& cover_art_path,
+        const std::string& media_type,
+        SeriesEntry& out_series,
+        std::string& out_error);
+    bool set_series_follow(
+        const std::string& series_id,
+        bool follow,
+        std::string& out_error);
+    bool refresh_notifications_now(std::string& out_error);
+    NotificationsListApiResponse drop_notifications() const;
+    bool mark_notifications_read(const std::string& notification_id, std::string& out_error);
+
     std::vector<OnlineStoreEntry> online_stores() const;
     WalletBalanceInfo wallet_balance() const;
     PullProgressState pull_progress() const;
@@ -252,6 +272,8 @@ private:
     std::uint64_t next_toast_id_{1};
     std::vector<AdminNoticeEntry> admin_notices_;
     std::unordered_set<std::string> dismissed_notice_ids_;
+    std::vector<SeriesEntry> series_list_;
+    NotificationsListApiResponse drop_notifications_{};
     std::atomic<bool> force_refresh_ledger_{false};
     std::filesystem::path store_icon_path_;
     std::string store_icon_b64_;

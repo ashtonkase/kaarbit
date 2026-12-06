@@ -109,6 +109,37 @@ public:
         UserMessagesApiResponse& out_messages,
         std::string& out_error) const;
 
+    bool fetch_series(
+        std::vector<SeriesEntry>& out_series,
+        std::string& out_error,
+        const std::string& viewer_user_id = {},
+        const std::string& creator_id = {},
+        const std::string& media_type = {}) const;
+
+    bool create_series(
+        const CreateSeriesApiRequest& req,
+        CreateSeriesApiResponse& out_response,
+        std::string& out_error) const;
+
+    bool set_series_follow(
+        const std::string& series_id,
+        const std::string& user_id,
+        bool follow,
+        SeriesFollowApiResponse& out_response,
+        std::string& out_error) const;
+
+    bool fetch_notifications(
+        const std::string& user_id,
+        NotificationsListApiResponse& out_notifications,
+        std::string& out_error,
+        bool unread_only = false) const;
+
+    bool mark_notifications_read(
+        const std::string& user_id,
+        const std::string& notification_id,
+        MarkNotificationsReadApiResponse& out_response,
+        std::string& out_error) const;
+
     static ParsedEndpoint parse_http_url(const std::string& url);
 
 private:

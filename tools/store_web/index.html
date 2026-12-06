@@ -10,23 +10,25 @@
   <script src="https://js.paystack.co/v1/inline.js" defer></script>
   <style>
     :root {
-      --bg: #121418;
-      --surface: #1A1D24;
-      --surface-2: #222630;
-      --surface-hover: #272C38;
-      --border: #2A2F3B;
-      --border-strong: #373E4E;
-      --text: #F1F5F9;
-      --muted: #94A3B8;
-      --blue: #3B82F6;
-      --blue-hover: #2563EB;
+      --bg: #111015;
+      --surface: #18161E;
+      --surface-2: #221F2A;
+      --surface-hover: #2B2735;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #F4F3F7;
+      --muted: #9A96A6;
+      --blue: #F05A28;
+      --blue-hover: #FF6F3C;
+      --accent: #F05A28;
+      --accent-hover: #FF6F3C;
       --green: #22C55E;
       --amber: #F59E0B;
       --red: #EF4444;
       --purple: #A855F7;
-      --radius: 12px;
-      --radius-sm: 8px;
-      --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      --radius: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.50);
     }
 
     * { box-sizing: border-box; }
@@ -36,7 +38,7 @@
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
@@ -52,7 +54,7 @@
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(26, 29, 36, 0.94);
+      background: rgba(24, 22, 30, 0.94);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
     }
@@ -210,7 +212,7 @@
     }
 
     .hero-strip {
-      background: linear-gradient(135deg, rgba(59, 130, 246, 0.12) 0%, rgba(168, 85, 247, 0.1) 100%);
+      background: linear-gradient(135deg, rgba(240, 90, 40, 0.16) 0%, rgba(34, 31, 42, 0.92) 100%);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 18px 20px;
@@ -263,8 +265,8 @@
 
     .tab-btn:hover { color: var(--text); border-color: var(--border-strong); }
     .tab-btn.active {
-      background: rgba(59, 130, 246, 0.18);
-      border-color: var(--blue);
+      background: var(--accent);
+      border-color: var(--accent);
       color: #fff;
     }
 
@@ -295,9 +297,13 @@
 
     .tag-chip:hover { color: var(--text); border-color: var(--border-strong); }
     .tag-chip.active {
-      background: rgba(59, 130, 246, 0.22);
-      border-color: var(--blue);
-      color: #93C5FD;
+      background: rgba(240, 90, 40, 0.22);
+      border-color: var(--accent);
+      color: #FFAD8F;
+    }
+
+    .card.stacked-card {
+      box-shadow: 0 -4px 0 -1px var(--surface-2), 0 -8px 0 -2px rgba(240, 90, 40, 0.22);
     }
 
     .grid {
@@ -750,8 +756,9 @@
       <div class="tabs" id="shelfTabs">
         <button class="tab-btn active" data-shelf="TRENDING" type="button">Trending</button>
         <button class="tab-btn" data-shelf="TOP_RATED" type="button">Top Rated</button>
-        <button class="tab-btn" data-shelf="NEW_UPCOMING" type="button">New &amp; Upcoming</button>
-        <button class="tab-btn" data-shelf="ALL" type="button">Browse All</button>
+        <button class="tab-btn" data-shelf="NEW_UPCOMING" type="button">New Drops</button>
+        <button class="tab-btn" data-shelf="SERIES" type="button">Series</button>
+        <button class="tab-btn" data-shelf="ALL" type="button">All</button>
       </div>
       <div id="resultsCount" class="meta-count">Loading catalog...</div>
     </div>
@@ -828,6 +835,7 @@
         activeTags: [],
         availableTags: [],
         items: [],
+        series: [],
         ownedIds: new Set(),
         publicConfig: {
           paystack_public_key: '',
@@ -961,7 +969,115 @@
         } catch (_) {}
       }
 
+      async function fetchSeriesList() {
+        const grid = document.getElementById('catalogGrid');
+        const countEl = document.getElementById('resultsCount');
+        if (countEl) countEl.textContent = 'Loading series...';
+
+        const params = new URLSearchParams();
+        if (state.mediaType && state.mediaType !== 'ALL') {
+          params.set('media_type', state.mediaType);
+        }
+        if (state.session) {
+          params.set('user_id', state.session.accountId);
+        }
+
+        try {
+          const qs = params.toString();
+          const res = await fetch(apiUrl('/series' + (qs ? `?${qs}` : '')));
+          if (!res.ok) {
+            throw new Error(`Server returned HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          state.series = Array.isArray(data.series) ? data.series : [];
+          renderSeriesGrid();
+        } catch (err) {
+          if (countEl) countEl.textContent = 'Offline / Unreachable';
+          if (grid) {
+            grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>Unable to load series</h3><p>${escapeHtml(err.message || 'Network error')}</p></div>`;
+          }
+        }
+      }
+
+      async function toggleSeriesFollow(seriesId, follow) {
+        if (!state.session) {
+          openAccountModal('Sign in or create an instant KAARBIT account to follow a series and get drop alerts.');
+          return;
+        }
+        try {
+          const action = follow ? 'follow' : 'unfollow';
+          const res = await fetch(apiUrl(`/series/${encodeURIComponent(seriesId)}/${action}`), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: state.session.accountId }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const target = state.series.find((s) => s.id === seriesId);
+            if (target) {
+              target.is_following = Boolean(data.is_following);
+              target.follower_count = Number(data.follower_count || 0);
+            }
+            renderSeriesGrid();
+          }
+        } catch (_) {}
+      }
+
+      function renderSeriesGrid() {
+        const grid = document.getElementById('catalogGrid');
+        const countEl = document.getElementById('resultsCount');
+        if (!grid) return;
+
+        const q = state.query.trim().toLowerCase();
+        const filtered = state.series.filter((s) => {
+          if (!q) return true;
+          return (s.title || '').toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q);
+        });
+
+        if (countEl) {
+          countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'series' : 'series'}`;
+        }
+        if (filtered.length === 0) {
+          grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No series found</h3><p>Creators can launch episodic series in KAARBIT Desktop &rarr; Manage Series.</p></div>`;
+          return;
+        }
+
+        grid.innerHTML = filtered.map((s) => {
+          const fakePack = {
+            title: s.title,
+            media_type: s.media_type || 'MUSIC',
+            cover_art_b64: s.cover_url || '',
+          };
+          const following = Boolean(s.is_following);
+          return `
+            <article class="card stacked-card" data-series-id="${escapeHtml(s.id)}">
+              <div class="cover-wrap">
+                ${renderCoverMarkup(fakePack)}
+                <span class="badge-tl">SERIES &middot; ${escapeHtml((s.media_type || 'MUSIC').toUpperCase())}</span>
+              </div>
+              <div class="card-body">
+                <h3 class="card-title">${escapeHtml(s.title || 'Untitled Series')}</h3>
+                <div class="stats-row">
+                  <span>${Number(s.episode_count || 0)} episodes</span>
+                  <span>${Number(s.follower_count || 0)} followers</span>
+                </div>
+                ${s.description ? `<p style="margin:0;font-size:12px;color:var(--muted);">${escapeHtml(s.description)}</p>` : ''}
+                <div class="card-footer">
+                  <button class="btn ${following ? '' : 'btn-primary'} follow-series-btn" data-series-id="${escapeHtml(s.id)}" data-follow="${following ? '0' : '1'}" type="button" style="width:100%;">
+                    ${following ? 'Following' : 'Follow Series'}
+                  </button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
       async function fetchDiscovery() {
+        if (state.shelf === 'SERIES') {
+          await fetchSeriesList();
+          return;
+        }
         const grid = document.getElementById('catalogGrid');
         const countEl = document.getElementById('resultsCount');
         if (countEl) countEl.textContent = 'Refreshing catalog...';
@@ -1473,6 +1589,16 @@
         });
 
         document.getElementById('catalogGrid').addEventListener('click', (e) => {
+          const followBtn = e.target.closest('.follow-series-btn[data-series-id]');
+          if (followBtn) {
+            e.stopPropagation();
+            const sid = followBtn.getAttribute('data-series-id');
+            const wantFollow = followBtn.getAttribute('data-follow') === '1';
+            if (sid) {
+              toggleSeriesFollow(sid, wantFollow);
+            }
+            return;
+          }
           const card = e.target.closest('.card[data-idx]');
           if (!card) return;
           const idx = Number(card.getAttribute('data-idx'));

@@ -420,4 +420,46 @@ inline void draw_fullscreen_exit_icon(ImDrawList* dl, ImVec2 min_pt, float size,
     dl->AddLine(ImVec2(min_pt.x + c, min_pt.y + c), ImVec2(min_pt.x + c, min_pt.y + d), color, 1.8F);
 }
 
+inline void draw_bell_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    const float cx = min_pt.x + size * 0.50F;
+    dl->AddBezierCubic(
+        ImVec2(min_pt.x + size * 0.24F, min_pt.y + size * 0.66F),
+        ImVec2(min_pt.x + size * 0.24F, min_pt.y + size * 0.20F),
+        ImVec2(min_pt.x + size * 0.76F, min_pt.y + size * 0.20F),
+        ImVec2(min_pt.x + size * 0.76F, min_pt.y + size * 0.66F),
+        color, 1.8F);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.16F, min_pt.y + size * 0.68F),
+        ImVec2(min_pt.x + size * 0.84F, min_pt.y + size * 0.68F),
+        color, 1.8F);
+    dl->AddCircleFilled(ImVec2(cx, min_pt.y + size * 0.16F), size * 0.06F, color, 8);
+    dl->AddCircleFilled(ImVec2(cx, min_pt.y + size * 0.80F), size * 0.09F, color, 10);
+}
+
+inline void draw_series_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    dl->AddRect(
+        ImVec2(min_pt.x + size * 0.24F, min_pt.y + size * 0.16F),
+        ImVec2(min_pt.x + size * 0.84F, min_pt.y + size * 0.70F),
+        color, 2.0F, 0, 1.4F);
+    dl->AddRectFilled(
+        ImVec2(min_pt.x + size * 0.14F, min_pt.y + size * 0.28F),
+        ImVec2(min_pt.x + size * 0.74F, min_pt.y + size * 0.84F),
+        IM_COL32(24, 22, 30, 220), 2.0F);
+    dl->AddRect(
+        ImVec2(min_pt.x + size * 0.14F, min_pt.y + size * 0.28F),
+        ImVec2(min_pt.x + size * 0.74F, min_pt.y + size * 0.84F),
+        color, 2.0F, 0, 1.7F);
+}
+
+inline void draw_panel_right_icon(ImDrawList* dl, ImVec2 min_pt, float size, ImU32 color) {
+    dl->AddRect(
+        ImVec2(min_pt.x + size * 0.14F, min_pt.y + size * 0.18F),
+        ImVec2(min_pt.x + size * 0.86F, min_pt.y + size * 0.82F),
+        color, 2.0F, 0, 1.6F);
+    dl->AddLine(
+        ImVec2(min_pt.x + size * 0.58F, min_pt.y + size * 0.18F),
+        ImVec2(min_pt.x + size * 0.58F, min_pt.y + size * 0.82F),
+        color, 1.6F);
+}
+
 } // namespace desktop::ui::icons

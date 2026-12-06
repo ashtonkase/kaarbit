@@ -361,7 +361,7 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
         desktop::ui::render_ui_frame(hwnd, controller, ui_state);
 
         ImGui::Render();
-        const float clear_col[4] = {0.071F, 0.078F, 0.094F, 1.00F};
+        const float clear_col[4] = {0.067F, 0.063F, 0.082F, 1.00F};
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_col);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

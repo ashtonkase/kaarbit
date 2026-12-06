@@ -53,6 +53,9 @@ struct OnlinePackInfo {
     std::int32_t pack_rating_count{0};
     double bayesian_rating{0.0};
     double trending_score{0.0};
+    std::string series_id;
+    std::string series_title;
+    std::int32_t episode_number{0};
 };
 
 struct OnlineStoreInfo {

@@ -1885,6 +1885,16 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
             co_return out;
         }
     }
+    if (!input.series_id.empty() && !is_valid_uuid(input.series_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "series_id must be a valid UUID when provided";
+        co_return out;
+    }
+    if (input.episode_number < 0) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "episode_number cannot be negative";
+        co_return out;
+    }
 
     std::vector<std::string> clean_tags;
     std::string tag_err;
@@ -1961,17 +1971,55 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
         }
     }
 
+    std::string resolved_series_title;
+    if (!input.series_id.empty() && !input.is_trailer) {
+        auto ser_chk = co_await conn->async_exec_params(
+            "SELECT creator_id::text, title FROM series WHERE id = $1::uuid",
+            {PgParam::text(input.series_id)});
+        if (!ser_chk.ok) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = ser_chk.error;
+            co_return out;
+        }
+        if (PQntuples(ser_chk.result.get()) == 0) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::InvalidInput;
+            out.error_message = "Referenced series_id does not exist";
+            co_return out;
+        }
+        const std::string ser_creator = PQgetvalue(ser_chk.result.get(), 0, 0);
+        if (ser_creator != input.seller_id) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::InvalidInput;
+            out.error_message = "Only the series creator can publish episodes to this series";
+            co_return out;
+        }
+        resolved_series_title = PQgetvalue(ser_chk.result.get(), 0, 1);
+    }
+
     QueryOutcome up;
+    const PgParam series_param = (!input.series_id.empty() && !input.is_trailer)
+        ? PgParam::text(input.series_id)
+        : PgParam::null_val();
+    const PgParam episode_param = (!input.series_id.empty() && !input.is_trailer && input.episode_number > 0)
+        ? PgParam::text(std::to_string(input.episode_number))
+        : PgParam::null_val();
+
     if (is_valid_uuid(input.trailer_pack_id) && !input.is_trailer) {
         up = co_await conn->async_exec_params(
             "INSERT INTO pack_listings "
-            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags) "
-            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, $7::uuid, $8::bigint, $9, $10::text[]) "
+            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags, series_id, episode_number) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, $7::uuid, $8::bigint, $9, $10::text[], $11::uuid, $12::integer) "
             "ON CONFLICT (pack_id) DO UPDATE SET "
             "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
             "media_type = EXCLUDED.media_type, is_trailer = EXCLUDED.is_trailer, "
             "trailer_pack_id = EXCLUDED.trailer_pack_id, price_cents = EXCLUDED.price_cents, "
-            "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, updated_at = NOW()",
+            "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, "
+            "series_id = EXCLUDED.series_id, episode_number = EXCLUDED.episode_number, updated_at = NOW()",
             {
                 PgParam::text(input.pack_id),
                 PgParam::text(input.seller_id),
@@ -1983,17 +2031,20 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
                 PgParam::text(std::to_string(input.price_cents)),
                 PgParam::text(input.cover_art_b64),
                 PgParam::text(pg_tags_literal),
+                series_param,
+                episode_param,
             });
     } else {
         up = co_await conn->async_exec_params(
             "INSERT INTO pack_listings "
-            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags) "
-            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, NULL, $7::bigint, $8, $9::text[]) "
+            "(pack_id, seller_id, title, artist, media_type, is_trailer, trailer_pack_id, price_cents, cover_art_b64, tags, series_id, episode_number) "
+            "VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, NULL, $7::bigint, $8, $9::text[], $10::uuid, $11::integer) "
             "ON CONFLICT (pack_id) DO UPDATE SET "
             "seller_id = EXCLUDED.seller_id, title = EXCLUDED.title, artist = EXCLUDED.artist, "
             "media_type = EXCLUDED.media_type, is_trailer = EXCLUDED.is_trailer, "
             "trailer_pack_id = NULL, price_cents = EXCLUDED.price_cents, "
-            "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, updated_at = NOW()",
+            "cover_art_b64 = EXCLUDED.cover_art_b64, tags = EXCLUDED.tags, "
+            "series_id = EXCLUDED.series_id, episode_number = EXCLUDED.episode_number, updated_at = NOW()",
             {
                 PgParam::text(input.pack_id),
                 PgParam::text(input.seller_id),
@@ -2004,6 +2055,8 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
                 PgParam::text(std::to_string(input.is_trailer ? 0 : input.price_cents)),
                 PgParam::text(input.cover_art_b64),
                 PgParam::text(pg_tags_literal),
+                series_param,
+                episode_param,
             });
     }
 
@@ -2013,6 +2066,36 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
         out.status = LedgerStatus::DatabaseError;
         out.error_message = up.error;
         co_return out;
+    }
+
+    std::int32_t notifications_sent = 0;
+    if (!input.is_trailer && !input.series_id.empty()) {
+        const std::string drop_msg = "New drop in " + resolved_series_title + ": " + input.title;
+        auto notif_ins = co_await conn->async_exec_params(
+            "INSERT INTO notifications (user_id, series_id, pack_id, message, is_read) "
+            "SELECT sf.user_id, $1::uuid, $2::uuid, $3, FALSE "
+            "FROM series_followers sf "
+            "WHERE sf.series_id = $1::uuid "
+            "  AND NOT EXISTS ("
+            "      SELECT 1 FROM notifications n "
+            "      WHERE n.user_id = sf.user_id AND n.series_id = $1::uuid AND n.pack_id = $2::uuid"
+            "  )",
+            {
+                PgParam::text(input.series_id),
+                PgParam::text(input.pack_id),
+                PgParam::text(drop_msg),
+            });
+        if (!notif_ins.ok) {
+            (void)co_await conn->async_exec("ROLLBACK");
+            release_connection(std::move(conn));
+            out.status = LedgerStatus::DatabaseError;
+            out.error_message = notif_ins.error;
+            co_return out;
+        }
+        const char* affected = PQcmdTuples(notif_ins.result.get());
+        if (affected != nullptr && *affected != '\0') {
+            notifications_sent = static_cast<std::int32_t>(parse_i64(affected).value_or(0));
+        }
     }
 
     auto commit = co_await conn->async_exec("COMMIT");
@@ -2026,6 +2109,9 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
 
     release_connection(std::move(conn));
     out.tags = std::move(clean_tags);
+    out.series_id = (!input.is_trailer) ? input.series_id : std::string{};
+    out.episode_number = (!input.is_trailer && !input.series_id.empty()) ? input.episode_number : 0;
+    out.notifications_sent = notifications_sent;
     out.status = LedgerStatus::Ok;
     co_return out;
 }
@@ -3211,9 +3297,13 @@ asio::awaitable<std::unordered_map<std::string, PackDiscoveryMetrics>> LedgerDb:
         "    COALESCE((SELECT COUNT(*)::int "
         "              FROM user_ratings ur "
         "              JOIN receipts r ON r.receipt_id = ur.receipt_id "
-        "              WHERE r.pack_id = p.pid AND r.is_trailer = FALSE), 0) "
+        "              WHERE r.pack_id = p.pid AND r.is_trailer = FALSE), 0), "
+        "    COALESCE(pl.series_id::text, ''), "
+        "    COALESCE(s.title, ''), "
+        "    COALESCE(pl.episode_number, 0) "
         "FROM unnest($1::uuid[]) AS p(pid) "
-        "LEFT JOIN pack_listings pl ON pl.pack_id = p.pid",
+        "LEFT JOIN pack_listings pl ON pl.pack_id = p.pid "
+        "LEFT JOIN series s ON s.id = pl.series_id",
         {PgParam::text(pg_ids_literal)});
 
     if (q.ok) {
@@ -3231,12 +3321,375 @@ asio::awaitable<std::unordered_map<std::string, PackDiscoveryMetrics>> LedgerDb:
             m.total_sales = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 5)).value_or(0));
             m.avg_rating = parse_f64(pg_cell_str(q.result.get(), i, 6)).value_or(0.0);
             m.rating_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 7)).value_or(0));
+            m.series_id = pg_cell_str(q.result.get(), i, 8);
+            m.series_title = pg_cell_str(q.result.get(), i, 9);
+            m.episode_number = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 10)).value_or(0));
             m.bayesian_rating = compute_bayesian_rating(m.avg_rating, m.rating_count);
             m.trending_score = compute_trending_score(m.sales_7d, m.avg_rating, m.rating_count);
             out.emplace(m.pack_id, std::move(m));
         }
     }
 
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<CreateSeriesResult> LedgerDb::create_series(CreateSeriesInput input) {
+    CreateSeriesResult out{};
+    if (!is_valid_uuid(input.creator_id) || input.title.empty() || input.title.size() > 200U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "creator_id must be a valid UUID and title must be 1..200 characters";
+        co_return out;
+    }
+    if (input.description.size() > 2000U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "description exceeds 2000 characters";
+        co_return out;
+    }
+    if (input.cover_url.size() > 131072U) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "cover_url exceeds 128 KiB limit";
+        co_return out;
+    }
+
+    const std::string media_type = input.media_type.empty()
+        ? std::string("MUSIC")
+        : normalize_media_type(input.media_type);
+    if (media_type != "MUSIC" && media_type != "MOVIE" && media_type != "MIXED") {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "media_type must be MUSIC, MOVIE, or MIXED";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "INSERT INTO series (creator_id, title, description, cover_url, media_type) "
+        "VALUES ($1::uuid, $2, $3, $4, $5) "
+        "RETURNING id::text, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+        {
+            PgParam::text(input.creator_id),
+            PgParam::text(input.title),
+            PgParam::text(input.description),
+            PgParam::text(input.cover_url),
+            PgParam::text(media_type),
+        });
+    if (!q.ok || PQntuples(q.result.get()) != 1) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.ok ? "Failed to insert series row" : q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    out.status = LedgerStatus::Ok;
+    out.series = SeriesRecord{
+        .id = pg_cell_str(q.result.get(), 0, 0),
+        .creator_id = std::move(input.creator_id),
+        .title = std::move(input.title),
+        .description = std::move(input.description),
+        .cover_url = std::move(input.cover_url),
+        .media_type = media_type,
+        .episode_count = 0,
+        .follower_count = 0,
+        .is_following = false,
+        .created_at_utc = pg_cell_str(q.result.get(), 0, 1),
+    };
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<SeriesListResult> LedgerDb::list_series(
+    std::string viewer_user_id,
+    std::string creator_filter,
+    std::string media_type_filter) {
+    SeriesListResult out{};
+    if (!viewer_user_id.empty() && !is_valid_uuid(viewer_user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "viewer_user_id must be a valid UUID when provided";
+        co_return out;
+    }
+    if (!creator_filter.empty() && !is_valid_uuid(creator_filter)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "creator_id must be a valid UUID when provided";
+        co_return out;
+    }
+
+    std::string media_norm;
+    if (!media_type_filter.empty()) {
+        media_norm = normalize_media_type(media_type_filter);
+        if (media_norm == "ALL") {
+            media_norm.clear();
+        } else if (media_norm != "MUSIC" && media_norm != "MOVIE" && media_norm != "MIXED") {
+            out.status = LedgerStatus::InvalidInput;
+            out.error_message = "media_type must be MUSIC, MOVIE, MIXED, or ALL";
+            co_return out;
+        }
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto q = co_await conn->async_exec_params(
+        "SELECT "
+        "    s.id::text, "
+        "    s.creator_id::text, "
+        "    s.title, "
+        "    s.description, "
+        "    s.cover_url, "
+        "    s.media_type, "
+        "    (SELECT COUNT(*)::int FROM pack_listings pl "
+        "     WHERE pl.series_id = s.id AND pl.is_trailer = FALSE), "
+        "    (SELECT COUNT(*)::int FROM series_followers sf WHERE sf.series_id = s.id), "
+        "    CASE WHEN $1::uuid IS NULL THEN FALSE "
+        "         ELSE EXISTS (SELECT 1 FROM series_followers sf2 "
+        "                      WHERE sf2.series_id = s.id AND sf2.user_id = $1::uuid) END, "
+        "    to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), "
+        "    COALESCE((SELECT pl2.pack_id::text FROM pack_listings pl2 "
+        "              WHERE pl2.series_id = s.id AND pl2.is_trailer = FALSE "
+        "              ORDER BY COALESCE(pl2.episode_number, 0) DESC, pl2.created_at DESC LIMIT 1), ''), "
+        "    COALESCE((SELECT pl3.title FROM pack_listings pl3 "
+        "              WHERE pl3.series_id = s.id AND pl3.is_trailer = FALSE "
+        "              ORDER BY COALESCE(pl3.episode_number, 0) DESC, pl3.created_at DESC LIMIT 1), '') "
+        "FROM series s "
+        "WHERE ($2::uuid IS NULL OR s.creator_id = $2::uuid) "
+        "  AND ($3::text IS NULL OR s.media_type = $3::text) "
+        "ORDER BY 8 DESC, s.created_at DESC LIMIT 100",
+        {
+            viewer_user_id.empty() ? PgParam::null_val() : PgParam::text(viewer_user_id),
+            creator_filter.empty() ? PgParam::null_val() : PgParam::text(creator_filter),
+            media_norm.empty() ? PgParam::null_val() : PgParam::text(media_norm),
+        });
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const int n = PQntuples(q.result.get());
+    out.series.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        out.series.push_back(SeriesRecord{
+            .id = pg_cell_str(q.result.get(), i, 0),
+            .creator_id = pg_cell_str(q.result.get(), i, 1),
+            .title = pg_cell_str(q.result.get(), i, 2),
+            .description = pg_cell_str(q.result.get(), i, 3),
+            .cover_url = pg_cell_str(q.result.get(), i, 4),
+            .media_type = pg_cell_str(q.result.get(), i, 5),
+            .episode_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 6)).value_or(0)),
+            .follower_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(q.result.get(), i, 7)).value_or(0)),
+            .is_following = (pg_cell_str(q.result.get(), i, 8) == "t"),
+            .created_at_utc = pg_cell_str(q.result.get(), i, 9),
+            .latest_pack_id = pg_cell_str(q.result.get(), i, 10),
+            .latest_pack_title = pg_cell_str(q.result.get(), i, 11),
+        });
+    }
+
+    out.status = LedgerStatus::Ok;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<SeriesFollowResult> LedgerDb::set_series_follow(
+    std::string series_id,
+    std::string user_id,
+    bool follow) {
+    SeriesFollowResult out{};
+    out.series_id = series_id;
+    out.user_id = user_id;
+    out.is_following = follow;
+
+    if (!is_valid_uuid(series_id) || !is_valid_uuid(user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "series_id and user_id must be valid UUIDs";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto exists_q = co_await conn->async_exec_params(
+        "SELECT 1 FROM series WHERE id = $1::uuid",
+        {PgParam::text(series_id)});
+    if (!exists_q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = exists_q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+    if (PQntuples(exists_q.result.get()) == 0) {
+        out.status = LedgerStatus::NotFound;
+        out.error_message = "Series not found";
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    QueryOutcome mut_q;
+    if (follow) {
+        mut_q = co_await conn->async_exec_params(
+            "INSERT INTO series_followers (series_id, user_id) VALUES ($1::uuid, $2::uuid) "
+            "ON CONFLICT (series_id, user_id) DO NOTHING",
+            {PgParam::text(series_id), PgParam::text(user_id)});
+    } else {
+        mut_q = co_await conn->async_exec_params(
+            "DELETE FROM series_followers WHERE series_id = $1::uuid AND user_id = $2::uuid",
+            {PgParam::text(series_id), PgParam::text(user_id)});
+    }
+    if (!mut_q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = mut_q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const auto cnt_q = co_await conn->async_exec_params(
+        "SELECT COUNT(*)::int FROM series_followers WHERE series_id = $1::uuid",
+        {PgParam::text(series_id)});
+    if (cnt_q.ok && PQntuples(cnt_q.result.get()) > 0) {
+        out.follower_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(cnt_q.result.get(), 0, 0)).value_or(0));
+    }
+
+    out.status = LedgerStatus::Ok;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<NotificationsQueryResult> LedgerDb::get_user_notifications(
+    std::string user_id,
+    bool unread_only) {
+    NotificationsQueryResult out{};
+    if (!is_valid_uuid(user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "user_id must be a valid UUID";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    const auto cnt_q = co_await conn->async_exec_params(
+        "SELECT COUNT(*)::int FROM notifications WHERE user_id = $1::uuid AND is_read = FALSE",
+        {PgParam::text(user_id)});
+    if (!cnt_q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = cnt_q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+    if (PQntuples(cnt_q.result.get()) > 0) {
+        out.unread_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(cnt_q.result.get(), 0, 0)).value_or(0));
+    }
+
+    const char* list_sql = unread_only
+        ? "SELECT id::text, user_id::text, COALESCE(series_id::text, ''), COALESCE(pack_id::text, ''), "
+          "       message, is_read, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+          "FROM notifications "
+          "WHERE user_id = $1::uuid AND is_read = FALSE "
+          "ORDER BY created_at DESC LIMIT 50"
+        : "SELECT id::text, user_id::text, COALESCE(series_id::text, ''), COALESCE(pack_id::text, ''), "
+          "       message, is_read, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') "
+          "FROM notifications "
+          "WHERE user_id = $1::uuid "
+          "ORDER BY created_at DESC LIMIT 50";
+
+    const auto q = co_await conn->async_exec_params(list_sql, {PgParam::text(user_id)});
+    if (!q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const int n = PQntuples(q.result.get());
+    out.notifications.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        out.notifications.push_back(NotificationRecord{
+            .id = pg_cell_str(q.result.get(), i, 0),
+            .user_id = pg_cell_str(q.result.get(), i, 1),
+            .series_id = pg_cell_str(q.result.get(), i, 2),
+            .pack_id = pg_cell_str(q.result.get(), i, 3),
+            .message = pg_cell_str(q.result.get(), i, 4),
+            .is_read = (pg_cell_str(q.result.get(), i, 5) == "t"),
+            .created_at_utc = pg_cell_str(q.result.get(), i, 6),
+        });
+    }
+
+    out.status = LedgerStatus::Ok;
+    release_connection(std::move(conn));
+    co_return out;
+}
+
+asio::awaitable<MarkNotificationsReadResult> LedgerDb::mark_notifications_read(
+    std::string user_id,
+    std::string notification_id) {
+    MarkNotificationsReadResult out{};
+    if (!is_valid_uuid(user_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "user_id must be a valid UUID";
+        co_return out;
+    }
+    if (!notification_id.empty() && !is_valid_uuid(notification_id)) {
+        out.status = LedgerStatus::InvalidInput;
+        out.error_message = "notification_id must be a valid UUID when provided";
+        co_return out;
+    }
+
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = "Failed to connect to PostgreSQL";
+        co_return out;
+    }
+
+    QueryOutcome upd_q;
+    if (!notification_id.empty()) {
+        upd_q = co_await conn->async_exec_params(
+            "UPDATE notifications SET is_read = TRUE "
+            "WHERE user_id = $1::uuid AND id = $2::uuid AND is_read = FALSE",
+            {PgParam::text(user_id), PgParam::text(notification_id)});
+    } else {
+        upd_q = co_await conn->async_exec_params(
+            "UPDATE notifications SET is_read = TRUE "
+            "WHERE user_id = $1::uuid AND is_read = FALSE",
+            {PgParam::text(user_id)});
+    }
+    if (!upd_q.ok) {
+        out.status = LedgerStatus::DatabaseError;
+        out.error_message = upd_q.error;
+        release_connection(std::move(conn));
+        co_return out;
+    }
+
+    const char* affected = PQcmdTuples(upd_q.result.get());
+    if (affected != nullptr && *affected != '\0') {
+        out.marked_count = static_cast<std::int32_t>(parse_i64(affected).value_or(0));
+    }
+
+    const auto cnt_q = co_await conn->async_exec_params(
+        "SELECT COUNT(*)::int FROM notifications WHERE user_id = $1::uuid AND is_read = FALSE",
+        {PgParam::text(user_id)});
+    if (cnt_q.ok && PQntuples(cnt_q.result.get()) > 0) {
+        out.unread_count = static_cast<std::int32_t>(parse_i64(pg_cell_str(cnt_q.result.get(), 0, 0)).value_or(0));
+    }
+
+    out.status = LedgerStatus::Ok;
     release_connection(std::move(conn));
     co_return out;
 }

@@ -84,6 +84,8 @@ struct PublishPackInput {
     bool has_inline_trailer{false};
     std::string trailer_title;
     std::vector<std::string> tags;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 struct PublishPackResult {
@@ -94,6 +96,9 @@ struct PublishPackResult {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::vector<std::string> tags;
+    std::string series_id;
+    std::int32_t episode_number{0};
+    std::int32_t notifications_sent{0};
 };
 
 struct TrailerPullResult {
@@ -309,6 +314,77 @@ struct PackDiscoveryMetrics {
     std::int32_t rating_count{0};
     double bayesian_rating{0.0};
     double trending_score{0.0};
+    std::string series_id;
+    std::string series_title;
+    std::int32_t episode_number{0};
+};
+
+struct SeriesRecord {
+    std::string id;
+    std::string creator_id;
+    std::string title;
+    std::string description;
+    std::string cover_url;
+    std::string media_type{"MUSIC"};
+    std::int32_t episode_count{0};
+    std::int32_t follower_count{0};
+    bool is_following{false};
+    std::string created_at_utc;
+    std::string latest_pack_id;
+    std::string latest_pack_title;
+};
+
+struct CreateSeriesInput {
+    std::string creator_id;
+    std::string title;
+    std::string description;
+    std::string cover_url;
+    std::string media_type{"MUSIC"};
+};
+
+struct CreateSeriesResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    SeriesRecord series;
+};
+
+struct SeriesListResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<SeriesRecord> series;
+};
+
+struct SeriesFollowResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string series_id;
+    std::string user_id;
+    bool is_following{false};
+    std::int32_t follower_count{0};
+};
+
+struct NotificationRecord {
+    std::string id;
+    std::string user_id;
+    std::string series_id;
+    std::string pack_id;
+    std::string message;
+    bool is_read{false};
+    std::string created_at_utc;
+};
+
+struct NotificationsQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::int32_t unread_count{0};
+    std::vector<NotificationRecord> notifications;
+};
+
+struct MarkNotificationsReadResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::int32_t marked_count{0};
+    std::int32_t unread_count{0};
 };
 
 inline double compute_bayesian_rating(double avg_rating, std::int32_t rating_count) noexcept {
@@ -467,6 +543,26 @@ public:
 
     boost::asio::awaitable<std::unordered_map<std::string, PackDiscoveryMetrics>> get_pack_discovery_metrics(
         std::vector<std::string> pack_ids);
+
+    boost::asio::awaitable<CreateSeriesResult> create_series(CreateSeriesInput input);
+
+    boost::asio::awaitable<SeriesListResult> list_series(
+        std::string viewer_user_id = {},
+        std::string creator_filter = {},
+        std::string media_type_filter = {});
+
+    boost::asio::awaitable<SeriesFollowResult> set_series_follow(
+        std::string series_id,
+        std::string user_id,
+        bool follow);
+
+    boost::asio::awaitable<NotificationsQueryResult> get_user_notifications(
+        std::string user_id,
+        bool unread_only = false);
+
+    boost::asio::awaitable<MarkNotificationsReadResult> mark_notifications_read(
+        std::string user_id,
+        std::string notification_id = {});
 
     std::span<const std::uint8_t, 32> ed25519_public_key() const noexcept {
         return ed25519_public_key_;

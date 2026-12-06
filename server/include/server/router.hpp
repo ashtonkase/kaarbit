@@ -165,6 +165,8 @@ struct PublishPackRequest {
     bool has_inline_trailer{false};
     std::string trailer_title;
     std::vector<std::string> tags;
+    std::string series_id;
+    std::int32_t episode_number{0};
 };
 
 struct PublishPackResponse {
@@ -174,6 +176,55 @@ struct PublishPackResponse {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::vector<std::string> tags;
+    std::string series_id;
+    std::int32_t episode_number{0};
+    std::int32_t notifications_sent{0};
+};
+
+struct CreateSeriesRequest {
+    std::string creator_id;
+    std::string title;
+    std::string description;
+    std::string cover_url;
+    std::string media_type{"MUSIC"};
+};
+
+struct CreateSeriesResponse {
+    std::string status;
+    SeriesRecord series;
+};
+
+struct SeriesListResponse {
+    std::vector<SeriesRecord> series;
+};
+
+struct SeriesFollowRequest {
+    std::string user_id;
+};
+
+struct SeriesFollowResponse {
+    std::string status;
+    std::string series_id;
+    std::string user_id;
+    bool is_following{false};
+    std::int32_t follower_count{0};
+};
+
+struct NotificationsListResponse {
+    std::string user_id;
+    std::int32_t unread_count{0};
+    std::vector<NotificationRecord> notifications;
+};
+
+struct MarkNotificationsReadRequest {
+    std::string user_id;
+    std::string notification_id;
+};
+
+struct MarkNotificationsReadResponse {
+    std::string status;
+    std::int32_t marked_count{0};
+    std::int32_t unread_count{0};
 };
 
 struct TrailerPullRequest {
@@ -374,6 +425,14 @@ private:
     boost::asio::awaitable<HttpResponse> handle_create_rating(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_create_report(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_get_messages(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_create_series(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_list_series(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_series_follow(
+        const HttpRequest& req,
+        std::string_view series_id,
+        bool follow);
+    boost::asio::awaitable<HttpResponse> handle_get_notifications(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_mark_notifications_read(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_admin_web_ui(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_admin_ban_user(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_admin_unban_user(const HttpRequest& req);

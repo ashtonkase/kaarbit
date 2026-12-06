@@ -517,6 +517,7 @@ int main() {
     } cleanup{temp_root};
 
     try {
+        std::filesystem::create_directories(temp_root);
         test_invalid_and_corrupt_video_inputs(temp_root);
         test_edge_case_valid_videos_and_audio_uaf_fix(temp_root);
         test_music_preview_30s_capping_and_single_preview(temp_root);

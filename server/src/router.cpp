@@ -397,7 +397,7 @@ Router::Router(
 void Router::apply_cors_headers(HttpResponse& res) const {
     res.set(http::field::access_control_allow_origin, cors_origin_);
     res.set(http::field::access_control_allow_methods, "GET, POST, OPTIONS");
-    res.set(http::field::access_control_allow_headers, "Content-Type, Authorization, X-Admin-Key");
+    res.set(http::field::access_control_allow_headers, "Content-Type, Authorization, X-Admin-Key, X-User-Id");
     if (cors_origin_ != "*") {
         res.set(http::field::vary, "Origin");
     }
@@ -433,7 +433,7 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 31> kRoutes = {{
+    static constexpr std::array<RouteEntry, 35> kRoutes = {{
         {http::verb::get, "/", &Router::handle_store_web_ui},
         {http::verb::get, "/store", &Router::handle_store_web_ui},
         {http::verb::get, "/store/", &Router::handle_store_web_ui},
@@ -456,6 +456,10 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
         {http::verb::post, "/ratings", &Router::handle_create_rating},
         {http::verb::post, "/reports", &Router::handle_create_report},
         {http::verb::get, "/messages", &Router::handle_get_messages},
+        {http::verb::post, "/series", &Router::handle_create_series},
+        {http::verb::get, "/series", &Router::handle_list_series},
+        {http::verb::get, "/notifications", &Router::handle_get_notifications},
+        {http::verb::post, "/notifications/read", &Router::handle_mark_notifications_read},
         {http::verb::get, "/admin", &Router::handle_admin_web_ui},
         {http::verb::get, "/admin/", &Router::handle_admin_web_ui},
         {http::verb::post, "/admin/ban-user", &Router::handle_admin_ban_user},
@@ -520,6 +524,25 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
                 co_return co_await (this->*(route.handler))(req);
             }
             path_matched = true;
+        }
+    }
+
+    if (path.starts_with("/series/")) {
+        const std::string_view rest = path.substr(std::string_view("/series/").size());
+        const std::size_t slash = rest.find('/');
+        if (slash != std::string_view::npos) {
+            const std::string_view series_id = rest.substr(0, slash);
+            const std::string_view action = rest.substr(slash + 1U);
+            if (!series_id.empty() && (action == "follow" || action == "unfollow")) {
+                if (method == http::verb::post) {
+                    co_return co_await handle_series_follow(req, series_id, action == "follow");
+                }
+                co_return make_error_response(
+                    http::status::method_not_allowed,
+                    req,
+                    "method_not_allowed",
+                    "HTTP method is not supported for this route");
+            }
         }
     }
 
@@ -1003,6 +1026,9 @@ asio::awaitable<StoreDiscoveryQueryResult> build_discovery_query(
                 pk.pack_rating_count = m.rating_count;
                 pk.bayesian_rating = m.bayesian_rating;
                 pk.trending_score = m.trending_score;
+                pk.series_id = m.series_id;
+                pk.series_title = m.series_title;
+                pk.episode_number = m.episode_number;
 
                 max_pack_bayesian = std::max(max_pack_bayesian, pk.bayesian_rating);
                 max_pack_trending = std::max(max_pack_trending, pk.trending_score);
@@ -1630,6 +1656,8 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
         .has_inline_trailer = payload.has_inline_trailer,
         .trailer_title = std::move(payload.trailer_title),
         .tags = std::move(payload.tags),
+        .series_id = std::move(payload.series_id),
+        .episode_number = payload.episode_number,
     });
 
     if (result.status == LedgerStatus::InvalidInput) {
@@ -1657,6 +1685,9 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             .is_trailer = result.is_trailer,
             .trailer_pack_id = result.trailer_pack_id,
             .tags = result.tags,
+            .series_id = result.series_id,
+            .episode_number = result.episode_number,
+            .notifications_sent = result.notifications_sent,
         });
 }
 
@@ -1857,6 +1888,233 @@ asio::awaitable<HttpResponse> Router::handle_get_messages(const HttpRequest& req
         UserMessagesResponse{
             .user_id = user_id,
             .messages = result.messages,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_create_series(const HttpRequest& req) {
+    CreateSeriesRequest payload{};
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_json", "Malformed /series JSON body");
+    }
+    if (payload.creator_id.empty()) {
+        const std::string_view hdr_uid = find_header_value(req, "X-User-Id");
+        if (!hdr_uid.empty()) {
+            payload.creator_id = std::string(hdr_uid);
+        }
+    }
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.creator_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.create_series(CreateSeriesInput{
+        .creator_id = std::move(payload.creator_id),
+        .title = std::move(payload.title),
+        .description = std::move(payload.description),
+        .cover_url = std::move(payload.cover_url),
+        .media_type = std::move(payload.media_type),
+    });
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        CreateSeriesResponse{
+            .status = "created",
+            .series = result.series,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_list_series(const HttpRequest& req) {
+    std::string viewer_id = url_decode(extract_query_param(req.target(), "user_id"));
+    if (viewer_id.empty()) {
+        viewer_id = url_decode(extract_query_param(req.target(), "buyer_id"));
+    }
+    if (viewer_id.empty()) {
+        const std::string_view hdr_uid = find_header_value(req, "X-User-Id");
+        if (!hdr_uid.empty()) {
+            viewer_id = std::string(hdr_uid);
+        }
+    }
+    const std::string creator_filter = url_decode(extract_query_param(req.target(), "creator_id"));
+    const std::string media_filter = url_decode(extract_query_param(req.target(), "media_type"));
+
+    const auto result = co_await ledger_db_.list_series(
+        std::move(viewer_id),
+        std::move(creator_filter),
+        std::move(media_filter));
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        SeriesListResponse{
+            .series = result.series,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_series_follow(
+    const HttpRequest& req,
+    std::string_view series_id,
+    bool follow) {
+    SeriesFollowRequest payload{};
+    if (!req.body().empty()) {
+        if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_json", "Malformed /series/follow JSON body");
+        }
+    }
+    if (payload.user_id.empty()) {
+        payload.user_id = url_decode(extract_query_param(req.target(), "user_id"));
+    }
+    if (payload.user_id.empty()) {
+        const std::string_view hdr_uid = find_header_value(req, "X-User-Id");
+        if (!hdr_uid.empty()) {
+            payload.user_id = std::string(hdr_uid);
+        }
+    }
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.set_series_follow(
+        std::string(series_id), std::move(payload.user_id), follow);
+    switch (result.status) {
+        case LedgerStatus::Ok:
+            co_return make_json_response(
+                http::status::ok,
+                req,
+                SeriesFollowResponse{
+                    .status = follow ? "following" : "unfollowed",
+                    .series_id = result.series_id,
+                    .user_id = result.user_id,
+                    .is_following = result.is_following,
+                    .follower_count = result.follower_count,
+                });
+        case LedgerStatus::InvalidInput:
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_input", result.error_message);
+        case LedgerStatus::NotFound:
+            co_return make_error_response(
+                http::status::not_found, req, "not_found", result.error_message);
+        default:
+            co_return make_error_response(
+                http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+}
+
+asio::awaitable<HttpResponse> Router::handle_get_notifications(const HttpRequest& req) {
+    std::string user_id = url_decode(extract_query_param(req.target(), "user_id"));
+    if (user_id.empty()) {
+        const std::string_view hdr_uid = find_header_value(req, "X-User-Id");
+        if (!hdr_uid.empty()) {
+            user_id = std::string(hdr_uid);
+        }
+    }
+    if (user_id.empty() || !is_valid_uuid(user_id)) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", "Missing or invalid user_id query parameter");
+    }
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const std::string unread_raw = to_upper_ascii(url_decode(extract_query_param(req.target(), "unread_only")));
+    const bool unread_only = (unread_raw == "1" || unread_raw == "TRUE");
+
+    const auto result = co_await ledger_db_.get_user_notifications(user_id, unread_only);
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        NotificationsListResponse{
+            .user_id = std::move(user_id),
+            .unread_count = result.unread_count,
+            .notifications = result.notifications,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_mark_notifications_read(const HttpRequest& req) {
+    MarkNotificationsReadRequest payload{};
+    if (!req.body().empty()) {
+        if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+            co_return make_error_response(
+                http::status::bad_request, req, "invalid_json", "Malformed /notifications/read JSON body");
+        }
+    }
+    if (payload.user_id.empty()) {
+        payload.user_id = url_decode(extract_query_param(req.target(), "user_id"));
+    }
+    if (payload.user_id.empty()) {
+        const std::string_view hdr_uid = find_header_value(req, "X-User-Id");
+        if (!hdr_uid.empty()) {
+            payload.user_id = std::string(hdr_uid);
+        }
+    }
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(payload.user_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden, req, "user_banned",
+                reason.empty() ? "User account is banned" : reason);
+        }
+    }
+
+    const auto result = co_await ledger_db_.mark_notifications_read(
+        std::move(payload.user_id), std::move(payload.notification_id));
+    if (result.status == LedgerStatus::InvalidInput) {
+        co_return make_error_response(
+            http::status::bad_request, req, "invalid_input", result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        MarkNotificationsReadResponse{
+            .status = "ok",
+            .marked_count = result.marked_count,
+            .unread_count = result.unread_count,
         });
 }
 

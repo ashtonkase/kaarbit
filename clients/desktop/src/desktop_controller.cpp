@@ -516,6 +516,8 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         buyer_invoices_ = BuyerInvoicesApiResponse{};
         buyer_invoices_.buyer_id = config_.user_id;
         relay_stats_ = RelayStats{};
+        series_list_.clear();
+        drop_notifications_ = NotificationsListApiResponse{};
         store_icon_path_ = has_loaded_state ? std::filesystem::path(loaded_state.store_icon_path) : std::filesystem::path{};
         store_icon_b64_ = has_loaded_state ? loaded_state.store_icon_b64 : std::string{};
         pack_meta_cache_.clear();
@@ -568,6 +570,8 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
                 .cover_art_path = saved_pack.cover_art_path,
                 .cover_art_b64 = saved_pack.cover_art_b64,
                 .tags = saved_pack.tags,
+                .series_id = saved_pack.series_id,
+                .episode_number = saved_pack.episode_number,
             };
             if (seller_mount_pack_internal(
                     restore_req,
@@ -762,6 +766,8 @@ bool DesktopController::save_profile_state(std::string& out_error) const {
                 .tags = mp.tags,
                 .folder_path = mp.folder_path.string(),
                 .media_files = mp.media_files,
+                .series_id = mp.series_id,
+                .episode_number = mp.episode_number,
             });
         }
         snapshot.local_library.reserve(library_tracks_.size());
@@ -849,6 +855,8 @@ bool DesktopController::reset_profile(std::string& out_error) {
         library_tracks_.clear();
         duplicate_warnings_.clear();
         toasts_.clear();
+        series_list_.clear();
+        drop_notifications_ = NotificationsListApiResponse{};
         seller_sales_ = SellerSalesApiResponse{};
         buyer_invoices_ = BuyerInvoicesApiResponse{};
         relay_stats_ = RelayStats{};
@@ -1389,6 +1397,8 @@ bool DesktopController::seller_mount_pack_internal(
                     ? (effective_title + " (Trailer)")
                     : (has_preview_asset ? (effective_title + " (30s Preview)") : std::string{}),
                 .tags = clean_tags,
+                .series_id = req.series_id,
+                .episode_number = req.episode_number,
             },
             pub_res,
             pub_err);
@@ -1465,6 +1475,8 @@ bool DesktopController::seller_mount_pack_internal(
         .description = req.description,
         .tags = clean_tags,
         .files = media_files,
+        .series_id = req.series_id,
+        .episode_number = req.episode_number,
     };
 
     {
@@ -1509,6 +1521,8 @@ bool DesktopController::seller_mount_pack_internal(
             .tags = clean_tags,
             .folder_path = folder_path,
             .media_files = std::move(media_files),
+            .series_id = req.series_id,
+            .episode_number = req.episode_number,
         });
     }
 
@@ -2701,6 +2715,147 @@ void DesktopController::dismiss_admin_notice(const std::string& notice_id) {
         admin_notices_.end());
 }
 
+bool DesktopController::refresh_series_now(std::string& out_error) {
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+    std::vector<SeriesEntry> fetched;
+    if (!client.fetch_series(fetched, out_error, user_id)) {
+        return false;
+    }
+    std::lock_guard lock(state_mu_);
+    series_list_ = std::move(fetched);
+    return true;
+}
+
+std::vector<SeriesEntry> DesktopController::series_list() const {
+    std::lock_guard lock(state_mu_);
+    return series_list_;
+}
+
+bool DesktopController::create_series(
+    const std::string& title,
+    const std::string& description,
+    const std::filesystem::path& cover_art_path,
+    const std::string& media_type,
+    SeriesEntry& out_series,
+    std::string& out_error) {
+    std::string cover_b64;
+    if (!cover_art_path.empty()) {
+        if (!encode_image_file_to_thumbnail_b64(cover_art_path, cover_b64, out_error)) {
+            return false;
+        }
+    }
+
+    ControlPlaneClient client;
+    std::string creator_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        creator_id = config_.user_id;
+    }
+
+    CreateSeriesApiResponse resp{};
+    if (!client.create_series(
+            CreateSeriesApiRequest{
+                .creator_id = creator_id,
+                .title = title,
+                .description = description,
+                .cover_url = cover_b64,
+                .media_type = media_type,
+            },
+            resp,
+            out_error)) {
+        return false;
+    }
+    out_series = resp.series;
+    std::string err_ignored;
+    (void)refresh_series_now(err_ignored);
+    return true;
+}
+
+bool DesktopController::set_series_follow(
+    const std::string& series_id,
+    bool follow,
+    std::string& out_error) {
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+
+    SeriesFollowApiResponse resp{};
+    if (!client.set_series_follow(series_id, user_id, follow, resp, out_error)) {
+        return false;
+    }
+    {
+        std::lock_guard lock(state_mu_);
+        for (auto& s : series_list_) {
+            if (s.id == series_id) {
+                s.is_following = resp.is_following;
+                s.follower_count = resp.follower_count;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+bool DesktopController::refresh_notifications_now(std::string& out_error) {
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+    if (user_id.empty()) {
+        return true;
+    }
+    NotificationsListApiResponse resp{};
+    if (!client.fetch_notifications(user_id, resp, out_error, false)) {
+        return false;
+    }
+    std::lock_guard lock(state_mu_);
+    drop_notifications_ = std::move(resp);
+    return true;
+}
+
+NotificationsListApiResponse DesktopController::drop_notifications() const {
+    std::lock_guard lock(state_mu_);
+    return drop_notifications_;
+}
+
+bool DesktopController::mark_notifications_read(const std::string& notification_id, std::string& out_error) {
+    ControlPlaneClient client;
+    std::string user_id;
+    {
+        std::lock_guard lock(state_mu_);
+        client = api_client_;
+        user_id = config_.user_id;
+    }
+    MarkNotificationsReadApiResponse resp{};
+    if (!client.mark_notifications_read(user_id, notification_id, resp, out_error)) {
+        return false;
+    }
+    {
+        std::lock_guard lock(state_mu_);
+        drop_notifications_.unread_count = resp.unread_count;
+        for (auto& n : drop_notifications_.notifications) {
+            if (notification_id.empty() || n.id == notification_id) {
+                n.is_read = true;
+            }
+        }
+    }
+    return true;
+}
+
 std::vector<OnlineStoreEntry> DesktopController::online_stores() const {
     std::lock_guard lock(state_mu_);
     return online_stores_;
@@ -2987,6 +3142,8 @@ void DesktopController::poller_loop() {
         }
         if (forced || (tick % 4U) == 0U) {
             (void)refresh_sales_and_invoices_now(err);
+            (void)refresh_series_now(err);
+            (void)refresh_notifications_now(err);
         }
         if (forced || (tick % 8U) == 0U) {
             (void)refresh_admin_messages_now(err);
