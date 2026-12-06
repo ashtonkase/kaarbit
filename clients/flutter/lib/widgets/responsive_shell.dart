@@ -520,10 +520,16 @@ class _SidebarNavTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? KaarbitTheme.accent : Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
+      color: selected ? KaarbitTheme.chipSelected : Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: selected
+            ? const BorderSide(color: KaarbitTheme.activeBorder)
+            : BorderSide.none,
+      ),
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
+        hoverColor: KaarbitTheme.elevatedHover.withValues(alpha: 0.45),
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -532,7 +538,9 @@ class _SidebarNavTile extends StatelessWidget {
               Icon(
                 icon,
                 size: 18,
-                color: selected ? Colors.white : KaarbitTheme.textMuted,
+                color: selected
+                    ? KaarbitTheme.textPrimary
+                    : KaarbitTheme.textMuted,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -542,7 +550,7 @@ class _SidebarNavTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: selected
-                        ? Colors.white
+                        ? KaarbitTheme.textPrimary
                         : KaarbitTheme.textMuted,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     fontSize: 13.5,
@@ -566,14 +574,16 @@ class _SidebarNavTile extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: selected
-                        ? Colors.white.withValues(alpha: 0.22)
+                        ? KaarbitTheme.elevatedHover
                         : KaarbitTheme.card,
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
                     rightBadge!,
                     style: TextStyle(
-                      color: selected ? Colors.white : KaarbitTheme.textMuted,
+                      color: selected
+                          ? KaarbitTheme.textPrimary
+                          : KaarbitTheme.textMuted,
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
                     ),
@@ -849,13 +859,14 @@ class _NotificationBellButton extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                 decoration: BoxDecoration(
-                  color: KaarbitTheme.accent,
+                  color: KaarbitTheme.elevated,
                   borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: KaarbitTheme.activeBorder),
                 ),
                 child: Text(
                   unreadCount > 99 ? '99+' : '$unreadCount',
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: KaarbitTheme.textPrimary,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                   ),

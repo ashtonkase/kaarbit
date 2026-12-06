@@ -58,9 +58,9 @@ class PackCard extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
+                      color: KaarbitTheme.canvas.withValues(alpha: 0.82),
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: Colors.white24),
+                      border: Border.all(color: KaarbitTheme.border),
                     ),
                     child: Text(
                       pack.isVideo ? 'VIDEO' : 'MUSIC',
@@ -192,20 +192,23 @@ class PackCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: SizedBox(
                             height: 36,
                             child: ElevatedButton(
                               onPressed: onOpenCheckout,
                               style: ElevatedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
                               ),
                               child: Text(
-                                isAndroid ? 'Get on Web' : 'Buy on Web',
+                                isAndroid ? 'Store' : 'Buy',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
@@ -213,7 +216,7 @@ class PackCard extends StatelessWidget {
                         if (!isAndroid) ...<Widget>[
                           const SizedBox(width: 4),
                           SizedBox(
-                            width: 36,
+                            width: 34,
                             height: 36,
                             child: IconButton(
                               tooltip: 'Copy checkout link',

@@ -48,9 +48,21 @@ Future<void> showRateSellerModal({
                     final s = idx + 1;
                     final selected = stars == s;
                     return ChoiceChip(
-                      label: Text('$s Star${s == 1 ? '' : 's'}'),
+                      label: Text(
+                        '$s Star${s == 1 ? '' : 's'}',
+                        style: TextStyle(
+                          color: selected
+                              ? KaarbitTheme.textPrimary
+                              : KaarbitTheme.textMuted,
+                        ),
+                      ),
                       selected: selected,
-                      selectedColor: KaarbitTheme.warningAmber,
+                      showCheckmark: false,
+                      backgroundColor: KaarbitTheme.chipUnselected,
+                      selectedColor: KaarbitTheme.chipSelected,
+                      side: selected
+                          ? const BorderSide(color: KaarbitTheme.activeBorder)
+                          : BorderSide.none,
                       onSelected: (_) => setState(() => stars = s),
                     );
                   }),

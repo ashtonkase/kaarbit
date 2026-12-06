@@ -28,10 +28,10 @@ class NoticeBanner extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              color: KaarbitTheme.accent.withValues(alpha: 0.14),
+              color: KaarbitTheme.card,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: KaarbitTheme.accentHover.withValues(alpha: 0.45),
+                color: KaarbitTheme.activeBorder,
               ),
             ),
             child: Row(

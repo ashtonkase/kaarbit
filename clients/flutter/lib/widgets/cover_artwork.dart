@@ -69,8 +69,8 @@ class CoverArtwork extends StatelessWidget {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: <Color>[
-            Color(0xFF172554),
-            Color(0xFF0F172A),
+            KaarbitTheme.elevated,
+            KaarbitTheme.card,
             KaarbitTheme.surface,
           ],
         ),

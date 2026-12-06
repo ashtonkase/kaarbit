@@ -3,17 +3,28 @@ import 'package:material_ui/material_ui.dart';
 class KaarbitTheme {
   KaarbitTheme._();
 
-  static const Color canvas = Color(0xFF0B0E14);
-  static const Color surface = Color(0xFF111622);
-  static const Color card = Color(0xFF171E2E);
-  static const Color border = Colors.white12;
-  static const Color accent = Color(0xFF2563EB);
-  static const Color accentHover = Color(0xFF3B82F6);
-  static const Color textPrimary = Color(0xFFF1F5F9);
-  static const Color textMuted = Color(0xFF94A3B8);
+  // Neutral Dark Gray Surfaces (zero blue tint)
+  static const Color canvas = Color(0xFF0E1012);
+  static const Color surface = Color(0xFF15181C);
+  static const Color card = Color(0xFF1D2127);
+  static const Color elevated = Color(0xFF2C313A);
+  static const Color elevatedHover = Color(0xFF373D48);
+  static const Color scrubberFill = Color(0xFF3A404C);
+  static const Color chipUnselected = Color(0xFF1A1E24);
+  static const Color chipSelected = Color(0xFF2E333B);
+
+  // Warm Mayonnaise Accents & Typography (zero harsh pure white)
+  static const Color textPrimary = Color(0xFFF4EEDB);
+  static const Color textMuted = Color(0xFFB8B2A2);
+  static const Color border = Color(0x1AF4EEDB); // #F4EEDB @ ~10% opacity
+  static const Color activeBorder = Color(0x4DF4EEDB); // #F4EEDB @ ~30% opacity
+
+  // Semantic aliases (dark gray fills, warm mayonnaise foreground highlights)
+  static const Color accent = elevated;
+  static const Color accentHover = textPrimary;
 
   static const Color ownedGreen = Color(0xFF10B981);
-  static const Color creatorCyan = Color(0xFF38BDF8);
+  static const Color creatorCyan = textPrimary;
   static const Color warningAmber = Color(0xFFF59E0B);
   static const Color dangerRed = Color(0xFFEF4444);
 
@@ -29,16 +40,37 @@ class KaarbitTheme {
   static ThemeData dark() {
     final base = ThemeData.dark(useMaterial3: true);
     const colorScheme = ColorScheme.dark(
-      primary: accent,
+      primary: elevated,
       onPrimary: textPrimary,
-      secondary: accentHover,
+      secondary: elevatedHover,
       onSecondary: textPrimary,
       surface: surface,
       onSurface: textPrimary,
       error: dangerRed,
       onError: textPrimary,
       outline: border,
+      outlineVariant: border,
     );
+
+    final primaryButtonBg = WidgetStateProperty.resolveWith<Color?>((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return card;
+      }
+      if (states.contains(WidgetState.pressed)) {
+        return scrubberFill;
+      }
+      if (states.contains(WidgetState.hovered)) {
+        return elevatedHover;
+      }
+      return elevated;
+    });
+
+    final primaryButtonFg = WidgetStateProperty.resolveWith<Color?>((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return textMuted.withValues(alpha: 0.5);
+      }
+      return textPrimary;
+    });
 
     return base.copyWith(
       colorScheme: colorScheme,
@@ -46,6 +78,16 @@ class KaarbitTheme {
       canvasColor: canvas,
       cardColor: card,
       dividerColor: border,
+      iconTheme: const IconThemeData(color: textPrimary),
+      textSelectionTheme: const TextSelectionThemeData(
+        cursorColor: textPrimary,
+        selectionColor: elevatedHover,
+        selectionHandleColor: textPrimary,
+      ),
+      dividerTheme: const DividerThemeData(
+        color: border,
+        thickness: 1,
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: surface,
         foregroundColor: textPrimary,
@@ -69,12 +111,21 @@ class KaarbitTheme {
           side: const BorderSide(color: border),
         ),
       ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: card,
+        surfaceTintColor: Colors.transparent,
+        textStyle: const TextStyle(color: textPrimary),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: border),
+        ),
+      ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: surface,
-        indicatorColor: accent.withValues(alpha: 0.22),
+        indicatorColor: chipSelected,
         iconTheme: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return const IconThemeData(color: accentHover);
+            return const IconThemeData(color: textPrimary);
           }
           return const IconThemeData(color: textMuted);
         }),
@@ -93,11 +144,99 @@ class KaarbitTheme {
           );
         }),
       ),
+      chipTheme: ChipThemeData(
+        backgroundColor: chipUnselected,
+        selectedColor: chipSelected,
+        disabledColor: chipUnselected.withValues(alpha: 0.5),
+        showCheckmark: false,
+        elevation: 0,
+        pressElevation: 0,
+        surfaceTintColor: Colors.transparent,
+        side: BorderSide.none,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(999),
+        ),
+        labelStyle: const TextStyle(
+          color: textMuted,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
+        secondaryLabelStyle: const TextStyle(
+          color: textPrimary,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      ),
+      sliderTheme: SliderThemeData(
+        activeTrackColor: scrubberFill,
+        inactiveTrackColor: card,
+        thumbColor: textPrimary,
+        overlayColor: textPrimary.withValues(alpha: 0.14),
+        disabledActiveTrackColor: card,
+        disabledInactiveTrackColor: surface,
+        disabledThumbColor: textMuted.withValues(alpha: 0.4),
+      ),
+      progressIndicatorTheme: const ProgressIndicatorThemeData(
+        color: textPrimary,
+        linearTrackColor: card,
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return textPrimary;
+          }
+          return textMuted;
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return elevated;
+          }
+          return card;
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return activeBorder;
+          }
+          return border;
+        }),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return elevated;
+          }
+          return Colors.transparent;
+        }),
+        checkColor: const WidgetStatePropertyAll<Color>(textPrimary),
+        side: const BorderSide(color: activeBorder, width: 1.5),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return chipSelected;
+            }
+            return card;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return textPrimary;
+            }
+            return textMuted;
+          }),
+          side: const WidgetStatePropertyAll<BorderSide>(
+            BorderSide(color: border),
+          ),
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: card,
         hintStyle: const TextStyle(color: textMuted, fontSize: 14),
         labelStyle: const TextStyle(color: textMuted, fontSize: 14),
+        prefixIconColor: textMuted,
+        suffixIconColor: textMuted,
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
@@ -109,18 +248,40 @@ class KaarbitTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: accent, width: 1.5),
+          borderSide: const BorderSide(color: activeBorder, width: 1.5),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: accent,
-          foregroundColor: textPrimary,
-          elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+        style: ButtonStyle(
+          backgroundColor: primaryButtonBg,
+          foregroundColor: primaryButtonFg,
+          elevation: const WidgetStatePropertyAll<double>(0),
+          padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+            EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           ),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: const BorderSide(color: border),
+            ),
+          ),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: ButtonStyle(
+          backgroundColor: primaryButtonBg,
+          foregroundColor: primaryButtonFg,
+          elevation: const WidgetStatePropertyAll<double>(0),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: textPrimary,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(

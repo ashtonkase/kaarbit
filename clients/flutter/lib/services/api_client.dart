@@ -51,12 +51,14 @@ class DiscoveryResult {
     required this.availableTags,
     this.activeTags = const <String>[],
     this.shelf = 'ALL',
+    this.stores = const <OnlineStoreEntry>[],
   });
 
   final List<PackItem> items;
   final List<String> availableTags;
   final List<String> activeTags;
   final String shelf;
+  final List<OnlineStoreEntry> stores;
 }
 
 class SignedReceipt {
@@ -404,8 +406,9 @@ class ApiClient {
     await _prefs.remove(localProfileKey);
   }
 
-  /// `GET /stores/discovery` (falls back to `GET /packs` when no live seeders
-  /// are online).
+  /// `GET /stores/discovery` — returns ONLY packs from currently online stores
+  /// (mirrors `render_storefront_view` in `clients/desktop/src/ui_shell.cpp`,
+  /// never falling back to offline DB rows from `GET /packs`).
   Future<DiscoveryResult> fetchDiscovery({
     String? shelf,
     String? mediaType,
@@ -440,10 +443,21 @@ class ApiClient {
     if (rawItems is List) {
       for (final entry in rawItems) {
         if (entry is Map<String, dynamic>) {
-          items.add(PackItem.fromDiscoveryJson(entry));
+          final parsed = PackItem.fromDiscoveryJson(entry);
+          if (!parsed.isTrailer) {
+            items.add(parsed);
+          }
         }
       }
     }
+
+    final rawStores = data['stores'];
+    final stores = rawStores is List
+        ? rawStores
+            .whereType<Map<String, dynamic>>()
+            .map(OnlineStoreEntry.fromJson)
+            .toList(growable: false)
+        : const <OnlineStoreEntry>[];
 
     final rawAvailTags = data['available_tags'];
     final availableTags = rawAvailTags is List
@@ -455,31 +469,12 @@ class ApiClient {
         : <String>[];
     final resolvedShelf = (data['shelf'] as String?) ?? (shelf ?? 'ALL');
 
-    if (items.isEmpty) {
-      final catalogItems = await fetchCatalogPacks(
-        mediaType: mediaType,
-        query: query,
-        tags: tags,
-      );
-      if (catalogItems.isNotEmpty) {
-        final mergedTags = <String>{...availableTags};
-        for (final pk in catalogItems) {
-          mergedTags.addAll(pk.tags);
-        }
-        return DiscoveryResult(
-          items: catalogItems,
-          availableTags: mergedTags.toList(growable: false),
-          activeTags: activeTags,
-          shelf: resolvedShelf,
-        );
-      }
-    }
-
     return DiscoveryResult(
       items: items,
       availableTags: availableTags,
       activeTags: activeTags,
       shelf: resolvedShelf,
+      stores: stores,
     );
   }
 

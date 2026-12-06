@@ -147,9 +147,13 @@ class DesktopPlayerBar extends StatelessWidget {
                                   : controller.togglePlayPause,
                               style: FilledButton.styleFrom(
                                 padding: EdgeInsets.zero,
-                                backgroundColor: KaarbitTheme.accent,
+                                backgroundColor: KaarbitTheme.elevated,
+                                foregroundColor: KaarbitTheme.textPrimary,
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(8),
+                                  side: const BorderSide(
+                                    color: KaarbitTheme.activeBorder,
+                                  ),
                                 ),
                               ),
                               child: Icon(
@@ -157,7 +161,7 @@ class DesktopPlayerBar extends StatelessWidget {
                                     ? Icons.pause_rounded
                                     : Icons.play_arrow_rounded,
                                 size: 20,
-                                color: Colors.white,
+                                color: KaarbitTheme.textPrimary,
                               ),
                             ),
                           ),
@@ -408,9 +412,22 @@ Future<void> showEqualizerDialog(
                     children: EqualizerSettings.presets.entries.map((entry) {
                       final active = eq.presetName == entry.key;
                       return ChoiceChip(
-                        label: Text(entry.key, style: const TextStyle(fontSize: 12)),
+                        label: Text(
+                          entry.key,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: active
+                                ? KaarbitTheme.textPrimary
+                                : KaarbitTheme.textMuted,
+                          ),
+                        ),
                         selected: active,
-                        selectedColor: KaarbitTheme.accent,
+                        showCheckmark: false,
+                        backgroundColor: KaarbitTheme.chipUnselected,
+                        selectedColor: KaarbitTheme.chipSelected,
+                        side: active
+                            ? const BorderSide(color: KaarbitTheme.activeBorder)
+                            : BorderSide.none,
                         onSelected: (_) {
                           controller.setEqualizer(
                             EqualizerSettings(
@@ -624,7 +641,7 @@ class MobileMiniPlayer extends StatelessWidget {
                     minHeight: 2,
                     backgroundColor: KaarbitTheme.card,
                     valueColor: const AlwaysStoppedAnimation<Color>(
-                      KaarbitTheme.accentHover,
+                      KaarbitTheme.scrubberFill,
                     ),
                   ),
                   Expanded(

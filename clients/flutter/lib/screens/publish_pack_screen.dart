@@ -639,15 +639,39 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
           spacing: 8,
           children: <Widget>[
             ChoiceChip(
-              label: const Text('Music Pack'),
+              label: Text(
+                'Music Pack',
+                style: TextStyle(
+                  color: _mediaType == 'MUSIC'
+                      ? KaarbitTheme.textPrimary
+                      : KaarbitTheme.textMuted,
+                ),
+              ),
               selected: _mediaType == 'MUSIC',
-              selectedColor: KaarbitTheme.accent,
+              showCheckmark: false,
+              backgroundColor: KaarbitTheme.chipUnselected,
+              selectedColor: KaarbitTheme.chipSelected,
+              side: _mediaType == 'MUSIC'
+                  ? const BorderSide(color: KaarbitTheme.activeBorder)
+                  : BorderSide.none,
               onSelected: (_) => setState(() => _mediaType = 'MUSIC'),
             ),
             ChoiceChip(
-              label: const Text('Movie (Requires Trailer)'),
+              label: Text(
+                'Movie (Requires Trailer)',
+                style: TextStyle(
+                  color: _mediaType == 'MOVIE'
+                      ? KaarbitTheme.textPrimary
+                      : KaarbitTheme.textMuted,
+                ),
+              ),
               selected: _mediaType == 'MOVIE',
-              selectedColor: KaarbitTheme.accent,
+              showCheckmark: false,
+              backgroundColor: KaarbitTheme.chipUnselected,
+              selectedColor: KaarbitTheme.chipSelected,
+              side: _mediaType == 'MOVIE'
+                  ? const BorderSide(color: KaarbitTheme.activeBorder)
+                  : BorderSide.none,
               onSelected: (_) => setState(() => _mediaType = 'MOVIE'),
             ),
           ],
@@ -822,9 +846,22 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 .any((t) => t.toLowerCase() == tag.toLowerCase());
             return FilterChip(
               key: Key('publish_tag_$tag'),
-              label: Text(tag, style: const TextStyle(fontSize: 12)),
+              label: Text(
+                tag,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: selected
+                      ? KaarbitTheme.textPrimary
+                      : KaarbitTheme.textMuted,
+                ),
+              ),
               selected: selected,
-              selectedColor: const Color(0xFF7C3AED),
+              showCheckmark: false,
+              backgroundColor: KaarbitTheme.chipUnselected,
+              selectedColor: KaarbitTheme.chipSelected,
+              side: selected
+                  ? const BorderSide(color: KaarbitTheme.activeBorder)
+                  : BorderSide.none,
               onSelected: (_) => _toggleTag(tag),
             );
           }).toList(growable: false),

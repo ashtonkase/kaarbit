@@ -433,7 +433,6 @@ class AppState extends ChangeNotifier {
       _isOnline = await api.checkHealth();
       await Future.wait<void>(<Future<void>>[
         refreshDiscover(silent: true),
-        refreshOnlineStores(silent: true),
         refreshSeries(silent: true),
         if (api.isAuthenticated) refreshLibrary(silent: true),
         if (api.isAuthenticated) refreshNotifications(silent: true),
@@ -448,6 +447,46 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Mirrors `render_storefront_view` in `clients/desktop/src/ui_shell.cpp`:
+  /// only packs backed by currently online stores appear in Discover.
+  static List<PackItem> filterOnlineDiscoverPacks(
+    List<PackItem> items,
+    List<OnlineStoreEntry> onlineStores,
+  ) {
+    if (onlineStores.isEmpty) {
+      return const <PackItem>[];
+    }
+    final onlineStoreIds = <String>{};
+    final onlineSellerIds = <String>{};
+    final onlinePackIds = <String>{};
+    var anyStoreHasPacks = false;
+    for (final st in onlineStores) {
+      if (st.storeId.isNotEmpty) onlineStoreIds.add(st.storeId);
+      if (st.sellerId.isNotEmpty) onlineSellerIds.add(st.sellerId);
+      if (st.packs.isNotEmpty) {
+        anyStoreHasPacks = true;
+        for (final pk in st.packs) {
+          if (pk.packId.isNotEmpty) onlinePackIds.add(pk.packId);
+        }
+      }
+    }
+
+    return items.where((pk) {
+      if (pk.isTrailer) return false;
+      if (anyStoreHasPacks) {
+        if (onlinePackIds.contains(pk.packId)) return true;
+        return onlineStores.any(
+          (st) =>
+              st.packs.isEmpty &&
+              ((pk.storeId.isNotEmpty && st.storeId == pk.storeId) ||
+                  (pk.sellerId.isNotEmpty && st.sellerId == pk.sellerId)),
+        );
+      }
+      return (pk.storeId.isNotEmpty && onlineStoreIds.contains(pk.storeId)) ||
+          (pk.sellerId.isNotEmpty && onlineSellerIds.contains(pk.sellerId));
+    }).toList(growable: false);
+  }
+
   Future<void> refreshDiscover({bool silent = false}) async {
     if (!silent) {
       _isBusy = true;
@@ -455,6 +494,8 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     try {
+      final onlineStores = await api.fetchOnlineStores();
+      _onlineStores = onlineStores;
       final result = await api.fetchDiscovery(
         shelf: _discoveryShelf.apiValue,
         mediaType: _mediaFilter.apiValue,
@@ -462,8 +503,9 @@ class AppState extends ChangeNotifier {
         tags: _selectedTags.toList(growable: false),
         trustedOnly: _trustedOnly,
       );
-      _discoverPacks = result.items;
-      _availableTags = result.availableTags;
+      _discoverPacks = filterOnlineDiscoverPacks(result.items, onlineStores);
+      _availableTags =
+          onlineStores.isEmpty ? const <String>[] : result.availableTags;
       _isOnline = true;
     } catch (e) {
       if (!silent) {

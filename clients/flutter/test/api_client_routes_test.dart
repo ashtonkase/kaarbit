@@ -418,4 +418,54 @@ void main() {
       'POST /trailer/pull',
     ]));
   });
+
+  test('fetchDiscovery never falls back to offline /packs when no stores are online',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      ApiClient.baseUrlKey: 'http://127.0.0.1:8080',
+      ApiClient.userIdKey: testUuid,
+    });
+    final prefs = await SharedPreferences.getInstance();
+
+    final seenPaths = <String>[];
+    final client = MockClient((req) async {
+      seenPaths.add(req.url.path);
+      if (req.url.path == '/stores/discovery') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'shelf': 'TRENDING',
+            'active_tags': <String>[],
+            'available_tags': <String>[],
+            'items': <dynamic>[],
+            'stores': <dynamic>[],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/packs') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'packs': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'pack_id': packUuid,
+                'seller_id': sellerUuid,
+                'title': 'Offline CTest Row',
+                'artist': 'CTest',
+                'media_type': 'MUSIC',
+                'price_cents': 1000,
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final api = ApiClient(prefs: prefs, httpClient: client);
+    final res = await api.fetchDiscovery(shelf: 'TRENDING');
+    expect(res.items, isEmpty);
+    expect(res.stores, isEmpty);
+    expect(seenPaths, <String>['/stores/discovery']);
+  });
 }

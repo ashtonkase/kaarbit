@@ -10,6 +10,7 @@ import 'package:kaarbit_app/services/notice_store.dart';
 import 'package:kaarbit_app/services/playback_controller.dart';
 import 'package:kaarbit_app/services/presence_client.dart';
 import 'package:kaarbit_app/state/app_state.dart';
+import 'package:kaarbit_app/theme/kaarbit_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -75,7 +76,11 @@ class _FakePresenceSocket implements PresenceSocket {
   }
 }
 
-Future<AppState> _buildTestAppState({bool emptyBackend = false}) async {
+Future<AppState> _buildTestAppState({
+  bool emptyBackend = false,
+  bool offlineDbHasStalePacks = false,
+  bool onlineStoreWithZeroMatches = false,
+}) async {
   SharedPreferences.setMockInitialValues(<String, Object>{
     ApiClient.userIdKey: '00000000-0000-4000-8000-000000000001',
     ApiClient.authTokenKey: 'test-token',
@@ -91,11 +96,12 @@ Future<AppState> _buildTestAppState({bool emptyBackend = false}) async {
       );
     }
     if (path == '/stores/discovery') {
+      final hasItems = !emptyBackend && !onlineStoreWithZeroMatches;
       return http.Response(
         jsonEncode(<String, dynamic>{
           'shelf': 'TRENDING',
-          'available_tags': emptyBackend ? <String>[] : <String>['Afrobeats'],
-          'items': emptyBackend
+          'available_tags': hasItems ? <String>['Afrobeats'] : <String>[],
+          'items': !hasItems
               ? <dynamic>[]
               : <Map<String, dynamic>>[
                   <String, dynamic>{
@@ -109,6 +115,7 @@ Future<AppState> _buildTestAppState({bool emptyBackend = false}) async {
                       'media_type': 'MUSIC',
                       'price_cents': 1000,
                       'is_owned': false,
+                      'seeder_online': true,
                     },
                   },
                 ],
@@ -118,13 +125,50 @@ Future<AppState> _buildTestAppState({bool emptyBackend = false}) async {
     }
     if (path == '/packs') {
       return http.Response(
-        jsonEncode(<String, dynamic>{'packs': <dynamic>[]}),
+        jsonEncode(<String, dynamic>{
+          'packs': offlineDbHasStalePacks
+              ? <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'pack_id': 'ctest-offline-pack-1',
+                    'seller_id': 'ctest-seller',
+                    'title': 'CTest Stale Offline Pack',
+                    'artist': 'Offline Bot',
+                    'media_type': 'MUSIC',
+                    'price_cents': 500,
+                    'is_owned': false,
+                    'seeder_online': false,
+                  },
+                ]
+              : <dynamic>[],
+        }),
         200,
       );
     }
     if (path == '/stores/online') {
+      final hasOnlineStore = !emptyBackend || onlineStoreWithZeroMatches;
       return http.Response(
-        jsonEncode(<String, dynamic>{'stores': <dynamic>[]}),
+        jsonEncode(<String, dynamic>{
+          'stores': hasOnlineStore
+              ? <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'store_id': 'st1',
+                    'seller_id': 's1',
+                    'store_name': 'Kaarbit Store',
+                    'packs': <Map<String, dynamic>>[
+                      <String, dynamic>{
+                        'pack_id': 'p1',
+                        'title': 'Neon Lagos',
+                        'artist': 'Artist One',
+                        'media_type': 'MUSIC',
+                        'price_cents': 1000,
+                        'is_owned': false,
+                        'seeder_online': true,
+                      },
+                    ],
+                  },
+                ]
+              : <dynamic>[],
+        }),
         200,
       );
     }
@@ -244,15 +288,19 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final state = await _buildTestAppState(emptyBackend: true);
+    final state = await _buildTestAppState(
+      emptyBackend: true,
+      offlineDbHasStalePacks: true,
+    );
     await tester.pumpWidget(KaarbitApp(appState: state));
     await tester.pumpAndSettle();
 
-    // 1. Discover empty state (no fabricated packs)
+    // 1. Discover empty state (no fabricated packs, offline DB CTest rows hidden)
     expect(find.text('\$0.00'), findsOneWidget);
+    expect(find.text('CTest Stale Offline Pack'), findsNothing);
     expect(
       find.text(
-        'No packs match the active discovery shelf, tag filters, or search query.',
+        'No stores are currently online. Open Publish Pack on another node to publish.',
       ),
       findsOneWidget,
     );
@@ -352,6 +400,62 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Neon Lagos'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Discover shows filter-mismatch state when a store is online but no packs match',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final state = await _buildTestAppState(onlineStoreWithZeroMatches: true);
+    await tester.pumpWidget(KaarbitApp(appState: state));
+    await tester.pumpAndSettle();
+
+    expect(state.onlineStores, isNotEmpty);
+    expect(state.discoverPacks, isEmpty);
+    expect(
+      find.text(
+        'No packs match the active discovery shelf, tag filters, or search query.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Dark Gray + Warm Mayonnaise theme and borderless filter chips render cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final theme = KaarbitTheme.dark();
+    expect(theme.scaffoldBackgroundColor, const Color(0xFF0E1012));
+    expect(theme.colorScheme.surface, const Color(0xFF15181C));
+    expect(theme.cardColor, const Color(0xFF1D2127));
+    expect(theme.colorScheme.primary, const Color(0xFF2C313A));
+    expect(KaarbitTheme.textPrimary, const Color(0xFFF4EEDB));
+    expect(KaarbitTheme.textMuted, const Color(0xFFB8B2A2));
+    expect(KaarbitTheme.chipUnselected, const Color(0xFF1A1E24));
+    expect(KaarbitTheme.chipSelected, const Color(0xFF2E333B));
+
+    final state = await _buildTestAppState(emptyBackend: true);
+    await tester.pumpWidget(KaarbitApp(appState: state));
+    await tester.pumpAndSettle();
+
+    final filterChips = tester.widgetList<FilterChip>(find.byType(FilterChip));
+    expect(filterChips, isNotEmpty);
+    for (final chip in filterChips) {
+      expect(chip.showCheckmark, isFalse);
+      expect(chip.backgroundColor, const Color(0xFF1A1E24));
+      expect(chip.selectedColor, const Color(0xFF2E333B));
+      if (!chip.selected) {
+        expect(chip.side, BorderSide.none);
+      }
+    }
     expect(tester.takeException(), isNull);
   });
 }

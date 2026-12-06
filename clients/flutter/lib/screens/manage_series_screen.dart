@@ -165,10 +165,23 @@ class _ManageSeriesScreenState extends State<ManageSeriesScreen> {
             Wrap(
               spacing: 8,
               children: <String>['MUSIC', 'MOVIE', 'MIXED'].map((mt) {
+                final active = _mediaType == mt;
                 return ChoiceChip(
-                  label: Text(mt[0] + mt.substring(1).toLowerCase()),
-                  selected: _mediaType == mt,
-                  selectedColor: KaarbitTheme.accent,
+                  label: Text(
+                    mt[0] + mt.substring(1).toLowerCase(),
+                    style: TextStyle(
+                      color: active
+                          ? KaarbitTheme.textPrimary
+                          : KaarbitTheme.textMuted,
+                    ),
+                  ),
+                  selected: active,
+                  showCheckmark: false,
+                  backgroundColor: KaarbitTheme.chipUnselected,
+                  selectedColor: KaarbitTheme.chipSelected,
+                  side: active
+                      ? const BorderSide(color: KaarbitTheme.activeBorder)
+                      : BorderSide.none,
                   onSelected: (_) => setState(() => _mediaType = mt),
                 );
               }).toList(growable: false),

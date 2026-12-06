@@ -113,7 +113,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   _FeaturedHeroBanner(appState: state),
                   const SizedBox(height: 12),
 
-                  // Clean Sort + Media Type + Trusted + Tag Filter Bar (no duplicate 'All')
+                  // Clean Sort + Media Type + Trusted + Tag Filter Bar (flat borderless dark-gray pills)
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -131,13 +131,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           children: <Widget>[
                             ...DiscoveryShelf.values.map((shelf) {
                               final active = state.discoveryShelf == shelf;
-                              return ChoiceChip(
-                                label: Text(
-                                  shelf.label,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
+                              return _buildPillChip(
+                                label: shelf.label,
                                 selected: active,
-                                selectedColor: KaarbitTheme.accent,
                                 onSelected: (_) =>
                                     state.setDiscoveryShelf(shelf),
                               );
@@ -152,13 +148,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             ),
                             ...DiscoveryMediaFilter.values.map((mf) {
                               final active = state.mediaFilter == mf;
-                              return ChoiceChip(
-                                label: Text(
-                                  mf.label,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
+                              return _buildPillChip(
+                                label: mf.label,
                                 selected: active,
-                                selectedColor: KaarbitTheme.accent,
                                 onSelected: (_) => state.setMediaFilter(mf),
                               );
                             }),
@@ -170,42 +162,30 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                                 color: KaarbitTheme.border,
                               ),
                             ),
-                            FilterChip(
-                              label: const Text(
-                                'Trusted',
-                                style: TextStyle(fontSize: 12),
-                              ),
+                            _buildFilterPillChip(
+                              label: 'Trusted',
                               selected: state.trustedOnly,
-                              selectedColor: KaarbitTheme.ownedGreen,
                               onSelected: (_) => state.toggleTrustedOnly(),
                             ),
                           ],
                         ),
-                        const Divider(height: 18),
+                        const SizedBox(height: 10),
                         Wrap(
                           spacing: 6,
                           runSpacing: 6,
                           children: <Widget>[
-                            ChoiceChip(
-                              label: const Text(
-                                'All Tags',
-                                style: TextStyle(fontSize: 12),
-                              ),
+                            _buildPillChip(
+                              label: 'All Tags',
                               selected: state.selectedTags.isEmpty,
-                              selectedColor: KaarbitTheme.accent,
                               onSelected: (_) => state.clearTags(),
                             ),
                             ...tags.map((tag) {
                               final active = state.selectedTags.any(
                                 (t) => t.toLowerCase() == tag.toLowerCase(),
                               );
-                              return FilterChip(
-                                label: Text(
-                                  tag,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
+                              return _buildFilterPillChip(
+                                label: tag,
                                 selected: active,
-                                selectedColor: KaarbitTheme.accent,
                                 onSelected: (_) => state.toggleTag(tag),
                               );
                             }),
@@ -242,7 +222,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       const SizedBox(height: 12),
                       Text(
                         state.errorMessage ??
-                            'No packs match the active discovery shelf, tag filters, or search query.',
+                            (state.onlineStores.isEmpty
+                                ? 'No stores are currently online. Open Publish Pack on another node to publish.'
+                                : 'No packs match the active discovery shelf, tag filters, or search query.'),
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: KaarbitTheme.textMuted),
                       ),
@@ -428,6 +410,58 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
+  Widget _buildPillChip({
+    required String label,
+    required bool selected,
+    required ValueChanged<bool> onSelected,
+  }) {
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          color: selected ? KaarbitTheme.textPrimary : KaarbitTheme.textMuted,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      backgroundColor: KaarbitTheme.chipUnselected,
+      selectedColor: KaarbitTheme.chipSelected,
+      side: selected
+          ? const BorderSide(color: KaarbitTheme.activeBorder)
+          : BorderSide.none,
+      shape: const StadiumBorder(),
+      onSelected: onSelected,
+    );
+  }
+
+  Widget _buildFilterPillChip({
+    required String label,
+    required bool selected,
+    required ValueChanged<bool> onSelected,
+  }) {
+    return FilterChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          color: selected ? KaarbitTheme.textPrimary : KaarbitTheme.textMuted,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      backgroundColor: KaarbitTheme.chipUnselected,
+      selectedColor: KaarbitTheme.chipSelected,
+      side: selected
+          ? const BorderSide(color: KaarbitTheme.activeBorder)
+          : BorderSide.none,
+      shape: const StadiumBorder(),
+      onSelected: onSelected,
+    );
+  }
+
   Future<void> _openWebCheckout(
     BuildContext context,
     AppState state,
@@ -474,9 +508,9 @@ class _FeaturedHeroBanner extends StatelessWidget {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: <Color>[
-            Color(0xFF142C5C),
-            Color(0xFF111622),
-            Color(0xFF0B0E14),
+            KaarbitTheme.elevated,
+            KaarbitTheme.card,
+            KaarbitTheme.surface,
           ],
         ),
       ),

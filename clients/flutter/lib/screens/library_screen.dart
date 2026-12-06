@@ -126,16 +126,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 Row(
                   children: <Widget>[
                     ChoiceChip(
-                      label: const Text('Active'),
+                      label: Text(
+                        'Active',
+                        style: TextStyle(
+                          color: !showArchived
+                              ? KaarbitTheme.textPrimary
+                              : KaarbitTheme.textMuted,
+                        ),
+                      ),
                       selected: !showArchived,
-                      selectedColor: KaarbitTheme.accent,
+                      showCheckmark: false,
+                      backgroundColor: KaarbitTheme.chipUnselected,
+                      selectedColor: KaarbitTheme.chipSelected,
+                      side: !showArchived
+                          ? const BorderSide(color: KaarbitTheme.activeBorder)
+                          : BorderSide.none,
                       onSelected: (_) => state.setLibraryShowArchived(false),
                     ),
                     const SizedBox(width: 8),
                     ChoiceChip(
-                      label: Text('Deleted / Trash (${archivedItems.length})'),
+                      label: Text(
+                        'Deleted / Trash (${archivedItems.length})',
+                        style: TextStyle(
+                          color: showArchived
+                              ? KaarbitTheme.textPrimary
+                              : KaarbitTheme.textMuted,
+                        ),
+                      ),
                       selected: showArchived,
-                      selectedColor: KaarbitTheme.accent,
+                      showCheckmark: false,
+                      backgroundColor: KaarbitTheme.chipUnselected,
+                      selectedColor: KaarbitTheme.chipSelected,
+                      side: showArchived
+                          ? const BorderSide(color: KaarbitTheme.activeBorder)
+                          : BorderSide.none,
                       onSelected: (_) => state.setLibraryShowArchived(true),
                     ),
                   ],
@@ -462,7 +486,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: ListTile(
               dense: true,
               selected: selectedId.isEmpty,
-              selectedTileColor: KaarbitTheme.accent.withValues(alpha: 0.2),
+              selectedTileColor: KaarbitTheme.chipSelected,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(8),
               ),
@@ -495,12 +519,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
                             color: selected
-                                ? KaarbitTheme.accent.withValues(alpha: 0.25)
+                                ? KaarbitTheme.chipSelected
                                 : KaarbitTheme.card,
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
                               color: selected
-                                  ? KaarbitTheme.accentHover
+                                  ? KaarbitTheme.activeBorder
                                   : KaarbitTheme.border,
                             ),
                           ),

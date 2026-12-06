@@ -75,10 +75,25 @@ class SeriesScreen extends StatelessWidget {
                       spacing: 8,
                       runSpacing: 6,
                       children: List<Widget>.generate(_filters.length, (i) {
+                        final active = filterIdx == i;
                         return ChoiceChip(
-                          label: Text(_filters[i]),
-                          selected: filterIdx == i,
-                          selectedColor: KaarbitTheme.accent,
+                          label: Text(
+                            _filters[i],
+                            style: TextStyle(
+                              color: active
+                                  ? KaarbitTheme.textPrimary
+                                  : KaarbitTheme.textMuted,
+                            ),
+                          ),
+                          selected: active,
+                          showCheckmark: false,
+                          backgroundColor: KaarbitTheme.chipUnselected,
+                          selectedColor: KaarbitTheme.chipSelected,
+                          side: active
+                              ? const BorderSide(
+                                  color: KaarbitTheme.activeBorder,
+                                )
+                              : BorderSide.none,
                           onSelected: (_) => appState.setSeriesFilterIdx(i),
                         );
                       }),
