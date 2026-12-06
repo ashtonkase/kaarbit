@@ -20,6 +20,13 @@ vcpkg_installed/
 *.part
 *.wav
 *.env
+.env
+deploy/vps/.env
+
+# Android release signing secrets (never commit)
+clients/flutter/android/key.properties
+*.jks
+*.keystore
 
 # Local toolchains (Flutter, JDK, Android SDK/NDK, Gradle/Pub caches)
 .toolchains/
