@@ -9,6 +9,8 @@
 #include <imgui_impl_win32.h>
 #include <shellapi.h>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <string_view>
 
@@ -26,10 +28,28 @@ IDXGISwapChain* g_pSwapChain = nullptr;
 ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
 UINT g_ResizeWidth = 0;
 UINT g_ResizeHeight = 0;
+UINT g_BackBufferWidth = 0;
+UINT g_BackBufferHeight = 0;
+float g_PendingDpiScale = 0.0F;
+
+float get_window_dpi_scale(HWND hwnd) {
+    float scale = 1.0F;
+    const UINT dpi = (hwnd != nullptr) ? GetDpiForWindow(hwnd) : 0U;
+    if (dpi >= 48U) {
+        scale = static_cast<float>(dpi) / 96.0F;
+    } else if (hwnd != nullptr) {
+        scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+    }
+    return std::clamp(scale, 0.75F, 4.0F);
+}
 
 void create_render_target() {
     ID3D11Texture2D* back_buffer = nullptr;
     if (SUCCEEDED(g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) && back_buffer) {
+        D3D11_TEXTURE2D_DESC bb_desc{};
+        back_buffer->GetDesc(&bb_desc);
+        g_BackBufferWidth = bb_desc.Width;
+        g_BackBufferHeight = bb_desc.Height;
         (void)g_pd3dDevice->CreateRenderTargetView(back_buffer, nullptr, &g_mainRenderTargetView);
         back_buffer->Release();
     }
@@ -40,13 +60,23 @@ void cleanup_render_target() {
         g_mainRenderTargetView->Release();
         g_mainRenderTargetView = nullptr;
     }
+    g_BackBufferWidth = 0;
+    g_BackBufferHeight = 0;
 }
 
 bool create_device_d3d(HWND hwnd) {
+    RECT client_rc{};
+    UINT init_w = 0;
+    UINT init_h = 0;
+    if (GetClientRect(hwnd, &client_rc)) {
+        init_w = (client_rc.right > client_rc.left) ? static_cast<UINT>(client_rc.right - client_rc.left) : 0U;
+        init_h = (client_rc.bottom > client_rc.top) ? static_cast<UINT>(client_rc.bottom - client_rc.top) : 0U;
+    }
+
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 2;
-    sd.BufferDesc.Width = 0;
-    sd.BufferDesc.Height = 0;
+    sd.BufferDesc.Width = init_w;
+    sd.BufferDesc.Height = init_h;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.BufferDesc.RefreshRate.Numerator = 60;
     sd.BufferDesc.RefreshRate.Denominator = 1;
@@ -124,6 +154,24 @@ LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             g_ResizeWidth = LOWORD(lparam);
             g_ResizeHeight = HIWORD(lparam);
             return 0;
+        case WM_DPICHANGED: {
+            const UINT new_dpi = HIWORD(wparam);
+            if (new_dpi >= 48U) {
+                g_PendingDpiScale = static_cast<float>(new_dpi) / 96.0F;
+            }
+            if (lparam != 0) {
+                const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+                SetWindowPos(
+                    hwnd,
+                    nullptr,
+                    suggested->left,
+                    suggested->top,
+                    suggested->right - suggested->left,
+                    suggested->bottom - suggested->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return 0;
+        }
         case WM_SYSCOMMAND:
             if ((wparam & 0xFFF0U) == SC_KEYMENU) {
                 return 0;
@@ -257,7 +305,9 @@ desktop::DesktopConfig parse_cli_config() {
 
 int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    ImGui_ImplWin32_EnableDpiAwareness();
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        ImGui_ImplWin32_EnableDpiAwareness();
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
@@ -281,15 +331,32 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = L"KaarbitDesktopClass";
     RegisterClassExW(&wc);
 
+    HMONITOR primary_mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    const float init_scale = std::clamp(ImGui_ImplWin32_GetDpiScaleForMonitor(primary_mon), 0.75F, 4.0F);
+    int init_win_w = static_cast<int>(std::lround(1360.0F * init_scale));
+    int init_win_h = static_cast<int>(std::lround(840.0F * init_scale));
+    int init_win_x = 80;
+    int init_win_y = 60;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
+    if (GetMonitorInfoW(primary_mon, &mi)) {
+        const int work_w = static_cast<int>(mi.rcWork.right - mi.rcWork.left);
+        const int work_h = static_cast<int>(mi.rcWork.bottom - mi.rcWork.top);
+        init_win_w = std::min(init_win_w, std::max(320, work_w - 16));
+        init_win_h = std::min(init_win_h, std::max(240, work_h - 16));
+        init_win_x = static_cast<int>(mi.rcWork.left) + std::max(0, (work_w - init_win_w) / 2);
+        init_win_y = static_cast<int>(mi.rcWork.top) + std::max(0, (work_h - init_win_h) / 2);
+    }
+
     HWND hwnd = CreateWindowExW(
         0,
         wc.lpszClassName,
         L"KAARBIT Desktop",
         WS_OVERLAPPEDWINDOW,
-        80,
-        60,
-        1360,
-        840,
+        init_win_x,
+        init_win_y,
+        init_win_w,
+        init_win_h,
         nullptr,
         nullptr,
         wc.hInstance,
@@ -307,12 +374,13 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
 
-    const float dpi_scale = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+    const float dpi_scale = get_window_dpi_scale(hwnd);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.FontGlobalScale = 1.0F;
     desktop::ui::apply_kaarbit_dark_theme(dpi_scale);
 
     desktop::ui::UiState ui_state{};
@@ -346,12 +414,37 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE, PWSTR, int) {
             break;
         }
 
-        if (g_ResizeWidth != 0 && g_ResizeHeight != 0) {
-            cleanup_render_target();
-            (void)g_pSwapChain->ResizeBuffers(0, g_ResizeWidth, g_ResizeHeight, DXGI_FORMAT_UNKNOWN, 0);
-            g_ResizeWidth = 0;
-            g_ResizeHeight = 0;
-            create_render_target();
+        if (!IsIconic(hwnd)) {
+            RECT client_rc{};
+            UINT client_w = 0;
+            UINT client_h = 0;
+            if (GetClientRect(hwnd, &client_rc)) {
+                client_w = (client_rc.right > client_rc.left)
+                    ? static_cast<UINT>(client_rc.right - client_rc.left)
+                    : 0U;
+                client_h = (client_rc.bottom > client_rc.top)
+                    ? static_cast<UINT>(client_rc.bottom - client_rc.top)
+                    : 0U;
+            }
+            if (client_w > 0U && client_h > 0U &&
+                (g_ResizeWidth != 0U || g_ResizeHeight != 0U ||
+                 client_w != g_BackBufferWidth || client_h != g_BackBufferHeight)) {
+                cleanup_render_target();
+                (void)g_pSwapChain->ResizeBuffers(0, client_w, client_h, DXGI_FORMAT_UNKNOWN, 0);
+                g_ResizeWidth = 0;
+                g_ResizeHeight = 0;
+                create_render_target();
+            }
+        }
+
+        if (g_PendingDpiScale > 0.0F) {
+            const float next_scale = std::clamp(g_PendingDpiScale, 0.75F, 4.0F);
+            g_PendingDpiScale = 0.0F;
+            if (std::abs(next_scale - ui_state.dpi_scale) > 0.01F) {
+                ui_state.dpi_scale = next_scale;
+                desktop::ui::apply_kaarbit_dark_theme(next_scale);
+                desktop::ui::load_kaarbit_fonts(next_scale, ui_state.fonts);
+            }
         }
 
         ImGui_ImplDX11_NewFrame();

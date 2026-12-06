@@ -445,34 +445,38 @@ void DrawCoverImage(
     float tex_h,
     bool is_movie = false,
     float rounding = 10.0F,
-    bool stacked = false) {
+    bool stacked = false,
+    ID3D11SamplerState* sampler = nullptr) {
     const float w = std::max(8.0F, box_size.x);
     const float h = std::max(8.0F, box_size.y);
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImVec2 raw_pos = ImGui::GetCursorScreenPos();
+    const ImVec2 pos(std::floor(raw_pos.x), std::floor(raw_pos.y));
+    const float sw = std::round(w);
+    const float sh = std::round(h);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (stacked) {
         const float off2 = 6.0F;
         const float off1 = 3.0F;
         dl->AddRectFilled(
             ImVec2(pos.x + off2, pos.y - off2),
-            ImVec2(pos.x + w, pos.y + h - off2),
+            ImVec2(pos.x + sw, pos.y + sh - off2),
             IM_COL32(23, 30, 46, 185),
             rounding);
         dl->AddRect(
             ImVec2(pos.x + off2, pos.y - off2),
-            ImVec2(pos.x + w, pos.y + h - off2),
+            ImVec2(pos.x + sw, pos.y + sh - off2),
             IM_COL32(148, 163, 184, 36),
             rounding,
             0,
             1.0F);
         dl->AddRectFilled(
             ImVec2(pos.x + off1, pos.y - off1),
-            ImVec2(pos.x + w, pos.y + h - off1),
+            ImVec2(pos.x + sw, pos.y + sh - off1),
             IM_COL32(17, 22, 34, 225),
             rounding);
         dl->AddRect(
             ImVec2(pos.x + off1, pos.y - off1),
-            ImVec2(pos.x + w, pos.y + h - off1),
+            ImVec2(pos.x + sw, pos.y + sh - off1),
             IM_COL32(37, 99, 235, 90),
             rounding,
             0,
@@ -482,7 +486,7 @@ void DrawCoverImage(
         ImVec2 uv0(0.0F, 0.0F);
         ImVec2 uv1(1.0F, 1.0F);
         if (tex_w > 0.0F && tex_h > 0.0F) {
-            const float box_ar = w / h;
+            const float box_ar = sw / sh;
             const float tex_ar = tex_w / tex_h;
             if (tex_ar > box_ar) {
                 const float keep_w = box_ar / tex_ar;
@@ -496,23 +500,30 @@ void DrawCoverImage(
                 uv1.y = 1.0F - pad;
             }
         }
-        dl->AddImageRounded(tex, pos, ImVec2(pos.x + w, pos.y + h), uv0, uv1, IM_COL32_WHITE, rounding);
-        dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), IM_COL32(148, 163, 184, 36), rounding, 0, 1.0F);
-        ImGui::Dummy(ImVec2(w, h));
+        const ImVec2 p1(pos.x + sw, pos.y + sh);
+        if (sampler != nullptr) {
+            Dx11TextureManager::push_anisotropic_sampler(dl, sampler);
+        }
+        dl->AddImageRounded(tex, pos, p1, uv0, uv1, IM_COL32_WHITE, rounding);
+        if (sampler != nullptr) {
+            Dx11TextureManager::pop_anisotropic_sampler(dl);
+        }
+        dl->AddRect(pos, p1, IM_COL32(148, 163, 184, 36), rounding, 0, 1.0F);
+        ImGui::Dummy(ImVec2(sw, sh));
         return;
     }
     const ImU32 bg = is_movie ? IM_COL32(30, 27, 54, 255) : IM_COL32(20, 30, 52, 255);
     const ImU32 border = is_movie ? IM_COL32(168, 85, 247, 110) : IM_COL32(37, 99, 235, 110);
-    dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), bg, rounding);
-    dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), border, rounding, 0, 1.2F);
-    const float icon_sz = std::min(w, h) * 0.42F;
-    const ImVec2 icon_pos(pos.x + (w - icon_sz) * 0.5F, pos.y + (h - icon_sz) * 0.5F);
+    dl->AddRectFilled(pos, ImVec2(pos.x + sw, pos.y + sh), bg, rounding);
+    dl->AddRect(pos, ImVec2(pos.x + sw, pos.y + sh), border, rounding, 0, 1.2F);
+    const float icon_sz = std::min(sw, sh) * 0.42F;
+    const ImVec2 icon_pos(pos.x + (sw - icon_sz) * 0.5F, pos.y + (sh - icon_sz) * 0.5F);
     if (is_movie) {
         icons::draw_movie_icon(dl, icon_pos, icon_sz, kColPurple);
     } else {
         icons::draw_music_icon(dl, icon_pos, icon_sz, kColAccent);
     }
-    ImGui::Dummy(ImVec2(w, h));
+    ImGui::Dummy(ImVec2(sw, sh));
 }
 
 void DrawCoverImageInfo(
@@ -528,7 +539,8 @@ void DrawCoverImageInfo(
         static_cast<float>(info.height),
         is_movie,
         rounding,
-        stacked);
+        stacked,
+        info.sampler);
 }
 
 std::string lookup_pack_cover_b64(const DesktopController& controller, const std::string& pack_id) {
@@ -1920,15 +1932,16 @@ void render_store_detail_view(
     ImGui::Spacing();
 
     // Hero Card
+    const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
     ImGui::BeginChild("##detail_hero", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
     if (ImGui::BeginTable("##hero_tbl", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("art", ImGuiTableColumnFlags_WidthFixed, 176.0F);
+        ImGui::TableSetupColumn("art", ImGuiTableColumnFlags_WidthFixed, 176.0F * scale);
         ImGui::TableSetupColumn("meta", ImGuiTableColumnFlags_WidthStretch, 1.0F);
         ImGui::TableNextRow();
 
         ImGui::TableSetColumnIndex(0);
         const TextureInfo cover_tex = state.textures.get_or_load_b64_info("pack_" + pk.pack_id, pk.cover_art_b64);
-        DrawCoverImageInfo(cover_tex, ImVec2(160.0F, 160.0F), is_movie, 8.0F);
+        DrawCoverImageInfo(cover_tex, ImVec2(160.0F * scale, 160.0F * scale), is_movie, 8.0F * scale);
 
         ImGui::TableSetColumnIndex(1);
         {
@@ -2420,11 +2433,12 @@ void render_series_cards_grid(
         return;
     }
 
+    const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
     const float avail_w = ImGui::GetContentRegionAvail().x;
-    const float spacing_x = 14.0F;
-    const int cols = std::clamp(static_cast<int>(avail_w / 230.0F), 1, 5);
+    const float spacing_x = 14.0F * scale;
+    const int cols = std::clamp(static_cast<int>(avail_w / (230.0F * scale)), 1, 5);
     const float raw_w = (avail_w - spacing_x * static_cast<float>(cols - 1)) / static_cast<float>(cols);
-    const float card_w = std::min(std::clamp(raw_w, 200.0F, 280.0F), std::max(150.0F, avail_w - 4.0F));
+    const float card_w = std::min(std::clamp(raw_w, 200.0F * scale, 280.0F * scale), std::max(150.0F * scale, avail_w - 4.0F * scale));
     const float grid_w = card_w * static_cast<float>(cols) + spacing_x * static_cast<float>(cols - 1);
 
     if (ImGui::BeginTable(table_id, cols, ImGuiTableFlags_SizingFixedSame | ImGuiTableFlags_NoHostExtendX, ImVec2(grid_w, 0.0F))) {
@@ -2447,7 +2461,7 @@ void render_series_cards_grid(
             }
             ImGui::BeginChild(
                 "##series_card",
-                ImVec2(card_w - 2.0F, 336.0F),
+                ImVec2(card_w - 2.0F * scale, 336.0F * scale),
                 ImGuiChildFlags_Borders,
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
@@ -2457,7 +2471,7 @@ void render_series_cards_grid(
 
             const float inner_w = ImGui::GetContentRegionAvail().x;
             const TextureInfo cover_tex = state.textures.get_or_load_b64_info("series_" + s.id, s.cover_url);
-            DrawCoverImageInfo(cover_tex, ImVec2(inner_w, 126.0F), is_movie, 10.0F, true);
+            DrawCoverImageInfo(cover_tex, ImVec2(inner_w, 126.0F * scale), is_movie, 10.0F * scale, true);
             if (ImGui::IsItemClicked()) {
                 select_series_in_inspector(state, s.id);
             }
@@ -2468,7 +2482,7 @@ void render_series_cards_grid(
             }
             {
                 ScopedFont hf(state.fonts.header);
-                if (SelectableEllipsis(s.title.c_str(), is_selected, inner_w, 26.0F)) {
+                if (SelectableEllipsis(s.title.c_str(), is_selected, inner_w, 26.0F * scale)) {
                     select_series_in_inspector(state, s.id);
                 }
             }
@@ -2487,7 +2501,7 @@ void render_series_cards_grid(
                     s.follower_count == 1 ? "" : "s");
             }
 
-            const float rem_h = ImGui::GetContentRegionAvail().y - 34.0F;
+            const float rem_h = ImGui::GetContentRegionAvail().y - 34.0F * scale;
             if (rem_h > 0.0F) {
                 ImGui::Dummy(ImVec2(0.0F, rem_h));
             }
@@ -2495,7 +2509,7 @@ void render_series_cards_grid(
             if (s.is_following) {
                 ImGui::PushStyleColor(ImGuiCol_Button, kVecPanelBg);
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kVecCardHover);
-                if (ImGui::Button("Following", ImVec2(-FLT_MIN, 30.0F))) {
+                if (ImGui::Button("Following", ImVec2(-FLT_MIN, 30.0F * scale))) {
                     std::string err;
                     if (!controller.set_series_follow(s.id, false, err)) {
                         state.series_feedback_error = true;
@@ -2687,9 +2701,10 @@ void render_manage_series_view(HWND hwnd, DesktopController& controller, UiState
                 ImGui::PushID(s.id.c_str());
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, kVecCardBg);
                 ImGui::BeginChild("##my_ser_row", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+                const float m_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
                 const TextureInfo tex = state.textures.get_or_load_b64_info("series_" + s.id, s.cover_url);
-                DrawCoverImageInfo(tex, ImVec2(54.0F, 54.0F), s.media_type == "MOVIE", 8.0F, true);
-                ImGui::SameLine(0.0F, 12.0F);
+                DrawCoverImageInfo(tex, ImVec2(54.0F * m_scale, 54.0F * m_scale), s.media_type == "MOVIE", 8.0F * m_scale, true);
+                ImGui::SameLine(0.0F, 12.0F * m_scale);
                 ImGui::BeginGroup();
                 {
                     ScopedFont hf(state.fonts.header);
@@ -3452,11 +3467,12 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
     } else if (cards.empty()) {
         ImGui::TextColored(kVecMuted, "No packs match the active discovery shelf, tag filters, or search query.");
     } else {
+        const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
         const float avail_w = ImGui::GetContentRegionAvail().x;
-        const float spacing_x = 14.0F;
-        const int cols = std::clamp(static_cast<int>(avail_w / 230.0F), 1, 5);
+        const float spacing_x = 14.0F * scale;
+        const int cols = std::clamp(static_cast<int>(avail_w / (230.0F * scale)), 1, 5);
         const float raw_w = (avail_w - spacing_x * static_cast<float>(cols - 1)) / static_cast<float>(cols);
-        const float card_w = std::min(std::clamp(raw_w, 200.0F, 280.0F), std::max(150.0F, avail_w - 4.0F));
+        const float card_w = std::min(std::clamp(raw_w, 200.0F * scale, 280.0F * scale), std::max(150.0F * scale, avail_w - 4.0F * scale));
         const float grid_w = card_w * static_cast<float>(cols) + spacing_x * static_cast<float>(cols - 1);
 
         if (ImGui::BeginTable("##sf_card_grid", cols, ImGuiTableFlags_SizingFixedSame | ImGuiTableFlags_NoHostExtendX, ImVec2(grid_w, 0.0F))) {
@@ -3493,7 +3509,7 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 }
                 ImGui::BeginChild(
                     "##pack_card",
-                    ImVec2(card_w - 2.0F, 396.0F),
+                    ImVec2(card_w - 2.0F * scale, 396.0F * scale),
                     ImGuiChildFlags_Borders,
                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
@@ -3502,9 +3518,9 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 ImGui::PushClipRect(card_min, card_max, true);
 
                 const float inner_w = ImGui::GetContentRegionAvail().x;
-                const float art_h = 128.0F;
+                const float art_h = 128.0F * scale;
                 const TextureInfo cover_tex = state.textures.get_or_load_b64_info("pack_" + pk.pack_id, pk.cover_art_b64);
-                DrawCoverImageInfo(cover_tex, ImVec2(inner_w, art_h), is_movie, 10.0F, is_stacked);
+                DrawCoverImageInfo(cover_tex, ImVec2(inner_w, art_h), is_movie, 10.0F * scale, is_stacked);
                 if (ImGui::IsItemClicked()) {
                     select_pack_in_inspector(state, st.store_id, pk.pack_id);
                 }
@@ -3535,7 +3551,7 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
 
                 {
                     ScopedFont hf(state.fonts.header);
-                    if (SelectableEllipsis(pk.title.c_str(), is_inspected, inner_w, 24.0F)) {
+                    if (SelectableEllipsis(pk.title.c_str(), is_inspected, inner_w, 24.0F * scale)) {
                         select_pack_in_inspector(state, st.store_id, pk.pack_id);
                     }
                 }
@@ -3572,32 +3588,32 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                 }
 
                 const bool show_music_prev_bar = !own.is_owned && !is_movie && !pk.trailer_pack_id.empty();
-                const float bottom_block_h = show_music_prev_bar ? 52.0F : 34.0F;
+                const float bottom_block_h = (show_music_prev_bar ? 52.0F : 34.0F) * scale;
                 const float rem_h = ImGui::GetContentRegionAvail().y - bottom_block_h;
                 if (rem_h > 0.0F) {
                     ImGui::Dummy(ImVec2(0.0F, rem_h));
                 }
 
                 if (show_music_prev_bar) {
-                    render_music_preview_progress_bar(controller, state, pk, -FLT_MIN, 12.0F);
+                    render_music_preview_progress_bar(controller, state, pk, -FLT_MIN, 12.0F * scale);
                 }
 
                 if (own.is_owned) {
                     if (own.is_archived) {
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76F, 0.50F, 0.08F, 1.0F));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88F, 0.60F, 0.12F, 1.0F));
-                        if (ImGui::Button("Restore", ImVec2(-FLT_MIN, 30.0F))) {
+                        if (ImGui::Button("Restore", ImVec2(-FLT_MIN, 30.0F * scale))) {
                             std::string err;
                             state.buyer_feedback_error = !controller.restore_library_pack(pk.pack_id, err);
                             state.buyer_feedback = state.buyer_feedback_error ? err : "Restored to active Library.";
                         }
                         ImGui::PopStyleColor(2);
                     } else if (own.local_copy_present) {
-                        const float lib_btn_w = 122.0F;
-                        const float play_w = std::max(72.0F, ImGui::GetContentRegionAvail().x - lib_btn_w - 6.0F);
+                        const float lib_btn_w = 122.0F * scale;
+                        const float play_w = std::max(72.0F * scale, ImGui::GetContentRegionAvail().x - lib_btn_w - 6.0F * scale);
                         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13F, 0.60F, 0.34F, 1.0F));
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16F, 0.72F, 0.42F, 1.0F));
-                        if (ImGui::Button("Play", ImVec2(play_w, 30.0F))) {
+                        if (ImGui::Button("Play", ImVec2(play_w, 30.0F * scale))) {
                             std::string err;
                             if (!play_album_or_list_from(controller, state, own.local_tracks, 0U, err)) {
                                 state.buyer_feedback_error = true;
@@ -3605,19 +3621,19 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                             }
                         }
                         ImGui::PopStyleColor(2);
-                        ImGui::SameLine(0.0F, 6.0F);
-                        if (ImGui::Button("Open in Library", ImVec2(-FLT_MIN, 30.0F))) {
+                        ImGui::SameLine(0.0F, 6.0F * scale);
+                        if (ImGui::Button("Open in Library", ImVec2(-FLT_MIN, 30.0F * scale))) {
                             state.library_view_trash = false;
                             state.selected_library_pack_id = pk.pack_id;
                             state.active_tab = ActiveTab::MyLibrary;
                         }
                     } else {
-                        const float lib_btn_w = 112.0F;
-                        const float dl_w = std::max(80.0F, ImGui::GetContentRegionAvail().x - lib_btn_w - 6.0F);
+                        const float lib_btn_w = 112.0F * scale;
+                        const float dl_w = std::max(80.0F * scale, ImGui::GetContentRegionAvail().x - lib_btn_w - 6.0F * scale);
                         ImGui::BeginDisabled(pull.active || !own.seeder_online);
                         ImGui::PushStyleColor(ImGuiCol_Button, kVecAccent);
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kVecAccentHover);
-                        if (ImGui::Button("Re-download", ImVec2(dl_w, 30.0F))) {
+                        if (ImGui::Button("Re-download", ImVec2(dl_w, 30.0F * scale))) {
                             std::string err;
                             state.buyer_feedback_error = !controller.start_redownload_and_pull(pk.pack_id, err);
                             state.buyer_feedback = state.buyer_feedback_error ? err : std::string{};
@@ -3625,8 +3641,8 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                         ImGui::PopStyleColor(2);
                         ImGui::EndDisabled();
                         set_redownload_tooltip(own);
-                        ImGui::SameLine(0.0F, 6.0F);
-                        if (ImGui::Button("Open Library", ImVec2(-FLT_MIN, 30.0F))) {
+                        ImGui::SameLine(0.0F, 6.0F * scale);
+                        if (ImGui::Button("Open Library", ImVec2(-FLT_MIN, 30.0F * scale))) {
                             state.library_view_trash = false;
                             state.selected_library_pack_id = pk.pack_id;
                             state.active_tab = ActiveTab::MyLibrary;
@@ -3636,7 +3652,7 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                     if (!pk.trailer_pack_id.empty()) {
                         if (is_movie) {
                             ImGui::BeginDisabled(pull.active);
-                            if (ImGui::Button("Trailer (60s)", ImVec2(98.0F, 30.0F))) {
+                            if (ImGui::Button("Trailer (60s)", ImVec2(98.0F * scale, 30.0F * scale))) {
                                 start_video_trailer_preview_for_pack(controller, state, st, pk);
                             }
                             ImGui::EndDisabled();
@@ -3648,12 +3664,12 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
                             const char* prev_lbl = is_loading_prev
                                 ? "Loading..."
                                 : (is_playing_prev ? "Stop" : "Preview");
-                            if (ImGui::Button(prev_lbl, ImVec2(92.0F, 30.0F))) {
+                            if (ImGui::Button(prev_lbl, ImVec2(92.0F * scale, 30.0F * scale))) {
                                 toggle_music_preview_for_pack(controller, state, st, pk);
                             }
                             ImGui::EndDisabled();
                         }
-                        ImGui::SameLine(0.0F, 6.0F);
+                        ImGui::SameLine(0.0F, 6.0F * scale);
                     }
 
                     ImGui::BeginDisabled(pull.active);
@@ -4450,10 +4466,11 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
             ++shown;
             ImGui::PushID(("trash_" + op.pack_id).c_str());
             ImGui::PushStyleColor(ImGuiCol_ChildBg, kVecCardBg);
-            ImGui::BeginChild("##trash_row", ImVec2(0.0F, 74.0F), ImGuiChildFlags_Borders);
+            const float lib_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+            ImGui::BeginChild("##trash_row", ImVec2(0.0F, 74.0F * lib_scale), ImGuiChildFlags_Borders);
             const TextureInfo cover_tex = state.textures.get_or_load_b64_info(
                 "pack_" + op.pack_id, lookup_pack_cover_b64(controller, op.pack_id));
-            DrawCoverImageInfo(cover_tex, ImVec2(50.0F, 50.0F), op.media_type == "MOVIE", 6.0F);
+            DrawCoverImageInfo(cover_tex, ImVec2(50.0F * lib_scale, 50.0F * lib_scale), op.media_type == "MOVIE", 6.0F * lib_scale);
             ImGui::SameLine(0.0F, 12.0F);
             ImGui::BeginGroup();
             {
@@ -4609,14 +4626,15 @@ void render_library_view(HWND hwnd, DesktopController& controller, UiState& stat
             ImGui::PushStyleColor(
                 ImGuiCol_ChildBg,
                 selected ? ImVec4(0.15F, 0.25F, 0.44F, 0.90F) : ImVec4(0.102F, 0.114F, 0.141F, 1.0F));
-            ImGui::BeginChild("##album_row", ImVec2(0.0F, 76.0F), ImGuiChildFlags_Borders);
+            const float lib_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+            ImGui::BeginChild("##album_row", ImVec2(0.0F, 76.0F * lib_scale), ImGuiChildFlags_Borders);
             const TextureInfo cover_tex = state.textures.get_or_load_b64_info(
                 "pack_" + pid, lookup_pack_cover_b64(controller, pid));
-            DrawCoverImageInfo(cover_tex, ImVec2(48.0F, 48.0F), grp.has_video, 5.0F);
-            ImGui::SameLine(0.0F, 10.0F);
+            DrawCoverImageInfo(cover_tex, ImVec2(48.0F * lib_scale, 48.0F * lib_scale), grp.has_video, 5.0F * lib_scale);
+            ImGui::SameLine(0.0F, 10.0F * lib_scale);
             ImGui::BeginGroup();
-            const float row_text_w = std::max(80.0F, ImGui::GetContentRegionAvail().x - 66.0F);
-            if (SelectableEllipsis(grp.title.c_str(), selected, row_text_w, 22.0F)) {
+            const float row_text_w = std::max(80.0F * lib_scale, ImGui::GetContentRegionAvail().x - 66.0F * lib_scale);
+            if (SelectableEllipsis(grp.title.c_str(), selected, row_text_w, 22.0F * lib_scale)) {
                 state.selected_library_pack_id = pid;
             }
             ImGui::SameLine();
@@ -4805,24 +4823,36 @@ void render_seller_view(HWND hwnd, DesktopController& controller, UiState& state
     const WalletBalanceInfo bal = controller.wallet_balance();
     const std::string store_icon_b64 = controller.store_icon_b64();
 
+    const float seller_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
     // Storefront Toggle Banner
     ImGui::BeginChild("##seller_banner", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
     if (ImGui::BeginTable("##seller_banner_tbl", 3, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("info", ImGuiTableColumnFlags_WidthStretch, 1.0F);
-        ImGui::TableSetupColumn("icon_btn", ImGuiTableColumnFlags_WidthFixed, 130.0F);
-        ImGui::TableSetupColumn("action", ImGuiTableColumnFlags_WidthFixed, 180.0F);
+        ImGui::TableSetupColumn("icon_btn", ImGuiTableColumnFlags_WidthFixed, 130.0F * seller_scale);
+        ImGui::TableSetupColumn("action", ImGuiTableColumnFlags_WidthFixed, 180.0F * seller_scale);
         ImGui::TableNextRow();
 
         ImGui::TableSetColumnIndex(0);
         {
-            const ImTextureID store_tex = state.textures.get_or_load_b64("self_store_icon", store_icon_b64);
-            if (store_tex != 0) {
-                ImGui::Image(store_tex, ImVec2(42.0F, 42.0F));
+            const TextureInfo store_tex = state.textures.get_or_load_b64_info("self_store_icon", store_icon_b64);
+            if (store_tex.id != 0) {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                if (store_tex.sampler != nullptr) {
+                    Dx11TextureManager::push_anisotropic_sampler(dl, store_tex.sampler);
+                }
+                ImGui::Image(store_tex.id, ImVec2(42.0F * seller_scale, 42.0F * seller_scale));
+                if (store_tex.sampler != nullptr) {
+                    Dx11TextureManager::pop_anisotropic_sampler(dl);
+                }
             } else {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const ImVec2 p = ImGui::GetCursorScreenPos();
-                icons::draw_status_dot(dl, ImVec2(p.x + 14.0F, p.y + 21.0F), 7.5F, is_open ? kColGreen : kColRed);
-                ImGui::Dummy(ImVec2(28.0F, 42.0F));
+                icons::draw_status_dot(
+                    dl,
+                    ImVec2(p.x + 14.0F * seller_scale, p.y + 21.0F * seller_scale),
+                    7.5F * seller_scale,
+                    is_open ? kColGreen : kColRed);
+                ImGui::Dummy(ImVec2(28.0F * seller_scale, 42.0F * seller_scale));
             }
             ImGui::SameLine();
             ImGui::BeginGroup();
@@ -4996,7 +5026,7 @@ void render_seller_view(HWND hwnd, DesktopController& controller, UiState& state
             const TextureInfo preview_tex = state.textures.get_or_load_file_info(
                 std::filesystem::path(state.cover_art_path_buf.data()));
             if (preview_tex.id != 0) {
-                DrawCoverImageInfo(preview_tex, ImVec2(48.0F, 48.0F), false, 6.0F);
+                DrawCoverImageInfo(preview_tex, ImVec2(48.0F * seller_scale, 48.0F * seller_scale), false, 6.0F * seller_scale);
             }
         }
 
@@ -5284,12 +5314,12 @@ void render_seller_view(HWND hwnd, DesktopController& controller, UiState& state
 
             for (const auto& p_item : packs) {
                 ImGui::PushID(p_item.pack_id.c_str());
-                ImGui::TableNextRow(ImGuiTableRowFlags_None, 44.0F);
+                ImGui::TableNextRow(ImGuiTableRowFlags_None, 44.0F * seller_scale);
                 ImGui::TableSetColumnIndex(0);
                 const bool item_is_movie = (p_item.media_type == "MOVIE");
                 const TextureInfo thumb = state.textures.get_or_load_b64_info("mounted_" + p_item.pack_id, p_item.cover_art_b64);
-                DrawCoverImageInfo(thumb, ImVec2(32.0F, 32.0F), item_is_movie, 4.0F);
-                ImGui::SameLine(0.0F, 8.0F);
+                DrawCoverImageInfo(thumb, ImVec2(32.0F * seller_scale, 32.0F * seller_scale), item_is_movie, 4.0F * seller_scale);
+                ImGui::SameLine(0.0F, 8.0F * seller_scale);
                 ImGui::BeginGroup();
                 TextEllipsis(p_item.title.c_str(), std::max(60.0F, ImGui::GetContentRegionAvail().x), kVecText);
                 {
@@ -5641,13 +5671,14 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
     const bool use_video = state.now_playing_is_video && v_st.loaded;
     const bool has_media = use_video || a_st.loaded;
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0F);
+    const float scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0F * scale);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, kVecPanelBg);
     ImGui::BeginChild("##now_playing_bar", ImVec2(0.0F, bar_h), ImGuiChildFlags_Borders);
 
     const float bar_w = ImGui::GetContentRegionAvail().x;
-    const float meta_w = std::clamp(bar_w * 0.24F, 140.0F, 250.0F);
-    const float vol_w = std::clamp(bar_w * 0.30F, 220.0F, 330.0F);
+    const float meta_w = std::clamp(bar_w * 0.24F, 140.0F * scale, 250.0F * scale);
+    const float vol_w = std::clamp(bar_w * 0.30F, 220.0F * scale, 330.0F * scale);
 
     if (ImGui::BeginTable("##np_tbl", 3, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("meta", ImGuiTableColumnFlags_WidthFixed, meta_w);
@@ -5662,10 +5693,10 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
                   "pack_" + state.now_playing_pack_id,
                   lookup_pack_cover_b64(controller, state.now_playing_pack_id))
             : TextureInfo{};
-        DrawCoverImageInfo(cover_tex, ImVec2(50.0F, 50.0F), use_video, 5.0F);
-        ImGui::SameLine(0.0F, 10.0F);
+        DrawCoverImageInfo(cover_tex, ImVec2(50.0F * scale, 50.0F * scale), use_video, 5.0F * scale);
+        ImGui::SameLine(0.0F, 10.0F * scale);
         ImGui::BeginGroup();
-        const float np_txt_w = std::max(60.0F, meta_w - 66.0F);
+        const float np_txt_w = std::max(60.0F * scale, meta_w - 66.0F * scale);
         const std::string title_txt = use_video
             ? v_st.current_file_name
             : (a_st.loaded ? a_st.current_file_name : std::string("Nothing playing"));
@@ -5688,7 +5719,7 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
         {
             const bool is_playing = use_video ? v_st.playing : a_st.playing;
             const float center_w = ImGui::GetContentRegionAvail().x;
-            const float transport_w = 242.0F;
+            const float transport_w = 242.0F * scale;
             const float offset_x = std::max(0.0F, (center_w - transport_w) * 0.5F);
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset_x);
 
@@ -5697,25 +5728,25 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
                     "np_shuffle",
                     icons::draw_shuffle_icon,
                     shuf_on ? kColBlue : kColMuted,
-                    32.0F,
-                    30.0F)) {
+                    32.0F * scale,
+                    30.0F * scale)) {
                 state.audio_queue.set_shuffle(!shuf_on);
             }
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Shuffle: %s", shuf_on ? "On" : "Off");
             }
-            ImGui::SameLine(0.0F, 6.0F);
+            ImGui::SameLine(0.0F, 6.0F * scale);
 
-            if (icon_transport_button("np_prev", icons::draw_prev_icon, kColWhite, 34.0F, 30.0F)) {
+            if (icon_transport_button("np_prev", icons::draw_prev_icon, kColWhite, 34.0F * scale, 30.0F * scale)) {
                 step_playback_track(controller, state, -1);
             }
-            ImGui::SameLine(0.0F, 6.0F);
+            ImGui::SameLine(0.0F, 6.0F * scale);
             if (icon_transport_button(
                     "np_play_pause",
                     is_playing ? icons::draw_pause_bars : icons::draw_play_triangle,
                     kColWhite,
-                    40.0F,
-                    30.0F,
+                    40.0F * scale,
+                    30.0F * scale,
                     true)) {
                 if (use_video) {
                     if (v_st.playing) {
@@ -5735,8 +5766,8 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
                     step_playback_track(controller, state, 0);
                 }
             }
-            ImGui::SameLine(0.0F, 6.0F);
-            if (icon_transport_button("np_stop", icons::draw_stop_square, kColWhite, 34.0F, 30.0F)) {
+            ImGui::SameLine(0.0F, 6.0F * scale);
+            if (icon_transport_button("np_stop", icons::draw_stop_square, kColWhite, 34.0F * scale, 30.0F * scale)) {
                 if (use_video) {
                     controller.video_player().stop();
                 } else {
@@ -5744,11 +5775,11 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
                     state.audio_auto_advance_armed = false;
                 }
             }
-            ImGui::SameLine(0.0F, 6.0F);
-            if (icon_transport_button("np_next", icons::draw_next_icon, kColWhite, 34.0F, 30.0F)) {
+            ImGui::SameLine(0.0F, 6.0F * scale);
+            if (icon_transport_button("np_next", icons::draw_next_icon, kColWhite, 34.0F * scale, 30.0F * scale)) {
                 step_playback_track(controller, state, 1);
             }
-            ImGui::SameLine(0.0F, 6.0F);
+            ImGui::SameLine(0.0F, 6.0F * scale);
 
             const RepeatMode rep = state.audio_queue.repeat_mode();
             const ImU32 rep_col = (rep == RepeatMode::Off) ? kColMuted : kColBlue;
@@ -5756,13 +5787,13 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14F, 0.16F, 0.21F, 1.0F));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20F, 0.23F, 0.29F, 1.0F));
             const ImVec2 rep_pos = ImGui::GetCursorScreenPos();
-            if (ImGui::Button("##rep_btn", ImVec2(32.0F, 30.0F))) {
+            if (ImGui::Button("##rep_btn", ImVec2(32.0F * scale, 30.0F * scale))) {
                 (void)state.audio_queue.cycle_repeat_mode();
             }
             icons::draw_repeat_icon(
                 ImGui::GetWindowDrawList(),
-                ImVec2(rep_pos.x + 7.0F, rep_pos.y + 6.0F),
-                18.0F,
+                ImVec2(rep_pos.x + 7.0F * scale, rep_pos.y + 6.0F * scale),
+                18.0F * scale,
                 rep_col,
                 rep == RepeatMode::One);
             ImGui::PopStyleColor(2);
@@ -5781,9 +5812,9 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
                 ScopedFont sf(state.fonts.caption);
                 ImGui::TextColored(kVecMuted, "%s", format_mm_ss(pos_sec).c_str());
             }
-            ImGui::SameLine(0.0F, 8.0F);
+            ImGui::SameLine(0.0F, 8.0F * scale);
             float seek_val = std::clamp(pos_sec, 0.0F, safe_dur);
-            const float slider_w = std::max(80.0F, ImGui::GetContentRegionAvail().x - 54.0F);
+            const float slider_w = std::max(80.0F * scale, ImGui::GetContentRegionAvail().x - 54.0F * scale);
             ImGui::SetNextItemWidth(slider_w);
             ImGui::BeginDisabled(!has_media);
             if (ImGui::SliderFloat("##np_seek", &seek_val, 0.0F, safe_dur, "")) {
@@ -5794,7 +5825,7 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
                 }
             }
             ImGui::EndDisabled();
-            ImGui::SameLine(0.0F, 8.0F);
+            ImGui::SameLine(0.0F, 8.0F * scale);
             {
                 ScopedFont sf(state.fonts.caption);
                 ImGui::TextColored(kVecMuted, "%s", format_mm_ss(dur_sec).c_str());
@@ -5804,14 +5835,14 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
         // Right: EQ, Queue, Mute, and Volume slider
         ImGui::TableSetColumnIndex(2);
         {
-            ImGui::Dummy(ImVec2(0.0F, 12.0F));
+            ImGui::Dummy(ImVec2(0.0F, 12.0F * scale));
             const bool eq_active = state.show_eq_drawer || state.eq_ui_settings.enabled;
             if (icon_transport_button(
                     "np_eq",
                     icons::draw_eq_icon,
                     state.show_eq_drawer ? kColWhite : (eq_active ? kColBlue : kColMuted),
-                    34.0F,
-                    28.0F,
+                    34.0F * scale,
+                    28.0F * scale,
                     state.show_eq_drawer)) {
                 state.show_eq_drawer = !state.show_eq_drawer;
                 if (state.show_eq_drawer) {
@@ -5821,7 +5852,7 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("5-Band Equalizer (%s)", state.eq_ui_settings.preset_name.c_str());
             }
-            ImGui::SameLine(0.0F, 6.0F);
+            ImGui::SameLine(0.0F, 6.0F * scale);
 
             char q_lbl[32]{};
             if (state.audio_queue.empty()) {
@@ -5832,22 +5863,22 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
             ImGui::PushStyleColor(
                 ImGuiCol_Button,
                 state.show_queue_drawer ? ImVec4(0.23F, 0.51F, 0.96F, 1.0F) : ImVec4(0.14F, 0.16F, 0.21F, 1.0F));
-            if (ImGui::Button(q_lbl, ImVec2(82.0F, 28.0F))) {
+            if (ImGui::Button(q_lbl, ImVec2(82.0F * scale, 28.0F * scale))) {
                 state.show_queue_drawer = !state.show_queue_drawer;
                 if (state.show_queue_drawer) {
                     state.show_eq_drawer = false;
                 }
             }
             ImGui::PopStyleColor();
-            ImGui::SameLine(0.0F, 8.0F);
+            ImGui::SameLine(0.0F, 8.0F * scale);
 
             const bool is_muted = use_video ? v_st.muted : a_st.muted;
             if (icon_transport_button(
                     "np_mute",
                     is_muted ? icons::draw_volume_muted_icon : icons::draw_volume_icon,
                     is_muted ? kColRed : kColMuted,
-                    28.0F,
-                    28.0F)) {
+                    28.0F * scale,
+                    28.0F * scale)) {
                 const bool next_mute = !is_muted;
                 controller.audio_player().set_muted(next_mute);
                 controller.video_player().set_muted(next_mute);
@@ -5855,22 +5886,22 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("%s (M)", is_muted ? "Unmute" : "Mute");
             }
-            ImGui::SameLine(0.0F, 6.0F);
+            ImGui::SameLine(0.0F, 6.0F * scale);
 
             float vol_pct = (use_video ? v_st.volume : a_st.volume) * 100.0F;
-            ImGui::SetNextItemWidth(std::max(60.0F, ImGui::GetContentRegionAvail().x - 36.0F));
+            ImGui::SetNextItemWidth(std::max(60.0F * scale, ImGui::GetContentRegionAvail().x - 36.0F * scale));
             if (ImGui::SliderFloat("##np_vol", &vol_pct, 0.0F, 100.0F, "%.0f%%")) {
                 const float norm_vol = std::clamp(vol_pct / 100.0F, 0.0F, 1.0F);
                 controller.audio_player().set_volume(norm_vol);
                 controller.video_player().set_volume(norm_vol);
             }
-            ImGui::SameLine(0.0F, 6.0F);
+            ImGui::SameLine(0.0F, 6.0F * scale);
             if (icon_transport_button(
                     "np_fullscreen",
                     state.video_fullscreen ? icons::draw_fullscreen_exit_icon : icons::draw_fullscreen_enter_icon,
                     v_st.loaded ? kColWhite : kColMuted,
-                    28.0F,
-                    28.0F,
+                    28.0F * scale,
+                    28.0F * scale,
                     state.video_fullscreen)) {
                 if (v_st.loaded) {
                     set_video_fullscreen(hwnd, state, !state.video_fullscreen);
@@ -5891,17 +5922,19 @@ void render_now_playing_bar(HWND hwnd, DesktopController& controller, UiState& s
     ImGui::PopStyleVar();
 }
 
-void render_toasts(DesktopController& controller) {
+void render_toasts(DesktopController& controller, float dpi_scale = 1.0F) {
     const auto toasts = controller.active_toasts();
     if (toasts.empty()) {
         return;
     }
 
+    const float scale = (dpi_scale > 0.5F) ? dpi_scale : 1.0F;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const auto now = std::chrono::steady_clock::now();
-    constexpr float kToastWidth = 350.0F;
-    constexpr float kPad = 16.0F;
-    float y_offset = vp->Pos.y + vp->Size.y - 96.0F;
+    const float toast_width = 350.0F * scale;
+    const float toast_max_h = 170.0F * scale;
+    const float pad = 16.0F * scale;
+    float y_offset = vp->Pos.y + vp->Size.y - 96.0F * scale;
 
     constexpr ImGuiWindowFlags kToastFlags =
         ImGuiWindowFlags_NoDecoration |
@@ -5927,14 +5960,14 @@ void render_toasts(DesktopController& controller) {
                 : (is_purchase ? ImVec4(0.133F, 0.773F, 0.369F, alpha) : ImVec4(0.231F, 0.510F, 0.965F, alpha)));
 
         ImGui::SetNextWindowPos(
-            ImVec2(vp->Pos.x + vp->Size.x - kPad, y_offset),
+            ImVec2(vp->Pos.x + vp->Size.x - pad, y_offset),
             ImGuiCond_Always,
             ImVec2(1.0F, 1.0F));
-        ImGui::SetNextWindowSizeConstraints(ImVec2(kToastWidth, 0.0F), ImVec2(kToastWidth, 170.0F));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(toast_width, 0.0F), ImVec2(toast_width, toast_max_h));
         ImGui::SetNextWindowBgAlpha(alpha * 0.96F);
 
         ImGui::PushStyleColor(ImGuiCol_Border, accent);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0F);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0F * scale);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5F);
 
         char win_name[48]{};
@@ -5942,7 +5975,7 @@ void render_toasts(DesktopController& controller) {
         if (ImGui::Begin(win_name, nullptr, kToastFlags)) {
             if (ImGui::BeginTable("##t_hdr", 2, ImGuiTableFlags_SizingStretchProp)) {
                 ImGui::TableSetupColumn("t", ImGuiTableColumnFlags_WidthStretch, 1.0F);
-                ImGui::TableSetupColumn("x", ImGuiTableColumnFlags_WidthFixed, 24.0F);
+                ImGui::TableSetupColumn("x", ImGuiTableColumnFlags_WidthFixed, 24.0F * scale);
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::TextColored(accent, "%s", toast.title.c_str());
@@ -5953,7 +5986,7 @@ void render_toasts(DesktopController& controller) {
                 ImGui::EndTable();
             }
             ImGui::TextWrapped("%s", toast.message.c_str());
-            y_offset -= (ImGui::GetWindowHeight() + 8.0F);
+            y_offset -= (ImGui::GetWindowHeight() + 8.0F * scale);
         }
         ImGui::End();
 
@@ -5965,8 +5998,13 @@ void render_toasts(DesktopController& controller) {
 } // namespace
 
 void apply_kaarbit_dark_theme(float dpi_scale) {
-    ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
+    style = ImGuiStyle();
+    ImGui::StyleColorsDark(&style);
+    style.FontScaleMain = 1.0F;
+    style.FontScaleDpi = 1.0F;
+    ImGui::GetIO().FontGlobalScale = 1.0F;
+
     style.WindowRounding = 12.0F;
     style.ChildRounding = 14.0F;
     style.FrameRounding = 10.0F;
@@ -6010,13 +6048,16 @@ void apply_kaarbit_dark_theme(float dpi_scale) {
     colors[ImGuiCol_Text] = ImVec4(0.945F, 0.961F, 0.976F, 1.0F);            // #F1F5F9
     colors[ImGuiCol_TextDisabled] = ImVec4(0.580F, 0.639F, 0.722F, 1.0F);    // #94A3B8
 
-    if (dpi_scale > 0.0F && std::abs(dpi_scale - 1.0F) > 0.01F) {
-        style.ScaleAllSizes(dpi_scale);
+    const float scale = (dpi_scale > 0.5F) ? dpi_scale : 1.0F;
+    if (std::abs(scale - 1.0F) > 0.01F) {
+        style.ScaleAllSizes(scale);
     }
 }
 
 void load_kaarbit_fonts(float dpi_scale, UiFonts& out_fonts) {
     ImGuiIO& io = ImGui::GetIO();
+    io.FontGlobalScale = 1.0F;
+    io.Fonts->Clear();
     const float scale = (dpi_scale > 0.5F) ? dpi_scale : 1.0F;
 
     std::vector<std::filesystem::path> inter_regular_candidates;
@@ -6083,22 +6124,28 @@ void load_kaarbit_fonts(float dpi_scale, UiFonts& out_fonts) {
 
     if (!body_path.empty()) {
         ImFontConfig font_cfg{};
-        font_cfg.OversampleH = 2;
+        font_cfg.OversampleH = 3;
         font_cfg.OversampleV = 2;
         font_cfg.PixelSnapH = true;
 
-        const std::string body_str = body_path.string();
-        const std::string bold_str = bold_path.string();
-        out_fonts.body = io.Fonts->AddFontFromFileTTF(body_str.c_str(), 16.0F * scale, &font_cfg);
-        out_fonts.header = io.Fonts->AddFontFromFileTTF(bold_str.c_str(), 20.0F * scale, &font_cfg);
-        out_fonts.title = io.Fonts->AddFontFromFileTTF(bold_str.c_str(), 28.0F * scale, &font_cfg);
-        out_fonts.caption = io.Fonts->AddFontFromFileTTF(body_str.c_str(), 13.0F * scale, &font_cfg);
+        const std::string body_str = path_to_utf8(body_path);
+        const std::string bold_str = path_to_utf8(bold_path);
+        out_fonts.body = io.Fonts->AddFontFromFileTTF(body_str.c_str(), std::round(16.0F * scale), &font_cfg);
+        out_fonts.header = io.Fonts->AddFontFromFileTTF(bold_str.c_str(), std::round(20.0F * scale), &font_cfg);
+        out_fonts.title = io.Fonts->AddFontFromFileTTF(bold_str.c_str(), std::round(28.0F * scale), &font_cfg);
+        out_fonts.caption = io.Fonts->AddFontFromFileTTF(body_str.c_str(), std::round(13.0F * scale), &font_cfg);
         io.FontDefault = out_fonts.body;
     } else {
-        out_fonts.body = io.Fonts->AddFontDefault();
+        ImFontConfig font_cfg{};
+        font_cfg.SizePixels = std::round(13.0F * scale);
+        font_cfg.OversampleH = 3;
+        font_cfg.OversampleV = 2;
+        font_cfg.PixelSnapH = true;
+        out_fonts.body = io.Fonts->AddFontDefault(&font_cfg);
         out_fonts.header = out_fonts.body;
         out_fonts.title = out_fonts.body;
         out_fonts.caption = out_fonts.body;
+        io.FontDefault = out_fonts.body;
     }
 }
 
@@ -6281,6 +6328,8 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
 
+    const float ui_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+
     // Dedicated Borderless Fullscreen Video mode
     if (state.video_fullscreen && v_st.loaded) {
         ImGui::SetNextWindowPos(vp->Pos);
@@ -6303,7 +6352,7 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
         render_video_canvas_with_hud(hwnd, controller, state, vp->Size, true);
 
         ImGui::End();
-        render_toasts(controller);
+        render_toasts(controller, ui_scale);
         return;
     }
 
@@ -6318,7 +6367,7 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
         ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0F);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0F, 10.0F));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0F * ui_scale, 10.0F * ui_scale));
     ImGui::Begin("##kaarbit_root", nullptr, kRootFlags);
     ImGui::PopStyleVar(2);
 
@@ -6327,10 +6376,9 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
     render_rate_and_report_modals(controller, state);
     render_library_delete_modal(controller, state);
 
-    const float now_playing_h = 78.0F;
+    const float now_playing_h = 78.0F * ui_scale;
     const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
-    const float workspace_h = std::max(260.0F, ImGui::GetContentRegionAvail().y - now_playing_h - spacing_y);
-    const float ui_scale = (state.dpi_scale > 0.5F) ? state.dpi_scale : 1.0F;
+    const float workspace_h = std::max(260.0F * ui_scale, ImGui::GetContentRegionAvail().y - now_playing_h - spacing_y);
     const bool compact_sidebar = (vp->WorkSize.x < 900.0F * ui_scale);
     const float sidebar_w = compact_sidebar ? (72.0F * ui_scale) : (240.0F * ui_scale);
 
@@ -6402,7 +6450,7 @@ void render_ui_frame(HWND hwnd, DesktopController& controller, UiState& state) {
     render_detail_drawer(controller, state, workspace_h);
     render_eq_drawer(controller, state);
     render_queue_drawer(controller, state);
-    render_toasts(controller);
+    render_toasts(controller, ui_scale);
 }
 
 } // namespace desktop::ui

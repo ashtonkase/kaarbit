@@ -2,6 +2,8 @@
 
 #include "desktop/image_utils.hpp"
 
+#include <imgui_impl_dx11.h>
+
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -27,6 +29,17 @@ std::string format_hresult_hex(HRESULT hr) {
     return std::string(buf);
 }
 
+void bind_anisotropic_sampler_callback(const ImDrawList* /*parent_list*/, const ImDrawCmd* cmd) {
+    ImGui_ImplDX11_RenderState* render_state = ImGui_ImplDX11_GetRenderState();
+    if (render_state == nullptr || render_state->DeviceContext == nullptr || cmd == nullptr) {
+        return;
+    }
+    auto* sampler = static_cast<ID3D11SamplerState*>(cmd->UserCallbackData);
+    if (sampler != nullptr) {
+        render_state->DeviceContext->PSSetSamplers(0, 1, &sampler);
+    }
+}
+
 } // namespace
 
 Dx11TextureManager::~Dx11TextureManager() {
@@ -38,6 +51,19 @@ void Dx11TextureManager::init(ID3D11Device* device, ID3D11DeviceContext* context
     device_ = device;
     context_ = context;
     render_thread_id_ = std::this_thread::get_id();
+    if (device_ != nullptr) {
+        D3D11_SAMPLER_DESC sampler_desc{};
+        sampler_desc.Filter = D3D11_FILTER_ANISOTROPIC;
+        sampler_desc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler_desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler_desc.MipLODBias = 0.0F;
+        sampler_desc.MaxAnisotropy = 8;
+        sampler_desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sampler_desc.MinLOD = 0.0F;
+        sampler_desc.MaxLOD = D3D11_FLOAT32_MAX;
+        (void)device_->CreateSamplerState(&sampler_desc, &aniso_sampler_);
+    }
 }
 
 bool Dx11TextureManager::is_render_thread() const noexcept {
@@ -56,6 +82,10 @@ void Dx11TextureManager::shutdown() {
     cache_.clear();
     failed_files_.clear();
     release_texture(video_tex_);
+    if (aniso_sampler_ != nullptr) {
+        aniso_sampler_->Release();
+        aniso_sampler_ = nullptr;
+    }
     device_ = nullptr;
     context_ = nullptr;
     render_thread_id_ = std::thread::id{};
@@ -80,7 +110,7 @@ bool Dx11TextureManager::create_static_texture(
     int width,
     int height,
     CachedTexture& out_tex) {
-    if (!is_render_thread() || !device_ || !rgba || width <= 0 || height <= 0 ||
+    if (!is_render_thread() || !device_ || !context_ || !rgba || width <= 0 || height <= 0 ||
         width > 16384 || height > 16384) {
         return false;
     }
@@ -88,32 +118,42 @@ bool Dx11TextureManager::create_static_texture(
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = static_cast<UINT>(width);
     desc.Height = static_cast<UINT>(height);
-    desc.MipLevels = 1;
+    desc.MipLevels = 0;
     desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count = 1;
+    desc.SampleDesc.Quality = 0;
     desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-    D3D11_SUBRESOURCE_DATA init_data{};
-    init_data.pSysMem = rgba;
-    init_data.SysMemPitch = static_cast<UINT>(width) * 4U;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
 
     ID3D11Texture2D* texture = nullptr;
-    if (FAILED(device_->CreateTexture2D(&desc, &init_data, &texture)) || !texture) {
+    if (FAILED(device_->CreateTexture2D(&desc, nullptr, &texture)) || !texture) {
         return false;
     }
+
+    context_->UpdateSubresource(
+        texture,
+        0,
+        nullptr,
+        rgba,
+        static_cast<UINT>(width) * 4U,
+        0);
 
     D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc{};
     srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    srv_desc.Texture2D.MipLevels = 1;
+    srv_desc.Texture2D.MostDetailedMip = 0;
+    srv_desc.Texture2D.MipLevels = static_cast<UINT>(-1);
 
     ID3D11ShaderResourceView* srv = nullptr;
     if (FAILED(device_->CreateShaderResourceView(texture, &srv_desc, &srv)) || !srv) {
         texture->Release();
         return false;
     }
+
+    context_->GenerateMips(srv);
 
     out_tex.texture = texture;
     out_tex.srv = srv;
@@ -135,6 +175,7 @@ TextureInfo Dx11TextureManager::get_or_load_b64_info(const std::string& cache_ke
                 .id = reinterpret_cast<ImTextureID>(it->second.srv),
                 .width = it->second.width,
                 .height = it->second.height,
+                .sampler = aniso_sampler_,
             };
         }
         release_texture(it->second);
@@ -157,6 +198,7 @@ TextureInfo Dx11TextureManager::get_or_load_b64_info(const std::string& cache_ke
         .id = reinterpret_cast<ImTextureID>(tex.srv),
         .width = tex.width,
         .height = tex.height,
+        .sampler = aniso_sampler_,
     };
 }
 
@@ -171,6 +213,7 @@ TextureInfo Dx11TextureManager::get_or_load_file_info(const std::filesystem::pat
             .id = reinterpret_cast<ImTextureID>(it->second.srv),
             .width = it->second.width,
             .height = it->second.height,
+            .sampler = aniso_sampler_,
         };
     }
     if (failed_files_.contains(key)) {
@@ -197,6 +240,7 @@ TextureInfo Dx11TextureManager::get_or_load_file_info(const std::filesystem::pat
         .id = reinterpret_cast<ImTextureID>(tex.srv),
         .width = tex.width,
         .height = tex.height,
+        .sampler = aniso_sampler_,
     };
 }
 
@@ -327,6 +371,29 @@ void Dx11TextureManager::clear_video_texture() {
 
 ImTextureID Dx11TextureManager::current_video_texture() const noexcept {
     return video_tex_.srv ? reinterpret_cast<ImTextureID>(video_tex_.srv) : 0;
+}
+
+ID3D11SamplerState* Dx11TextureManager::anisotropic_sampler() const noexcept {
+    return aniso_sampler_;
+}
+
+void Dx11TextureManager::push_anisotropic_sampler(ImDrawList* draw_list, ID3D11SamplerState* sampler) {
+    if (draw_list != nullptr && sampler != nullptr) {
+        draw_list->AddCallback(bind_anisotropic_sampler_callback, sampler);
+    }
+}
+
+void Dx11TextureManager::pop_anisotropic_sampler(ImDrawList* draw_list) {
+    if (draw_list == nullptr) {
+        return;
+    }
+    ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+    ImDrawCallback restore_cb = pio.DrawCallback_SetSamplerLinear
+        ? pio.DrawCallback_SetSamplerLinear
+        : pio.DrawCallback_ResetRenderState;
+    if (restore_cb != nullptr) {
+        draw_list->AddCallback(restore_cb, nullptr);
+    }
 }
 
 } // namespace desktop::ui

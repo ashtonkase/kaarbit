@@ -18,6 +18,7 @@ struct TextureInfo {
     ImTextureID id{0};
     int width{0};
     int height{0};
+    ID3D11SamplerState* sampler{nullptr};
 };
 
 class Dx11TextureManager {
@@ -46,6 +47,10 @@ public:
 
     ImTextureID current_video_texture() const noexcept;
 
+    ID3D11SamplerState* anisotropic_sampler() const noexcept;
+    static void push_anisotropic_sampler(ImDrawList* draw_list, ID3D11SamplerState* sampler);
+    static void pop_anisotropic_sampler(ImDrawList* draw_list);
+
 private:
     struct CachedTexture {
         ID3D11Texture2D* texture{nullptr};
@@ -65,6 +70,7 @@ private:
 
     ID3D11Device* device_{nullptr};
     ID3D11DeviceContext* context_{nullptr};
+    ID3D11SamplerState* aniso_sampler_{nullptr};
     std::thread::id render_thread_id_{};
     std::unordered_map<std::string, CachedTexture> cache_;
     std::unordered_set<std::string> failed_files_;
