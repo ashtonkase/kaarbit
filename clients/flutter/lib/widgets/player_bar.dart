@@ -1,10 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../models/relay_models.dart';
 import '../services/playback_controller.dart';
 import '../theme/kaarbit_theme.dart';
 import 'cover_artwork.dart';
 
+/// Fixed-height (`84px`) Bottom Transport Bar mirroring `render_now_playing_bar`
+/// in `clients/desktop/src/ui_shell.cpp`:
+/// - Left: Track thumbnail/title
+/// - Center: Shuffle / Prev / Play-Pause / Stop / Next / Repeat + Seek bar with timestamps
+/// - Right: EQ, Queue, Mute, Volume slider, and Fullscreen
 class DesktopPlayerBar extends StatelessWidget {
   const DesktopPlayerBar({
     super.key,
@@ -21,22 +27,25 @@ class DesktopPlayerBar extends StatelessWidget {
         final item = controller.currentItem;
         final cap = controller.activePreviewCap;
         final total = controller.effectiveDuration;
-        final maxMs = total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0;
+        final maxMs =
+            total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0;
         final posMs = controller.position.inMilliseconds
             .clamp(0, maxMs.toInt())
             .toDouble();
+        final repeatMode = controller.repeatMode;
 
         return Container(
           height: 84,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: const BoxDecoration(
             color: KaarbitTheme.surface,
             border: Border(top: BorderSide(color: KaarbitTheme.border)),
           ),
           child: Row(
             children: <Widget>[
+              // Left: Cover thumbnail + track/movie title
               SizedBox(
-                width: 260,
+                width: 230,
                 child: Row(
                   children: <Widget>[
                     SizedBox(
@@ -46,11 +55,11 @@ class DesktopPlayerBar extends StatelessWidget {
                         coverArtB64: item?.coverArtB64 ?? '',
                         coverUrl: item?.coverUrl ?? '',
                         aspectRatio: 1.0,
-                        borderRadius: 8,
+                        borderRadius: 6,
                         isVideo: item?.isVideo ?? false,
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -60,7 +69,7 @@ class DesktopPlayerBar extends StatelessWidget {
                             children: <Widget>[
                               Expanded(
                                 child: Text(
-                                  item?.title ?? 'Ready to play',
+                                  item?.title ?? 'Nothing playing',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -71,7 +80,7 @@ class DesktopPlayerBar extends StatelessWidget {
                                 ),
                               ),
                               if (cap != null) ...<Widget>[
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 4),
                                 _PreviewPill(cap: cap),
                               ],
                             ],
@@ -82,7 +91,7 @@ class DesktopPlayerBar extends StatelessWidget {
                                 ? 'Preview ended (${cap?.inSeconds ?? 30}s cap)'
                                 : (controller.lastError ??
                                     item?.artist ??
-                                    'Select any track or video'),
+                                    'Select a track in My Library'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -98,103 +107,183 @@ class DesktopPlayerBar extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 16),
+              const SizedBox(width: 12),
+
+              // Center: Shuffle / Prev / Play-Pause / Stop / Next / Repeat + Seek scrubber
               Expanded(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: <Widget>[
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: <Widget>[
-                        IconButton(
-                          tooltip: 'Previous',
-                          icon: const Icon(Icons.skip_previous_rounded),
-                          onPressed: controller.hasPrevious ? controller.previous : null,
-                        ),
-                        const SizedBox(width: 4),
-                        FilledButton(
-                          onPressed: item == null ? null : controller.togglePlayPause,
-                          style: FilledButton.styleFrom(
-                            shape: const CircleBorder(),
-                            padding: const EdgeInsets.all(10),
-                            backgroundColor: KaarbitTheme.accent,
+                    SizedBox(
+                      height: 36,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          _CompactTransportIcon(
+                            tooltip:
+                                'Shuffle: ${controller.shuffle ? 'On' : 'Off'}',
+                            icon: Icons.shuffle_rounded,
+                            color: controller.shuffle
+                                ? KaarbitTheme.accentHover
+                                : KaarbitTheme.textMuted,
+                            onPressed: controller.toggleShuffle,
                           ),
-                          child: Icon(
-                            controller.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            size: 22,
+                          const SizedBox(width: 4),
+                          _CompactTransportIcon(
+                            tooltip: 'Previous',
+                            icon: Icons.skip_previous_rounded,
+                            color: KaarbitTheme.textPrimary,
+                            onPressed: controller.hasPrevious
+                                ? controller.previous
+                                : null,
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          tooltip: 'Next',
-                          icon: const Icon(Icons.skip_next_rounded),
-                          onPressed: controller.hasNext ? controller.next : null,
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: <Widget>[
-                        Text(
-                          _formatDuration(controller.position),
-                          style: const TextStyle(
-                            color: KaarbitTheme.textMuted,
-                            fontSize: 11,
-                          ),
-                        ),
-                        Expanded(
-                          child: SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 3,
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 6,
-                              ),
-                              overlayShape: const RoundSliderOverlayShape(
-                                overlayRadius: 12,
-                              ),
-                            ),
-                            child: Slider(
-                              value: posMs,
-                              min: 0,
-                              max: maxMs,
-                              onChanged: item == null
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 36,
+                            height: 32,
+                            child: FilledButton(
+                              onPressed: item == null
                                   ? null
-                                  : (v) => controller.seek(
-                                        Duration(milliseconds: v.round()),
-                                      ),
+                                  : controller.togglePlayPause,
+                              style: FilledButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                backgroundColor: KaarbitTheme.accent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              child: Icon(
+                                controller.isPlaying
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                size: 20,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
-                        ),
-                        Text(
-                          _formatDuration(total),
-                          style: const TextStyle(
-                            color: KaarbitTheme.textMuted,
-                            fontSize: 11,
+                          const SizedBox(width: 6),
+                          _CompactTransportIcon(
+                            tooltip: 'Stop',
+                            icon: Icons.stop_rounded,
+                            color: KaarbitTheme.textPrimary,
+                            onPressed: item == null ? null : controller.stop,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          _CompactTransportIcon(
+                            tooltip: 'Next',
+                            icon: Icons.skip_next_rounded,
+                            color: KaarbitTheme.textPrimary,
+                            onPressed:
+                                controller.hasNext ? controller.next : null,
+                          ),
+                          const SizedBox(width: 4),
+                          _CompactTransportIcon(
+                            tooltip: 'Repeat: ${repeatMode.name}',
+                            icon: repeatMode == PlaybackRepeatMode.one
+                                ? Icons.repeat_one_rounded
+                                : Icons.repeat_rounded,
+                            color: repeatMode == PlaybackRepeatMode.off
+                                ? KaarbitTheme.textMuted
+                                : KaarbitTheme.accentHover,
+                            onPressed: controller.cycleRepeatMode,
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 26,
+                      child: Row(
+                        children: <Widget>[
+                          Text(
+                            _formatDuration(controller.position),
+                            style: const TextStyle(
+                              color: KaarbitTheme.textMuted,
+                              fontSize: 11,
+                            ),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 3,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 5.5,
+                                ),
+                                overlayShape: const RoundSliderOverlayShape(
+                                  overlayRadius: 11,
+                                ),
+                              ),
+                              child: Slider(
+                                value: posMs,
+                                min: 0,
+                                max: maxMs,
+                                onChanged: item == null
+                                    ? null
+                                    : (v) => controller.seek(
+                                          Duration(milliseconds: v.round()),
+                                        ),
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _formatDuration(total),
+                            style: const TextStyle(
+                              color: KaarbitTheme.textMuted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 16),
+              const SizedBox(width: 12),
+
+              // Right: EQ, Queue, Mute, Volume slider, Fullscreen
               SizedBox(
-                width: 200,
+                width: 310,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: <Widget>[
-                    if (item != null && item.isVideo)
-                      IconButton(
-                        tooltip: 'Open Video Player',
-                        icon: const Icon(Icons.ondemand_video_rounded),
-                        color: KaarbitTheme.accentHover,
-                        onPressed: () => showExpandedPlayer(context, controller),
+                    _CompactTransportIcon(
+                      tooltip:
+                          '5-Band Equalizer (${controller.equalizer.presetName})',
+                      icon: Icons.equalizer_rounded,
+                      color: controller.equalizer.enabled
+                          ? KaarbitTheme.accentHover
+                          : KaarbitTheme.textMuted,
+                      onPressed: () => showEqualizerDialog(context, controller),
+                    ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      height: 30,
+                      child: OutlinedButton(
+                        onPressed: () => showQueueDialog(context, controller),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          minimumSize: const Size(0, 30),
+                          side: const BorderSide(color: KaarbitTheme.border),
+                          backgroundColor: KaarbitTheme.card,
+                        ),
+                        child: Text(
+                          controller.queue.isEmpty
+                              ? 'Queue'
+                              : 'Queue (${controller.queue.length})',
+                          maxLines: 1,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
-                    const Icon(
-                      Icons.volume_up_rounded,
-                      size: 18,
-                      color: KaarbitTheme.textMuted,
+                    ),
+                    const SizedBox(width: 6),
+                    _CompactTransportIcon(
+                      tooltip: controller.isMuted ? 'Unmute (M)' : 'Mute (M)',
+                      icon: controller.isMuted || controller.volume == 0
+                          ? Icons.volume_off_rounded
+                          : Icons.volume_up_rounded,
+                      color: controller.isMuted
+                          ? KaarbitTheme.dangerRed
+                          : KaarbitTheme.textMuted,
+                      onPressed: controller.toggleMute,
                     ),
                     Expanded(
                       child: SliderTheme(
@@ -208,10 +297,18 @@ class DesktopPlayerBar extends StatelessWidget {
                           ),
                         ),
                         child: Slider(
-                          value: controller.volume,
+                          value: controller.isMuted ? 0.0 : controller.volume,
                           onChanged: controller.setVolume,
                         ),
                       ),
+                    ),
+                    _CompactTransportIcon(
+                      tooltip: 'Fullscreen Player (F)',
+                      icon: Icons.fullscreen_rounded,
+                      color: item != null
+                          ? KaarbitTheme.textPrimary
+                          : KaarbitTheme.textMuted,
+                      onPressed: () => showExpandedPlayer(context, controller),
                     ),
                   ],
                 ),
@@ -222,6 +319,270 @@ class DesktopPlayerBar extends StatelessWidget {
       },
     );
   }
+}
+
+class _CompactTransportIcon extends StatelessWidget {
+  const _CompactTransportIcon({
+    required this.tooltip,
+    required this.icon,
+    required this.color,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final Color color;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 32,
+      height: 30,
+      child: IconButton(
+        tooltip: tooltip,
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        iconSize: 18,
+        color: color,
+        disabledColor: KaarbitTheme.textMuted.withValues(alpha: 0.38),
+        onPressed: onPressed,
+        icon: Icon(icon),
+      ),
+    );
+  }
+}
+
+Future<void> showEqualizerDialog(
+  BuildContext context,
+  PlaybackController controller,
+) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => Dialog(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              final eq = controller.equalizer;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Expanded(
+                        child: Text(
+                          '5-Band Equalizer',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Switch(
+                        value: eq.enabled,
+                        onChanged: (v) =>
+                            controller.setEqualizer(eq.copyWith(enabled: v)),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'Preset: ${eq.presetName}',
+                    style: const TextStyle(
+                      color: KaarbitTheme.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: EqualizerSettings.presets.entries.map((entry) {
+                      final active = eq.presetName == entry.key;
+                      return ChoiceChip(
+                        label: Text(entry.key, style: const TextStyle(fontSize: 12)),
+                        selected: active,
+                        selectedColor: KaarbitTheme.accent,
+                        onSelected: (_) {
+                          controller.setEqualizer(
+                            EqualizerSettings(
+                              enabled: eq.enabled,
+                              presetName: entry.key,
+                              bandGainsDb: List<double>.from(entry.value),
+                            ),
+                          );
+                        },
+                      );
+                    }).toList(growable: false),
+                  ),
+                  const Divider(height: 20),
+                  SizedBox(
+                    height: 190,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: List<Widget>.generate(5, (i) {
+                        final gain = eq.bandGainsDb[i];
+                        return Column(
+                          children: <Widget>[
+                            Text(
+                              '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(1)}',
+                              style: const TextStyle(
+                                color: KaarbitTheme.textMuted,
+                                fontSize: 11,
+                              ),
+                            ),
+                            Expanded(
+                              child: RotatedBox(
+                                quarterTurns: 3,
+                                child: Slider(
+                                  value: gain.clamp(-12.0, 12.0),
+                                  min: -12.0,
+                                  max: 12.0,
+                                  onChanged: (v) {
+                                    final next = List<double>.from(eq.bandGainsDb);
+                                    next[i] = v;
+                                    controller.setEqualizer(
+                                      eq.copyWith(
+                                        presetName: 'Custom',
+                                        bandGainsDb: next,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                            Text(
+                              EqualizerSettings.bandLabels[i],
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ],
+                        );
+                      }),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+Future<void> showQueueDialog(
+  BuildContext context,
+  PlaybackController controller,
+) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => Dialog(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420, maxHeight: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              final queue = controller.queue;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Expanded(
+                        child: Text(
+                          'Up Next Queue',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      if (queue.isNotEmpty)
+                        TextButton(
+                          onPressed: controller.clearQueue,
+                          child: const Text('Clear'),
+                        ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '${queue.length} track(s)  |  Shuffle: ${controller.shuffle ? 'On' : 'Off'}  |  Repeat: ${controller.repeatMode.name}',
+                    style: const TextStyle(
+                      color: KaarbitTheme.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const Divider(height: 16),
+                  Expanded(
+                    child: queue.isEmpty
+                        ? const Center(
+                            child: Text(
+                              'Queue is empty. Play an album or track from My Library.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: KaarbitTheme.textMuted),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: queue.length,
+                            itemBuilder: (context, idx) {
+                              final item = queue[idx];
+                              final isCur = idx == controller.queueIndex;
+                              return ListTile(
+                                dense: true,
+                                selected: isCur,
+                                title: Text(
+                                  '${(idx + 1).toString().padLeft(2, '0')}. ${item.title}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isCur
+                                        ? KaarbitTheme.ownedGreen
+                                        : KaarbitTheme.textPrimary,
+                                    fontWeight: isCur
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                                onTap: () => controller.jumpToQueueIndex(idx),
+                                trailing: isCur
+                                    ? const Icon(
+                                        Icons.graphic_eq_rounded,
+                                        size: 16,
+                                        color: KaarbitTheme.ownedGreen,
+                                      )
+                                    : IconButton(
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 16,
+                                        ),
+                                        onPressed: () =>
+                                            controller.removeFromQueue(idx),
+                                      ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class MobileMiniPlayer extends StatelessWidget {
@@ -292,7 +653,7 @@ class MobileMiniPlayer extends StatelessWidget {
                                   children: <Widget>[
                                     Expanded(
                                       child: Text(
-                                        item?.title ?? 'Ready to play',
+                                        item?.title ?? 'Nothing playing',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
@@ -311,7 +672,8 @@ class MobileMiniPlayer extends StatelessWidget {
                                 Text(
                                   controller.previewLimitReached
                                       ? 'Preview ended (${cap?.inSeconds ?? 30}s cap)'
-                                      : (item?.artist ?? 'Tap any track to listen'),
+                                      : (item?.artist ??
+                                          'Select a track in My Library'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -355,7 +717,7 @@ Future<void> showExpandedPlayer(
     builder: (ctx) => Dialog(
       insetPadding: const EdgeInsets.all(16),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
+        constraints: const BoxConstraints(maxWidth: 760),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: ListenableBuilder(
@@ -469,14 +831,26 @@ Future<void> showExpandedPlayer(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
                         IconButton(
+                          onPressed: controller.toggleShuffle,
+                          icon: Icon(
+                            Icons.shuffle_rounded,
+                            color: controller.shuffle
+                                ? KaarbitTheme.accentHover
+                                : KaarbitTheme.textMuted,
+                          ),
+                        ),
+                        IconButton(
                           iconSize: 28,
-                          onPressed:
-                              controller.hasPrevious ? controller.previous : null,
+                          onPressed: controller.hasPrevious
+                              ? controller.previous
+                              : null,
                           icon: const Icon(Icons.skip_previous_rounded),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 8),
                         FilledButton(
-                          onPressed: controller.togglePlayPause,
+                          onPressed: item == null
+                              ? null
+                              : controller.togglePlayPause,
                           style: FilledButton.styleFrom(
                             shape: const CircleBorder(),
                             padding: const EdgeInsets.all(14),
@@ -488,11 +862,28 @@ Future<void> showExpandedPlayer(
                             size: 28,
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          iconSize: 26,
+                          onPressed: item == null ? null : controller.stop,
+                          icon: const Icon(Icons.stop_rounded),
+                        ),
                         IconButton(
                           iconSize: 28,
-                          onPressed: controller.hasNext ? controller.next : null,
+                          onPressed:
+                              controller.hasNext ? controller.next : null,
                           icon: const Icon(Icons.skip_next_rounded),
+                        ),
+                        IconButton(
+                          onPressed: controller.cycleRepeatMode,
+                          icon: Icon(
+                            controller.repeatMode == PlaybackRepeatMode.one
+                                ? Icons.repeat_one_rounded
+                                : Icons.repeat_rounded,
+                            color: controller.repeatMode == PlaybackRepeatMode.off
+                                ? KaarbitTheme.textMuted
+                                : KaarbitTheme.accentHover,
+                          ),
                         ),
                       ],
                     ),
@@ -537,8 +928,10 @@ class _PreviewPill extends StatelessWidget {
 
 String _formatDuration(Duration d) {
   final totalSeconds = d.inSeconds < 0 ? 0 : d.inSeconds;
-  final minutes = totalSeconds ~/ 60;
+  final hours = totalSeconds ~/ 3600;
+  final minutes = (totalSeconds % 3600) ~/ 60;
   final seconds = totalSeconds % 60;
-  final secStr = seconds < 10 ? '0$seconds' : '$seconds';
-  return '$minutes:$secStr';
+  final secStr = seconds.toString().padLeft(2, '0');
+  final minStr = minutes.toString().padLeft(2, '0');
+  return hours > 0 ? '$hours:$minStr:$secStr' : '$minStr:$secStr';
 }

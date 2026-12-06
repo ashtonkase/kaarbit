@@ -1,150 +1,270 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/server_url_dialog.dart';
 
-class AccountScreen extends StatelessWidget {
+/// 1-to-1 mirror of `render_config_modal` ("Settings & Wallet") in `ui_shell.cpp`.
+class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key, required this.appState});
 
   final AppState appState;
 
   @override
+  State<AccountScreen> createState() => _AccountScreenState();
+}
+
+class _AccountScreenState extends State<AccountScreen> {
+  static const List<int> _tiersUsd = <int>[5, 10, 25, 50];
+  static const List<String> _tierLabels = <String>[
+    '\$5.00 (~NGN 8,000)',
+    '\$10.00 (~NGN 16,000)',
+    '\$25.00 (~NGN 40,000)',
+    '\$50.00 (~NGN 80,000)',
+  ];
+
+  late final TextEditingController _handleCtrl;
+  late final TextEditingController _downloadsDirCtrl;
+  late final TextEditingController _paystackEmailCtrl;
+  late final TextEditingController _devSecretCtrl;
+
+  int _tierIdx = 1;
+  bool _busy = false;
+  String? _feedback;
+  bool _feedbackIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _handleCtrl = TextEditingController(
+      text: widget.appState.session?.displayName ?? '',
+    );
+    _downloadsDirCtrl = TextEditingController(
+      text: widget.appState.downloadsDir,
+    );
+    _paystackEmailCtrl = TextEditingController(
+      text: widget.appState.session?.email ?? '',
+    );
+    _devSecretCtrl = TextEditingController(
+      text: widget.appState.devPaddleSecret,
+    );
+  }
+
+  @override
+  void dispose() {
+    _handleCtrl.dispose();
+    _downloadsDirCtrl.dispose();
+    _paystackEmailCtrl.dispose();
+    _devSecretCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _browseDownloadsDir() async {
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: 'Select Downloads Directory',
+    );
+    if (uri == null) return;
+    final picked = uri.scheme == 'file' ? uri.toFilePath() : uri.toString();
+    if (picked.isEmpty) return;
+    try {
+      await widget.appState.setDownloadsDir(picked);
+      setState(() {
+        _downloadsDirCtrl.text = picked;
+        _feedbackIsError = false;
+        _feedback = 'Downloads directory updated.';
+      });
+    } catch (e) {
+      setState(() {
+        _feedbackIsError = true;
+        _feedback = e.toString();
+      });
+    }
+  }
+
+  Future<void> _payWithPaystack() async {
+    await widget.appState.updateProfile(email: _paystackEmailCtrl.text.trim());
+    final tier = _tiersUsd[_tierIdx];
+    final url = widget.appState.api.paystackCheckoutUrl(
+      tierUsd: tier,
+      email: _paystackEmailCtrl.text.trim(),
+    );
+    final ok = await launchUrl(
+      Uri.parse(url),
+      mode: LaunchMode.externalApplication,
+    );
+    setState(() {
+      _feedbackIsError = !ok;
+      _feedback = ok
+          ? 'Opened Paystack checkout in browser (\$$tier.00). Wallet will refresh on payment.'
+          : 'Failed to open Paystack checkout: $url';
+    });
+  }
+
+  Future<void> _devTopup() async {
+    setState(() {
+      _busy = true;
+      _feedback = null;
+    });
+    try {
+      final newBal = await widget.appState.simulateDevTopup(
+        webhookSecret: _devSecretCtrl.text.trim(),
+        amountCents: 2000,
+      );
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = false;
+          _feedback =
+              'Wallet topped up +\$20.00 (Balance: ${KaarbitTheme.formatUsdCents(newBal)}).';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = true;
+          _feedback = e.toString();
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final session = appState.session;
-    final wallet = appState.walletBalance;
+    final state = widget.appState;
+    final session = state.session;
+    final wallet = state.walletBalance;
 
     return ListView(
       padding: const EdgeInsets.all(20),
       children: <Widget>[
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
+            constraints: const BoxConstraints(maxWidth: 740),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
+                // Account & Profile Card
                 Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: KaarbitTheme.card,
+                    color: KaarbitTheme.surface,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: KaarbitTheme.border),
                   ),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.asset(
-                          'assets/kaarbit-icon.png',
-                          width: 56,
-                          height: 56,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              session?.displayName ?? 'KAARBIT Member',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                              ),
+                      Row(
+                        children: <Widget>[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.asset(
+                              'assets/kaarbit-icon.png',
+                              width: 52,
+                              height: 52,
+                              fit: BoxFit.cover,
                             ),
-                            const SizedBox(height: 4),
-                            Row(
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Expanded(
-                                  child: Text(
-                                    session?.userId ?? '',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: KaarbitTheme.textMuted,
-                                      fontSize: 12,
-                                    ),
+                                const Text(
+                                  'Profile & Node Configuration',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
                                   ),
                                 ),
-                                if (session != null && session.userId.isNotEmpty)
-                                  IconButton(
-                                    tooltip: 'Copy Account UUID',
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: () {
-                                      Clipboard.setData(
-                                        ClipboardData(text: session.userId),
-                                      );
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Account UUID copied.'),
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: Text(
+                                        'User UUID: ${session?.userId ?? ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textMuted,
+                                          fontSize: 12,
                                         ),
-                                      );
-                                    },
-                                    icon: const Icon(Icons.copy_rounded, size: 15),
-                                  ),
+                                      ),
+                                    ),
+                                    if (session != null &&
+                                        session.userId.isNotEmpty)
+                                      IconButton(
+                                        tooltip: 'Copy User UUID',
+                                        visualDensity: VisualDensity.compact,
+                                        onPressed: () {
+                                          Clipboard.setData(
+                                            ClipboardData(text: session.userId),
+                                          );
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content:
+                                                  Text('Account UUID copied.'),
+                                            ),
+                                          );
+                                        },
+                                        icon: const Icon(
+                                          Icons.copy_rounded,
+                                          size: 15,
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ],
                             ),
-                          ],
-                        ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: state.signOut,
+                            icon: const Icon(Icons.logout_rounded, size: 16),
+                            label: const Text('Sign Out'),
+                          ),
+                        ],
                       ),
-                      OutlinedButton.icon(
-                        onPressed: appState.signOut,
-                        icon: const Icon(Icons.logout_rounded, size: 18),
-                        label: const Text('Sign Out'),
+                      const Divider(height: 24),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextField(
+                              controller: _handleCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Creator / Display Handle',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          ElevatedButton(
+                            onPressed: () async {
+                              await state.updateProfile(
+                                displayName: _handleCtrl.text.trim(),
+                              );
+                              setState(() {
+                                _feedbackIsError = false;
+                                _feedback = 'Display handle saved.';
+                              });
+                            },
+                            child: const Text('Save Handle'),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
-                if (wallet != null)
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: KaarbitTheme.card,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: KaarbitTheme.border),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        const Text(
-                          'Ledger Balances',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 24,
-                          runSpacing: 12,
-                          children: <Widget>[
-                            _BalanceStat(
-                              label: 'Wallet',
-                              value: wallet.formattedWalletBalance,
-                            ),
-                            _BalanceStat(
-                              label: 'Creator Payable',
-                              value: wallet.formattedSellerPayable,
-                            ),
-                            _BalanceStat(
-                              label: 'Relay Earnings',
-                              value: wallet.formattedRelayEarnings,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                if (wallet != null) const SizedBox(height: 16),
+
+                // Control Plane URL + Downloads Folder
                 Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: KaarbitTheme.card,
+                    color: KaarbitTheme.surface,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: KaarbitTheme.border),
                   ),
@@ -152,31 +272,30 @@ class AccountScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       const Text(
-                        'Control Plane Connection',
+                        'Control Plane & Storage',
                         style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        appState.api.baseUrl,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: KaarbitTheme.accentHover,
-                          fontSize: 13,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                      const SizedBox(height: 10),
+                      Row(
                         children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              state.api.baseUrl,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: KaarbitTheme.accentHover,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
                           OutlinedButton.icon(
                             onPressed: () {
                               Clipboard.setData(
-                                ClipboardData(text: appState.api.baseUrl),
+                                ClipboardData(text: state.api.baseUrl),
                               );
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
@@ -184,20 +303,193 @@ class AccountScreen extends StatelessWidget {
                                 ),
                               );
                             },
-                            icon: const Icon(Icons.copy_rounded, size: 16),
+                            icon: const Icon(Icons.copy_rounded, size: 15),
                             label: const Text('Copy URL'),
                           ),
+                          const SizedBox(width: 8),
                           ElevatedButton.icon(
                             onPressed: () => showServerUrlDialog(
                               context: context,
-                              currentUrl: appState.api.baseUrl,
-                              onSave: appState.setServerUrl,
+                              currentUrl: state.api.baseUrl,
+                              onSave: state.setServerUrl,
                             ),
-                            icon: const Icon(Icons.edit_rounded, size: 16),
+                            icon: const Icon(Icons.edit_rounded, size: 15),
                             label: const Text('Edit Server URL'),
                           ),
                         ],
                       ),
+                      const Divider(height: 24),
+                      const Text(
+                        'Downloads Directory',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _downloadsDirCtrl,
+                        onSubmitted: (v) => state.setDownloadsDir(v),
+                        decoration: const InputDecoration(
+                          hintText: 'Local downloads folder path',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: <Widget>[
+                          OutlinedButton(
+                            onPressed: _browseDownloadsDir,
+                            child: const Text('Browse...'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () async {
+                              final ok = await state.openDownloadsFolder();
+                              if (!ok && mounted) {
+                                setState(() {
+                                  _feedbackIsError = true;
+                                  _feedback = 'Unable to open downloads folder.';
+                                });
+                              }
+                            },
+                            child: const Text('Open Folder'),
+                          ),
+                          OutlinedButton(
+                            onPressed: () async {
+                              await state.resetDownloadsDir();
+                              setState(() {
+                                _downloadsDirCtrl.text = state.downloadsDir;
+                                _feedbackIsError = false;
+                                _feedback = 'Restored default downloads folder.';
+                              });
+                            },
+                            child: const Text('Reset Default'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Wallet Balance & Top-Up Card
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: KaarbitTheme.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: KaarbitTheme.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text(
+                        'Wallet & Top-Up',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 28,
+                        runSpacing: 12,
+                        children: <Widget>[
+                          _BalanceStat(
+                            label: 'Wallet Balance',
+                            value: wallet?.formattedWalletBalance ?? '\$0.00',
+                            color: KaarbitTheme.ownedGreen,
+                          ),
+                          _BalanceStat(
+                            label: 'Creator Payable',
+                            value: wallet?.formattedSellerPayable ?? '\$0.00',
+                          ),
+                          _BalanceStat(
+                            label: 'Relay Earnings',
+                            value: wallet?.formattedRelayEarnings ?? '\$0.00',
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 24),
+                      const Text(
+                        'Top Up via Paystack (Bank Transfer / USSD / Card)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: DropdownButtonFormField<int>(
+                              isExpanded: true,
+                              initialValue: _tierIdx,
+                              items: List<DropdownMenuItem<int>>.generate(
+                                _tierLabels.length,
+                                (i) => DropdownMenuItem<int>(
+                                  value: i,
+                                  child: Text(_tierLabels[i]),
+                                ),
+                              ),
+                              onChanged: (v) {
+                                if (v != null) setState(() => _tierIdx = v);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          ElevatedButton(
+                            onPressed: _payWithPaystack,
+                            child: const Text('Pay with Paystack'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _paystackEmailCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Receipt Email (optional)',
+                          hintText: 'you@example.com',
+                        ),
+                      ),
+                      const Divider(height: 24),
+                      const Text(
+                        'Local Dev Top-Up (Offline / Testing)',
+                        style: TextStyle(
+                          color: KaarbitTheme.textMuted,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextField(
+                              controller: _devSecretCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Dev Paddle Secret',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          OutlinedButton(
+                            onPressed: _busy ? null : _devTopup,
+                            child: Text(
+                              _busy ? 'Crediting...' : 'Dev Top-Up +\$20.00',
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_feedback != null) ...<Widget>[
+                        const SizedBox(height: 12),
+                        Text(
+                          _feedback!,
+                          style: TextStyle(
+                            color: _feedbackIsError
+                                ? KaarbitTheme.dangerRed
+                                : KaarbitTheme.ownedGreen,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -211,10 +503,15 @@ class AccountScreen extends StatelessWidget {
 }
 
 class _BalanceStat extends StatelessWidget {
-  const _BalanceStat({required this.label, required this.value});
+  const _BalanceStat({
+    required this.label,
+    required this.value,
+    this.color,
+  });
 
   final String label;
   final String value;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -228,8 +525,8 @@ class _BalanceStat extends StatelessWidget {
         const SizedBox(height: 2),
         Text(
           value,
-          style: const TextStyle(
-            color: KaarbitTheme.textPrimary,
+          style: TextStyle(
+            color: color ?? KaarbitTheme.textPrimary,
             fontSize: 18,
             fontWeight: FontWeight.w800,
           ),

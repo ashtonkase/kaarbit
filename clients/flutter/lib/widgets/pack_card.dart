@@ -14,6 +14,7 @@ class PackCard extends StatelessWidget {
     required this.onPlayPreview,
     required this.onOpenCheckout,
     required this.checkoutUrl,
+    this.onTap,
   });
 
   final PackItem pack;
@@ -21,19 +22,23 @@ class PackCard extends StatelessWidget {
   final VoidCallback onPlayPreview;
   final VoidCallback onOpenCheckout;
   final String checkoutUrl;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: KaarbitTheme.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: KaarbitTheme.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: KaarbitTheme.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: KaarbitTheme.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
@@ -233,6 +238,7 @@ class PackCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

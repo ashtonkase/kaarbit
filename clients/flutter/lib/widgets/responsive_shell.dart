@@ -1,8 +1,9 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
+import 'detail_drawer.dart';
 import 'notice_banner.dart';
 import 'notifications_panel.dart';
 import 'player_bar.dart';
@@ -54,33 +55,39 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
     final state = widget.appState;
     return Scaffold(
       backgroundColor: KaarbitTheme.canvas,
-      body: Column(
+      body: Stack(
         children: <Widget>[
-          Expanded(
-            child: Row(
-              children: <Widget>[
-                _DesktopSidebar(appState: state),
-                Expanded(
-                  child: Column(
-                    children: <Widget>[
-                      _DesktopTopBar(
-                        appState: state,
-                        searchController: _searchController,
-                        onEditServer: () => _openServerDialog(context),
-                        onOpenNotifications: () => _openNotifications(context),
+          Column(
+            children: <Widget>[
+              Expanded(
+                child: Row(
+                  children: <Widget>[
+                    _KaarbitSidebar(appState: state),
+                    Expanded(
+                      child: Column(
+                        children: <Widget>[
+                          _DesktopTopBar(
+                            appState: state,
+                            searchController: _searchController,
+                            onEditServer: () => _openServerDialog(context),
+                            onOpenNotifications: () =>
+                                _openNotifications(context),
+                          ),
+                          NoticeBanner(
+                            notices: state.visibleNotices,
+                            onDismiss: state.noticeStore.dismissNotice,
+                          ),
+                          Expanded(child: widget.body),
+                        ],
                       ),
-                      NoticeBanner(
-                        notices: state.visibleNotices,
-                        onDismiss: state.noticeStore.dismissNotice,
-                      ),
-                      Expanded(child: widget.body),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              DesktopPlayerBar(controller: state.playback),
+            ],
           ),
-          DesktopPlayerBar(controller: state.playback),
+          DetailInspectorDrawer(appState: state),
         ],
       ),
     );
@@ -88,31 +95,53 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
 
   Widget _buildMobileShell(BuildContext context) {
     final state = widget.appState;
+    final mobileNavTabs = <NavTab>[
+      NavTab.discover,
+      NavTab.series,
+      NavTab.library,
+      NavTab.settings,
+    ];
+    final selectedIdx = mobileNavTabs.indexOf(state.currentTab);
+
     return Scaffold(
       backgroundColor: KaarbitTheme.canvas,
+      drawer: Drawer(
+        width: 260,
+        backgroundColor: KaarbitTheme.surface,
+        child: SafeArea(
+          child: _KaarbitSidebar(
+            appState: state,
+            onAfterSelect: () => Navigator.of(context).pop(),
+          ),
+        ),
+      ),
       appBar: AppBar(
-        titleSpacing: 12,
+        titleSpacing: 4,
         title: Row(
           children: <Widget>[
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: Image.asset(
                 'assets/kaarbit-icon.png',
-                width: 30,
-                height: 30,
+                width: 28,
+                height: 28,
                 fit: BoxFit.cover,
               ),
             ),
-            const SizedBox(width: 8),
-            const Text(
-              'KAARBIT',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                letterSpacing: 0.8,
-                fontSize: 17,
+            const SizedBox(width: 6),
+            const Flexible(
+              child: Text(
+                'KAARBIT',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.6,
+                  fontSize: 16,
+                ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             _OnlinePill(isOnline: state.isOnline, compact: true),
           ],
         ),
@@ -128,19 +157,24 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
           ),
         ],
       ),
-      body: Column(
+      body: Stack(
         children: <Widget>[
-          NoticeBanner(
-            notices: state.visibleNotices,
-            onDismiss: state.noticeStore.dismissNotice,
+          Column(
+            children: <Widget>[
+              NoticeBanner(
+                notices: state.visibleNotices,
+                onDismiss: state.noticeStore.dismissNotice,
+              ),
+              Expanded(child: widget.body),
+              MobileMiniPlayer(controller: state.playback),
+            ],
           ),
-          Expanded(child: widget.body),
-          MobileMiniPlayer(controller: state.playback),
+          DetailInspectorDrawer(appState: state),
         ],
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: state.currentTab.index,
-        onDestinationSelected: (idx) => state.setTab(NavTab.values[idx]),
+        selectedIndex: selectedIdx >= 0 ? selectedIdx : 0,
+        onDestinationSelected: (idx) => state.setTab(mobileNavTabs[idx]),
         destinations: const <NavigationDestination>[
           NavigationDestination(
             icon: Icon(Icons.explore_outlined),
@@ -155,12 +189,12 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
           NavigationDestination(
             icon: Icon(Icons.library_music_outlined),
             selectedIcon: Icon(Icons.library_music_rounded),
-            label: 'Library',
+            label: 'My Library',
           ),
           NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded),
-            label: 'Account',
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings_rounded),
+            label: 'Settings',
           ),
         ],
       ),
@@ -176,37 +210,65 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
   }
 
   void _openNotifications(BuildContext context) {
+    widget.appState.refreshNotifications();
     showNotificationsPanel(
       context: context,
       notifications: widget.appState.notifications,
       onMarkAllRead: () => widget.appState.markNotificationsRead(),
       onMarkOneRead: (id) =>
           widget.appState.markNotificationsRead(notificationId: id),
+      onInspectDrop: (n) {
+        widget.appState.setTab(NavTab.discover);
+        widget.appState.inspectPackById(n.packId);
+      },
     );
   }
 }
 
-class _DesktopSidebar extends StatelessWidget {
-  const _DesktopSidebar({required this.appState});
+/// Exact 260px Left Sidebar mirroring `render_sidebar` in `ui_shell.cpp`:
+/// - Brand Header (`48x48` icon + bold `KAARBIT` + `ONLINE`/`OFFLINE` badge)
+/// - MAIN: `Discover`, `Series` (count badge), `My Library` (count badge)
+/// - CREATOR: `Publish Pack` (green live dot), `Manage Series`, `Payouts`
+/// - NODE: `Relay Mode` (amber dot), `Watermark Check`
+/// - Footer: `WALLET BALANCE` card (real USD balance, username, `Copy ID`) + `Settings & Wallet`
+class _KaarbitSidebar extends StatelessWidget {
+  const _KaarbitSidebar({
+    required this.appState,
+    this.onAfterSelect,
+  });
 
   final AppState appState;
+  final VoidCallback? onAfterSelect;
+
+  void _select(NavTab tab) {
+    appState.setTab(tab);
+    onAfterSelect?.call();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final seriesCount = appState.seriesList.length;
+    final libCount = appState.liveLibraryCount;
+    final wallet = appState.walletBalance;
+    final balanceText = wallet?.formattedWalletBalance ?? '\$0.00';
+    final username = appState.session?.displayName ?? 'KAARBIT Member';
+    final userId = appState.session?.userId ?? '';
+
     return Container(
       width: 260,
       decoration: const BoxDecoration(
         color: KaarbitTheme.surface,
         border: Border(right: BorderSide(color: KaarbitTheme.border)),
       ),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          // Brand Header
           Row(
             children: <Widget>[
               ClipRRect(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(10),
                 child: Image.asset(
                   'assets/kaarbit-icon.png',
                   width: 48,
@@ -225,7 +287,7 @@ class _DesktopSidebar extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: KaarbitTheme.textPrimary,
-                        fontSize: 20,
+                        fontSize: 21,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.0,
                       ),
@@ -237,35 +299,97 @@ class _DesktopSidebar extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 24),
-          _SidebarNavTile(
-            icon: Icons.explore_rounded,
-            label: 'Discover',
-            selected: appState.currentTab == NavTab.discover,
-            onTap: () => appState.setTab(NavTab.discover),
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+
+          // Scrollable Nav Groups (MAIN / CREATOR / NODE)
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const _SidebarSectionLabel('MAIN'),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.storefront_rounded,
+                    label: 'Discover',
+                    selected: appState.currentTab == NavTab.discover,
+                    onTap: () => _select(NavTab.discover),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.video_library_rounded,
+                    label: 'Series',
+                    rightBadge: seriesCount > 0 ? '$seriesCount' : null,
+                    selected: appState.currentTab == NavTab.series,
+                    onTap: () => _select(NavTab.series),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.library_music_rounded,
+                    label: 'My Library',
+                    rightBadge: libCount > 0 ? '$libCount' : null,
+                    selected: appState.currentTab == NavTab.library,
+                    onTap: () => _select(NavTab.library),
+                  ),
+                  const SizedBox(height: 10),
+                  const Divider(height: 1),
+                  const SizedBox(height: 10),
+
+                  const _SidebarSectionLabel('CREATOR'),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.cloud_upload_rounded,
+                    label: 'Publish Pack',
+                    statusDotColor:
+                        appState.isStoreOpen ? KaarbitTheme.ownedGreen : null,
+                    selected: appState.currentTab == NavTab.publishPack,
+                    onTap: () => _select(NavTab.publishPack),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.subscriptions_rounded,
+                    label: 'Manage Series',
+                    selected: appState.currentTab == NavTab.manageSeries,
+                    onTap: () => _select(NavTab.manageSeries),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.receipt_long_rounded,
+                    label: 'Payouts',
+                    selected: appState.currentTab == NavTab.payouts,
+                    onTap: () => _select(NavTab.payouts),
+                  ),
+                  const SizedBox(height: 10),
+                  const Divider(height: 1),
+                  const SizedBox(height: 10),
+
+                  const _SidebarSectionLabel('NODE'),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.hub_rounded,
+                    label: 'Relay Mode',
+                    statusDotColor: appState.relayStats.enabled
+                        ? KaarbitTheme.warningAmber
+                        : null,
+                    selected: appState.currentTab == NavTab.relay,
+                    onTap: () => _select(NavTab.relay),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
+                    icon: Icons.verified_user_rounded,
+                    label: 'Watermark Check',
+                    selected: appState.currentTab == NavTab.watermarkCheck,
+                    onTap: () => _select(NavTab.watermarkCheck),
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 6),
-          _SidebarNavTile(
-            icon: Icons.video_library_rounded,
-            label: 'Series',
-            selected: appState.currentTab == NavTab.series,
-            onTap: () => appState.setTab(NavTab.series),
-          ),
-          const SizedBox(height: 6),
-          _SidebarNavTile(
-            icon: Icons.library_music_rounded,
-            label: 'My Library',
-            selected: appState.currentTab == NavTab.library,
-            onTap: () => appState.setTab(NavTab.library),
-          ),
-          const SizedBox(height: 6),
-          _SidebarNavTile(
-            icon: Icons.person_rounded,
-            label: 'Account',
-            selected: appState.currentTab == NavTab.account,
-            onTap: () => appState.setTab(NavTab.account),
-          ),
-          const Spacer(),
+
+          const SizedBox(height: 10),
+          // Sidebar Footer: WALLET BALANCE card
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -277,24 +401,100 @@ class _DesktopSidebar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 const Text(
-                  'Signed in as',
-                  style: TextStyle(color: KaarbitTheme.textMuted, fontSize: 11),
+                  'WALLET BALANCE',
+                  style: TextStyle(
+                    color: KaarbitTheme.textMuted,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 2),
                 Text(
-                  appState.session?.displayName ?? 'Guest',
+                  balanceText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: KaarbitTheme.textPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
+                    color: KaarbitTheme.ownedGreen,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
                   ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        username,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: KaarbitTheme.textMuted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      height: 24,
+                      child: OutlinedButton(
+                        onPressed: userId.isEmpty
+                            ? null
+                            : () {
+                                Clipboard.setData(ClipboardData(text: userId));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('User ID copied.'),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 24),
+                          side: const BorderSide(color: KaarbitTheme.border),
+                        ),
+                        child: const Text(
+                          'Copy ID',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
+          const SizedBox(height: 8),
+          _SidebarNavTile(
+            icon: Icons.settings_rounded,
+            label: 'Settings & Wallet',
+            selected: appState.currentTab == NavTab.settings,
+            onTap: () => _select(NavTab.settings),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _SidebarSectionLabel extends StatelessWidget {
+  const _SidebarSectionLabel(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: Text(
+        title,
+        style: const TextStyle(
+          color: KaarbitTheme.textMuted,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.8,
+        ),
       ),
     );
   }
@@ -306,43 +506,35 @@ class _SidebarNavTile extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.rightBadge,
+    this.statusDotColor,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final String? rightBadge;
+  final Color? statusDotColor;
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected
-          ? KaarbitTheme.accent.withValues(alpha: 0.18)
-          : Colors.transparent,
+      color: selected ? KaarbitTheme.accent : Colors.transparent,
       borderRadius: BorderRadius.circular(10),
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected
-                  ? KaarbitTheme.accentHover.withValues(alpha: 0.5)
-                  : Colors.transparent,
-            ),
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Row(
             children: <Widget>[
               Icon(
                 icon,
-                size: 20,
-                color: selected
-                    ? KaarbitTheme.accentHover
-                    : KaarbitTheme.textMuted,
+                size: 18,
+                color: selected ? Colors.white : KaarbitTheme.textMuted,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   label,
@@ -350,13 +542,43 @@ class _SidebarNavTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: selected
-                        ? KaarbitTheme.textPrimary
+                        ? Colors.white
                         : KaarbitTheme.textMuted,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    fontSize: 14,
+                    fontSize: 13.5,
                   ),
                 ),
               ),
+              if (statusDotColor != null)
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: statusDotColor,
+                    shape: BoxShape.circle,
+                  ),
+                )
+              else if (rightBadge != null && rightBadge!.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? Colors.white.withValues(alpha: 0.22)
+                        : KaarbitTheme.card,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    rightBadge!,
+                    style: TextStyle(
+                      color: selected ? Colors.white : KaarbitTheme.textMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -378,11 +600,25 @@ class _DesktopTopBar extends StatelessWidget {
   final VoidCallback onEditServer;
   final VoidCallback onOpenNotifications;
 
+  String _displayHost(String raw) {
+    var s = raw.trim();
+    if (s.startsWith('https://')) s = s.substring(8);
+    if (s.startsWith('http://')) s = s.substring(7);
+    while (s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s.isEmpty ? 'Not connected' : s;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final username = appState.session?.displayName ?? 'Account';
+    final accountLabel =
+        appState.isStoreOpen ? '$username [LIVE]' : username;
+
     return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      height: 60,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: const BoxDecoration(
         color: KaarbitTheme.surface,
         border: Border(bottom: BorderSide(color: KaarbitTheme.border)),
@@ -392,12 +628,17 @@ class _DesktopTopBar extends StatelessWidget {
           Expanded(
             flex: 3,
             child: SizedBox(
-              height: 40,
+              height: 38,
               child: TextField(
                 controller: searchController,
                 onSubmitted: appState.setSearchQuery,
+                onChanged: (v) {
+                  if (v.isEmpty && appState.searchQuery.isNotEmpty) {
+                    appState.setSearchQuery('');
+                  }
+                },
                 decoration: InputDecoration(
-                  hintText: 'Search tracks, movies, creators, tags...',
+                  hintText: 'Search packs, series, creators, or tags...',
                   prefixIcon: const Icon(Icons.search_rounded, size: 18),
                   suffixIcon: searchController.text.isNotEmpty
                       ? IconButton(
@@ -413,11 +654,12 @@ class _DesktopTopBar extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
+          // Server URL Pill with status dot + Copy + Edit
           Flexible(
             flex: 2,
             child: Container(
-              height: 40,
+              height: 38,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
                 color: KaarbitTheme.card,
@@ -427,48 +669,67 @@ class _DesktopTopBar extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  const Icon(
-                    Icons.dns_rounded,
-                    size: 16,
-                    color: KaarbitTheme.textMuted,
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: appState.isOnline
+                          ? KaarbitTheme.ownedGreen
+                          : KaarbitTheme.dangerRed,
+                      shape: BoxShape.circle,
+                    ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      appState.api.baseUrl,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: KaarbitTheme.textPrimary,
-                        fontSize: 12,
+                    child: Tooltip(
+                      message:
+                          'Server API URL: ${appState.api.baseUrl}\nStatus: ${appState.isOnline ? 'Connected' : 'Offline'}',
+                      child: Text(
+                        _displayHost(appState.api.baseUrl),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: KaarbitTheme.textPrimary,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                   ),
-                  TextButton(
-                    onPressed: () {
-                      Clipboard.setData(
-                        ClipboardData(text: appState.api.baseUrl),
-                      );
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Server URL copied.'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
-                    },
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 28),
+                  const SizedBox(width: 4),
+                  SizedBox(
+                    height: 26,
+                    child: OutlinedButton(
+                      onPressed: () {
+                        Clipboard.setData(
+                          ClipboardData(text: appState.api.baseUrl),
+                        );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Server URL copied: ${appState.api.baseUrl}',
+                            ),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 26),
+                      ),
+                      child: const Text('Copy', style: TextStyle(fontSize: 11)),
                     ),
-                    child: const Text('Copy', style: TextStyle(fontSize: 12)),
                   ),
-                  TextButton(
-                    onPressed: onEditServer,
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 28),
+                  const SizedBox(width: 4),
+                  SizedBox(
+                    height: 26,
+                    child: OutlinedButton(
+                      onPressed: onEditServer,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 26),
+                      ),
+                      child: const Text('Edit', style: TextStyle(fontSize: 11)),
                     ),
-                    child: const Text('Edit', style: TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
@@ -480,61 +741,75 @@ class _DesktopTopBar extends StatelessWidget {
             onPressed: onOpenNotifications,
           ),
           const SizedBox(width: 8),
-          ActionChip(
-            avatar: const CircleAvatar(
-              backgroundColor: KaarbitTheme.accent,
-              child: Icon(Icons.person_rounded, size: 15, color: Colors.white),
-            ),
-            label: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 120),
-              child: Text(
-                appState.session?.displayName ?? 'Account',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+          PopupMenuButton<String>(
+            tooltip: 'Account & Store Status',
+            onSelected: (val) {
+              if (val == 'settings') {
+                appState.setTab(NavTab.settings);
+              } else if (val == 'logout') {
+                appState.signOut();
+              }
+            },
+            itemBuilder: (_) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'settings',
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.settings_rounded, size: 16),
+                    SizedBox(width: 8),
+                    Text('Settings & Wallet'),
+                  ],
+                ),
               ),
-            ),
-            onPressed: () => appState.setTab(NavTab.account),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _OnlinePill extends StatelessWidget {
-  const _OnlinePill({required this.isOnline, this.compact = false});
-
-  final bool isOnline;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = isOnline ? KaarbitTheme.ownedGreen : KaarbitTheme.warningAmber;
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 6 : 8,
-        vertical: 2,
-      ),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 5),
-          Text(
-            isOnline ? 'Online' : 'Offline',
-            style: TextStyle(
-              color: color,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
+              PopupMenuItem<String>(
+                value: 'logout',
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.logout_rounded, size: 16),
+                    SizedBox(width: 8),
+                    Text('Sign Out'),
+                  ],
+                ),
+              ),
+            ],
+            child: Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: KaarbitTheme.card,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: appState.isStoreOpen
+                      ? KaarbitTheme.ownedGreen.withValues(alpha: 0.65)
+                      : KaarbitTheme.border,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.person_rounded,
+                    size: 16,
+                    color: appState.isStoreOpen
+                        ? KaarbitTheme.ownedGreen
+                        : KaarbitTheme.accentHover,
+                  ),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 140),
+                    child: Text(
+                      accountLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: KaarbitTheme.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -558,31 +833,86 @@ class _NotificationBellButton extends StatelessWidget {
       clipBehavior: Clip.none,
       children: <Widget>[
         IconButton(
-          tooltip: 'Drop Notifications',
-          icon: const Icon(Icons.notifications_none_rounded),
+          tooltip: 'Drop Notifications ($unreadCount unread)',
           onPressed: onPressed,
+          icon: Icon(
+            unreadCount > 0
+                ? Icons.notifications_active_rounded
+                : Icons.notifications_none_rounded,
+          ),
         ),
         if (unreadCount > 0)
           Positioned(
             right: 6,
             top: 6,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              decoration: BoxDecoration(
-                color: KaarbitTheme.accent,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                unreadCount > 99 ? '99+' : '$unreadCount',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: KaarbitTheme.accent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  unreadCount > 99 ? '99+' : '$unreadCount',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
           ),
       ],
+    );
+  }
+}
+
+class _OnlinePill extends StatelessWidget {
+  const _OnlinePill({
+    required this.isOnline,
+    this.compact = false,
+  });
+
+  final bool isOnline;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isOnline ? KaarbitTheme.ownedGreen : KaarbitTheme.dangerRed;
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 6 : 8,
+        vertical: 2,
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            isOnline ? 'ONLINE' : 'OFFLINE',
+            style: TextStyle(
+              color: color,
+              fontSize: compact ? 9 : 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

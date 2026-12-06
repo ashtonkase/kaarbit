@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/auth_session.dart';
 import '../models/drop_notification.dart';
+import '../models/ledger_models.dart';
 import '../models/library_item.dart';
 import '../models/network_notice.dart';
 import '../models/pack_item.dart';
@@ -150,6 +151,99 @@ class RatingResult {
       reputationTag: (rep['reputation_tag'] as String?) ?? 'New Seller',
       avgRating: (rep['avg_rating'] as num?)?.toDouble() ?? 0.0,
       ratingCount: (rep['rating_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class PublishPackResult {
+  const PublishPackResult({
+    required this.status,
+    required this.packId,
+    required this.mediaType,
+    required this.isTrailer,
+    required this.trailerPackId,
+    required this.tags,
+    required this.seriesId,
+    required this.episodeNumber,
+    required this.notificationsSent,
+  });
+
+  final String status;
+  final String packId;
+  final String mediaType;
+  final bool isTrailer;
+  final String trailerPackId;
+  final List<String> tags;
+  final String seriesId;
+  final int episodeNumber;
+  final int notificationsSent;
+
+  factory PublishPackResult.fromJson(Map<String, dynamic> json) {
+    final rawTags = json['tags'];
+    return PublishPackResult(
+      status: (json['status'] as String?) ?? 'published',
+      packId: (json['pack_id'] as String?) ?? '',
+      mediaType: (json['media_type'] as String?) ?? 'MUSIC',
+      isTrailer: json['is_trailer'] == true,
+      trailerPackId: (json['trailer_pack_id'] as String?) ?? '',
+      tags: rawTags is List
+          ? rawTags.whereType<String>().toList(growable: false)
+          : const <String>[],
+      seriesId: (json['series_id'] as String?) ?? '',
+      episodeNumber: (json['episode_number'] as num?)?.toInt() ?? 0,
+      notificationsSent: (json['notifications_sent'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class BuyPackResult {
+  const BuyPackResult({
+    required this.receiptToken,
+    required this.buyerBalanceCents,
+    required this.sellerPayableCents,
+    required this.platformFeeCents,
+  });
+
+  final SignedReceipt receiptToken;
+  final int buyerBalanceCents;
+  final int sellerPayableCents;
+  final int platformFeeCents;
+
+  factory BuyPackResult.fromJson(Map<String, dynamic> json) {
+    final rawReceipt = json['receipt_token'] is Map<String, dynamic>
+        ? json['receipt_token'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return BuyPackResult(
+      receiptToken: SignedReceipt.fromJson(rawReceipt),
+      buyerBalanceCents: (json['buyer_balance_cents'] as num?)?.toInt() ?? 0,
+      sellerPayableCents: (json['seller_payable_cents'] as num?)?.toInt() ?? 0,
+      platformFeeCents: (json['platform_fee_cents'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class RedownloadPackResult {
+  const RedownloadPackResult({
+    required this.receiptToken,
+    required this.downloadCount,
+    required this.feeCents,
+    required this.buyerBalanceCents,
+  });
+
+  final SignedReceipt receiptToken;
+  final int downloadCount;
+  final int feeCents;
+  final int buyerBalanceCents;
+
+  factory RedownloadPackResult.fromJson(Map<String, dynamic> json) {
+    final rawReceipt = json['receipt_token'] is Map<String, dynamic>
+        ? json['receipt_token'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return RedownloadPackResult(
+      receiptToken: SignedReceipt.fromJson(rawReceipt),
+      downloadCount: (json['download_count'] as num?)?.toInt() ?? 1,
+      feeCents: (json['fee_cents'] as num?)?.toInt() ?? 0,
+      buyerBalanceCents: (json['buyer_balance_cents'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -611,6 +705,365 @@ class ApiClient {
       return 'https://store.kaarbit.ng/?pack=${Uri.encodeComponent(packId)}';
     }
     return '$_baseUrl/store?pack=${Uri.encodeComponent(packId)}';
+  }
+
+  /// Exact share URL mirrored from `ui_shell.cpp`: `https://store.kaarbit.ng/?pack=<id>`.
+  String packShareUrl(String packId) =>
+      'https://store.kaarbit.ng/?pack=${Uri.encodeComponent(packId)}';
+
+  /// Exact share URL mirrored from `ui_shell.cpp`: `https://store.kaarbit.ng/?series=<id>`.
+  String seriesShareUrl(String seriesId) =>
+      'https://store.kaarbit.ng/?series=${Uri.encodeComponent(seriesId)}';
+
+  /// `POST /packs/publish` — mirrors `ControlPlaneClient::publish_pack`
+  Future<PublishPackResult> publishPack({
+    required String packId,
+    required String title,
+    required String artist,
+    required String mediaType,
+    required int priceCents,
+    required List<String> tags,
+    bool isTrailer = false,
+    String trailerPackId = '',
+    String coverArtB64 = '',
+    bool hasInlineTrailer = false,
+    String trailerTitle = '',
+    String seriesId = '',
+    int episodeNumber = 0,
+  }) async {
+    final uid = _requireUserId();
+    final data = await _postJson('/packs/publish', <String, dynamic>{
+      'pack_id': packId,
+      'seller_id': uid,
+      'title': title,
+      'artist': artist,
+      'media_type': mediaType.toUpperCase(),
+      'is_trailer': isTrailer,
+      'trailer_pack_id': trailerPackId,
+      'price_cents': priceCents,
+      'cover_art_b64': coverArtB64,
+      'has_inline_trailer': hasInlineTrailer,
+      'trailer_title': trailerTitle,
+      'tags': tags,
+      'series_id': seriesId,
+      'episode_number': episodeNumber,
+    });
+    return PublishPackResult.fromJson(data);
+  }
+
+  /// `POST /series` — mirrors `ControlPlaneClient::create_series`
+  Future<SeriesItem> createSeries({
+    required String title,
+    String description = '',
+    String coverUrl = '',
+    String mediaType = 'MUSIC',
+  }) async {
+    final uid = _requireUserId();
+    final data = await _postJson('/series', <String, dynamic>{
+      'creator_id': uid,
+      'title': title,
+      'description': description,
+      'cover_url': coverUrl,
+      'media_type': mediaType.toUpperCase(),
+    });
+    final rawSeries = data['series'] is Map<String, dynamic>
+        ? data['series'] as Map<String, dynamic>
+        : data;
+    return SeriesItem.fromJson(rawSeries);
+  }
+
+  /// `GET /stores/online` — mirrors `ControlPlaneClient::fetch_online_stores`
+  Future<List<OnlineStoreEntry>> fetchOnlineStores({
+    String? mediaType,
+    String? query,
+    String? sort,
+    bool trustedOnly = false,
+    List<String> tags = const <String>[],
+  }) async {
+    final params = <String, dynamic>{};
+    if (mediaType != null && mediaType.isNotEmpty && mediaType != 'ALL') {
+      params['media_type'] = mediaType;
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      params['q'] = query.trim();
+    }
+    if (sort != null && sort.isNotEmpty) {
+      params['sort'] = sort;
+    }
+    if (trustedOnly) {
+      params['trusted_only'] = '1';
+    }
+    if (currentUserId.isNotEmpty) {
+      params['buyer_id'] = currentUserId;
+    }
+    if (tags.isNotEmpty) {
+      params['tag'] = tags;
+    }
+    final uri = _buildUri('/stores/online', params);
+    final data = await _getJson(uri);
+    final rawStores = data['stores'];
+    if (rawStores is! List) return const <OnlineStoreEntry>[];
+    return rawStores
+        .whereType<Map<String, dynamic>>()
+        .map(OnlineStoreEntry.fromJson)
+        .toList(growable: false);
+  }
+
+  /// `GET /seller/sales?seller_id=<uuid>`
+  Future<SellerSalesData> fetchSellerSales() async {
+    final uid = _requireUserId();
+    final uri = _buildUri('/seller/sales', <String, dynamic>{'seller_id': uid});
+    final data = await _getJson(uri);
+    return SellerSalesData.fromJson(data);
+  }
+
+  /// `GET /buyer/invoices?buyer_id=<uuid>`
+  Future<BuyerInvoicesData> fetchBuyerInvoices() async {
+    final uid = _requireUserId();
+    final uri = _buildUri('/buyer/invoices', <String, dynamic>{'buyer_id': uid});
+    final data = await _getJson(uri);
+    return BuyerInvoicesData.fromJson(data);
+  }
+
+  /// `POST /buy`
+  Future<BuyPackResult> buyPack({
+    required String sellerId,
+    required String packId,
+    required int amountCents,
+    String packTitle = '',
+    String fxRateNgn = '1600.0000',
+  }) async {
+    final uid = _requireUserId();
+    final data = await _postJson('/buy', <String, dynamic>{
+      'buyer_id': uid,
+      'seller_id': sellerId,
+      'pack_id': packId,
+      'amount_cents': amountCents,
+      'fx_rate_ngn': fxRateNgn,
+      if (packTitle.isNotEmpty) 'pack_title': packTitle,
+    });
+    return BuyPackResult.fromJson(data);
+  }
+
+  /// `POST /redownload`
+  Future<RedownloadPackResult> redownloadPack({
+    required String packId,
+    String fxRateNgn = '1600.0000',
+  }) async {
+    final uid = _requireUserId();
+    final data = await _postJson('/redownload', <String, dynamic>{
+      'buyer_id': uid,
+      'pack_id': packId,
+      'fx_rate_ngn': fxRateNgn,
+    });
+    return RedownloadPackResult.fromJson(data);
+  }
+
+  /// `POST /reports`
+  Future<String> submitAbuseReport({
+    required String targetUserId,
+    required String packId,
+    required String receiptId,
+    required String category,
+    required String details,
+  }) async {
+    final uid = _requireUserId();
+    final data = await _postJson('/reports', <String, dynamic>{
+      'reporter_id': uid,
+      'target_user_id': targetUserId,
+      'pack_id': packId,
+      'receipt_id': receiptId,
+      'category': category,
+      'details': details,
+    });
+    return (data['report_id'] as String?) ?? '';
+  }
+
+  /// `POST /webhook/paddle` with genuine HMAC-SHA256 `Paddle-Signature`
+  /// (exact mirror of `ControlPlaneClient::simulate_paddle_topup`).
+  Future<int> simulatePaddleTopup({
+    required String webhookSecret,
+    required int amountCents,
+    String fxRateNgn = '1600.0000',
+  }) async {
+    final uid = _requireUserId();
+    final eventId = 'evt_flutter_${generateUuidV4()}';
+    final bodyJson = jsonEncode(<String, dynamic>{
+      'event_id': eventId,
+      'event_type': 'transaction.completed',
+      'buyer_id': uid,
+      'amount_cents': amountCents,
+      'fx_rate_ngn': fxRateNgn,
+    });
+    final ts = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+    final sig = _computePaddleSignature(webhookSecret, ts, bodyJson);
+
+    final headers = Map<String, String>.from(authHeaders);
+    headers['Paddle-Signature'] = sig;
+
+    try {
+      final res = await _http
+          .post(
+            Uri.parse('$_baseUrl/webhook/paddle'),
+            headers: headers,
+            body: bodyJson,
+          )
+          .timeout(_timeout);
+      final parsed = _decodeResponse(res);
+      return (parsed['balance_cents'] as num?)?.toInt() ?? 0;
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException('Network error: $e');
+    }
+  }
+
+  Future<AuthSession?> updateProfile({
+    String? displayName,
+    String? email,
+  }) async {
+    final current = _session;
+    if (current == null) return null;
+    final updated = AuthSession(
+      token: current.token,
+      userId: current.userId,
+      displayName: (displayName != null && displayName.trim().isNotEmpty)
+          ? displayName.trim()
+          : current.displayName,
+      email: email != null ? email.trim() : current.email,
+      isLocalProfile: current.isLocalProfile,
+    );
+    await _persistSession(updated);
+    return updated;
+  }
+
+  static String _computePaddleSignature(String secret, String ts, String body) {
+    final signedPayload = utf8.encode('$ts:$body');
+    final key = utf8.encode(secret);
+    final mac = _hmacSha256(key, signedPayload);
+    final hex = mac.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return 'ts=$ts;h1=$hex';
+  }
+
+  static Uint8List _hmacSha256(List<int> key, List<int> message) {
+    const blockSize = 64;
+    var k = key.length > blockSize ? _sha256(key) : Uint8List.fromList(key);
+    final paddedKey = Uint8List(blockSize);
+    paddedKey.setRange(0, k.length, k);
+
+    final oKeyPad = Uint8List(blockSize);
+    final iKeyPad = Uint8List(blockSize);
+    for (var i = 0; i < blockSize; i++) {
+      oKeyPad[i] = paddedKey[i] ^ 0x5c;
+      iKeyPad[i] = paddedKey[i] ^ 0x36;
+    }
+
+    final inner = Uint8List(blockSize + message.length);
+    inner.setRange(0, blockSize, iKeyPad);
+    inner.setRange(blockSize, inner.length, message);
+    final innerHash = _sha256(inner);
+
+    final outer = Uint8List(blockSize + innerHash.length);
+    outer.setRange(0, blockSize, oKeyPad);
+    outer.setRange(blockSize, outer.length, innerHash);
+    return _sha256(outer);
+  }
+
+  static Uint8List _sha256(List<int> data) {
+    const k = <int>[
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+      0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+      0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+      0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+      0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+      0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+      0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+      0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+      0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    final msgLen = data.length;
+    final bitLen = msgLen * 8;
+    final padLen = ((msgLen + 9 + 63) ~/ 64) * 64;
+    final padded = Uint8List(padLen);
+    padded.setRange(0, msgLen, data);
+    padded[msgLen] = 0x80;
+    final bd = ByteData.sublistView(padded);
+    bd.setUint32(padLen - 8, (bitLen >>> 32) & 0xFFFFFFFF, Endian.big);
+    bd.setUint32(padLen - 4, bitLen & 0xFFFFFFFF, Endian.big);
+
+    var h0 = 0x6a09e667;
+    var h1 = 0xbb67ae85;
+    var h2 = 0x3c6ef372;
+    var h3 = 0xa54ff53a;
+    var h4 = 0x510e527f;
+    var h5 = 0x9b05688c;
+    var h6 = 0x1f83d9ab;
+    var h7 = 0x5be0cd19;
+
+    int rotr(int x, int n) => ((x >>> n) | (x << (32 - n))) & 0xFFFFFFFF;
+    final w = List<int>.filled(64, 0);
+
+    for (var offset = 0; offset < padLen; offset += 64) {
+      for (var i = 0; i < 16; i++) {
+        w[i] = bd.getUint32(offset + i * 4, Endian.big);
+      }
+      for (var i = 16; i < 64; i++) {
+        final s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        final s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF;
+      }
+
+      var a = h0;
+      var b = h1;
+      var c = h2;
+      var d = h3;
+      var e = h4;
+      var f = h5;
+      var g = h6;
+      var h = h7;
+
+      for (var i = 0; i < 64; i++) {
+        final s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        final ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g);
+        final temp1 = (h + s1 + ch + k[i] + w[i]) & 0xFFFFFFFF;
+        final s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        final maj = (a & b) ^ (a & c) ^ (b & c);
+        final temp2 = (s0 + maj) & 0xFFFFFFFF;
+
+        h = g;
+        g = f;
+        f = e;
+        e = (d + temp1) & 0xFFFFFFFF;
+        d = c;
+        c = b;
+        b = a;
+        a = (temp1 + temp2) & 0xFFFFFFFF;
+      }
+
+      h0 = (h0 + a) & 0xFFFFFFFF;
+      h1 = (h1 + b) & 0xFFFFFFFF;
+      h2 = (h2 + c) & 0xFFFFFFFF;
+      h3 = (h3 + d) & 0xFFFFFFFF;
+      h4 = (h4 + e) & 0xFFFFFFFF;
+      h5 = (h5 + f) & 0xFFFFFFFF;
+      h6 = (h6 + g) & 0xFFFFFFFF;
+      h7 = (h7 + h) & 0xFFFFFFFF;
+    }
+
+    final out = Uint8List(32);
+    final outBd = ByteData.sublistView(out);
+    outBd.setUint32(0, h0, Endian.big);
+    outBd.setUint32(4, h1, Endian.big);
+    outBd.setUint32(8, h2, Endian.big);
+    outBd.setUint32(12, h3, Endian.big);
+    outBd.setUint32(16, h4, Endian.big);
+    outBd.setUint32(20, h5, Endian.big);
+    outBd.setUint32(24, h6, Endian.big);
+    outBd.setUint32(28, h7, Endian.big);
+    return out;
   }
 
   /// `GET /checkout/paystack?buyer_id=<uuid>&tier=<5|10|25|50>[&email=<email>]`

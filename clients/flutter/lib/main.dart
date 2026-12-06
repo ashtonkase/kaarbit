@@ -6,7 +6,12 @@ import 'screens/account_screen.dart';
 import 'screens/auth_screen.dart';
 import 'screens/discover_screen.dart';
 import 'screens/library_screen.dart';
+import 'screens/manage_series_screen.dart';
+import 'screens/payouts_screen.dart';
+import 'screens/publish_pack_screen.dart';
+import 'screens/relay_screen.dart';
 import 'screens/series_screen.dart';
+import 'screens/watermark_screen.dart';
 import 'services/api_client.dart';
 import 'services/notice_store.dart';
 import 'services/playback_controller.dart';
@@ -26,6 +31,7 @@ Future<void> main() async {
     api: api,
     noticeStore: noticeStore,
     playback: playback,
+    prefs: prefs,
   );
   await appState.initialize();
 
@@ -56,7 +62,12 @@ class KaarbitApp extends StatelessWidget {
               NavTab.discover => DiscoverScreen(appState: appState),
               NavTab.series => SeriesScreen(appState: appState),
               NavTab.library => LibraryScreen(appState: appState),
-              NavTab.account => AccountScreen(appState: appState),
+              NavTab.publishPack => PublishPackScreen(appState: appState),
+              NavTab.manageSeries => ManageSeriesScreen(appState: appState),
+              NavTab.payouts => PayoutsScreen(appState: appState),
+              NavTab.relay => RelayScreen(appState: appState),
+              NavTab.watermarkCheck => WatermarkScreen(appState: appState),
+              NavTab.settings => AccountScreen(appState: appState),
             },
           );
         },

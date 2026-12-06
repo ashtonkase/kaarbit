@@ -41,12 +41,23 @@ class CoverArtwork extends StatelessWidget {
         errorBuilder: (_, _, _) => _fallback(),
       );
     }
-    if (coverUrl.trim().isNotEmpty) {
-      return Image.network(
-        coverUrl.trim(),
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => _fallback(),
-      );
+    final trimmedUrl = coverUrl.trim();
+    if (trimmedUrl.isNotEmpty) {
+      if (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')) {
+        return Image.network(
+          trimmedUrl,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _fallback(),
+        );
+      }
+      final urlDecoded = _decodeBase64(trimmedUrl);
+      if (urlDecoded != null) {
+        return Image.memory(
+          urlDecoded,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _fallback(),
+        );
+      }
     }
     return _fallback();
   }

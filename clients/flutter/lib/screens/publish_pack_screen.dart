@@ -1,0 +1,1122 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/mounted_pack.dart';
+import '../services/api_client.dart';
+import '../services/local_media_scanner.dart';
+import '../state/app_state.dart';
+import '../theme/kaarbit_theme.dart';
+import '../widgets/cover_artwork.dart';
+
+/// 1-to-1 mirror of `render_seller_view` in `clients/desktop/src/ui_shell.cpp`.
+class PublishPackScreen extends StatefulWidget {
+  const PublishPackScreen({super.key, required this.appState});
+
+  final AppState appState;
+
+  @override
+  State<PublishPackScreen> createState() => _PublishPackScreenState();
+}
+
+class _PublishPackScreenState extends State<PublishPackScreen> {
+  static const List<String> _musicPresetTags = <String>[
+    'Afrobeats',
+    'Synthwave',
+    'Lo-Fi',
+    'Hip-Hop',
+    'Electronic',
+    'AI-Generated',
+  ];
+
+  static const List<String> _moviePresetTags = <String>[
+    'Sci-Fi',
+    'Cyberpunk',
+    'Anime',
+    'Short Film',
+    'Documentary',
+    'AI-Cinema',
+  ];
+
+  final _folderCtrl = TextEditingController();
+  final _packIdCtrl = TextEditingController();
+  final _titleCtrl = TextEditingController();
+  final _artistCtrl = TextEditingController();
+  final _priceCtrl = TextEditingController(text: '9.99');
+  final _notesCtrl = TextEditingController();
+  final _coverPathCtrl = TextEditingController();
+  final _trailerPathCtrl = TextEditingController();
+  final _customTagCtrl = TextEditingController();
+
+  String _mediaType = 'MUSIC';
+  String _selectedSeriesId = '';
+  int _episodeNumber = 1;
+  int _previewTrackIdx = 0;
+  final List<String> _selectedTags = <String>[];
+  List<PackMediaFile> _scannedFiles = const <PackMediaFile>[];
+
+  bool _togglingStore = false;
+  bool _mounting = false;
+  String? _feedback;
+  bool _feedbackIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _packIdCtrl.text = ApiClient.generateUuidV4();
+    _artistCtrl.text = widget.appState.session?.displayName ?? '';
+    if (widget.appState.preselectedSeriesId.isNotEmpty) {
+      _selectedSeriesId = widget.appState.preselectedSeriesId;
+      _episodeNumber = widget.appState.preselectedEpisodeNumber;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PublishPackScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.appState.preselectedSeriesId.isNotEmpty &&
+        widget.appState.preselectedSeriesId != _selectedSeriesId) {
+      _selectedSeriesId = widget.appState.preselectedSeriesId;
+      _episodeNumber = widget.appState.preselectedEpisodeNumber;
+    }
+  }
+
+  @override
+  void dispose() {
+    _folderCtrl.dispose();
+    _packIdCtrl.dispose();
+    _titleCtrl.dispose();
+    _artistCtrl.dispose();
+    _priceCtrl.dispose();
+    _notesCtrl.dispose();
+    _coverPathCtrl.dispose();
+    _trailerPathCtrl.dispose();
+    _customTagCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickStoreIcon() async {
+    final picked = await FilePicker.pickFile(
+      type: FileType.image,
+      dialogTitle: 'Select Store Icon',
+    );
+    final path = picked?.path;
+    if (path == null || path.isEmpty) return;
+    try {
+      await widget.appState.setStoreIconFromFile(path);
+      setState(() {
+        _feedbackIsError = false;
+        _feedback = 'Store icon updated.';
+      });
+    } catch (e) {
+      setState(() {
+        _feedbackIsError = true;
+        _feedback = e.toString();
+      });
+    }
+  }
+
+  Future<void> _toggleStoreOpen() async {
+    setState(() {
+      _togglingStore = true;
+      _feedback = null;
+    });
+    final nextOpen = !widget.appState.isStoreOpen;
+    try {
+      await widget.appState.setStoreOpen(nextOpen);
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = false;
+          _feedback = nextOpen ? 'Store is now LIVE.' : 'Store closed.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = true;
+          _feedback = e.toString();
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _togglingStore = false);
+      }
+    }
+  }
+
+  Future<void> _pickFolder() async {
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: 'Select Pack Folder',
+    );
+    if (uri == null) return;
+    final picked = uri.scheme == 'file' ? uri.toFilePath() : uri.toString();
+    if (picked.isEmpty) return;
+    _applyFolderPath(picked);
+  }
+
+  Future<void> _pickFiles() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Select Media Files',
+    );
+    if (files.isEmpty) return;
+    final pickedFiles = <PackMediaFile>[];
+    String? parentDir;
+    for (final f in files) {
+      final p = f.path;
+      if (p == null || p.isEmpty) continue;
+      if (!LocalMediaScanner.isSupportedMediaPath(p)) continue;
+      final fileObj = File(p);
+      parentDir ??= fileObj.parent.path;
+      pickedFiles.add(
+        PackMediaFile(
+          relativePath: f.name,
+          sizeBytes: fileObj.existsSync() ? fileObj.lengthSync() : 0,
+          fullPath: p,
+        ),
+      );
+    }
+    setState(() {
+      if (parentDir != null) {
+        _folderCtrl.text = parentDir;
+      }
+      _scannedFiles = pickedFiles;
+      _previewTrackIdx = 0;
+      _feedbackIsError = pickedFiles.isEmpty;
+      _feedback = pickedFiles.isEmpty
+          ? 'No supported media files selected.'
+          : 'Selected ${pickedFiles.length} media file(s) ready to mount.';
+    });
+  }
+
+  void _applyFolderPath(String folderPath) {
+    final files = LocalMediaScanner.scanSupportedMediaFiles(folderPath);
+    final manifest = LocalMediaScanner.readPackManifest(folderPath);
+    setState(() {
+      _folderCtrl.text = folderPath;
+      _scannedFiles = files;
+      _previewTrackIdx = 0;
+      if (manifest != null) {
+        final pid = manifest['pack_id'] as String?;
+        if (pid != null && pid.isNotEmpty) _packIdCtrl.text = pid;
+        final t = manifest['title'] as String?;
+        if (t != null && t.isNotEmpty) _titleCtrl.text = t;
+        final a = manifest['artist'] as String?;
+        if (a != null && a.isNotEmpty) _artistCtrl.text = a;
+        final pc = (manifest['price_cents'] as num?)?.toInt() ?? 0;
+        if (pc > 0) _priceCtrl.text = (pc / 100.0).toStringAsFixed(2);
+        final mt = (manifest['media_type'] as String?) ?? 'MUSIC';
+        _mediaType = mt.toUpperCase() == 'MOVIE' ? 'MOVIE' : 'MUSIC';
+        final desc = manifest['description'] as String?;
+        if (desc != null) _notesCtrl.text = desc;
+        final tags = manifest['tags'];
+        if (tags is List) {
+          _selectedTags
+            ..clear()
+            ..addAll(tags.whereType<String>().take(5));
+        }
+      }
+      _feedbackIsError = files.isEmpty;
+      _feedback = files.isEmpty
+          ? 'No supported media files found in folder.'
+          : 'Scanned ${files.length} media file(s) ready to mount.';
+    });
+  }
+
+  Future<void> _pickCoverArt() async {
+    final picked = await FilePicker.pickFile(
+      type: FileType.image,
+      dialogTitle: 'Select Cover Art / Poster',
+    );
+    final path = picked?.path;
+    if (path != null && path.isNotEmpty) {
+      setState(() => _coverPathCtrl.text = path);
+    }
+  }
+
+  Future<void> _pickTrailer() async {
+    final picked = await FilePicker.pickFile(
+      type: FileType.video,
+      dialogTitle: 'Select Movie Trailer Video',
+    );
+    final path = picked?.path;
+    if (path != null && path.isNotEmpty) {
+      setState(() => _trailerPathCtrl.text = path);
+    }
+  }
+
+  void _toggleTag(String tag) {
+    final idx = _selectedTags.indexWhere(
+      (t) => t.toLowerCase() == tag.toLowerCase(),
+    );
+    setState(() {
+      if (idx >= 0) {
+        _selectedTags.removeAt(idx);
+      } else if (_selectedTags.length < 5) {
+        _selectedTags.add(tag);
+      }
+    });
+  }
+
+  void _addCustomTag() {
+    final trimmed = _customTagCtrl.text.trim();
+    if (trimmed.isEmpty || trimmed.length > 32 || _selectedTags.length >= 5) {
+      return;
+    }
+    final exists =
+        _selectedTags.any((t) => t.toLowerCase() == trimmed.toLowerCase());
+    if (!exists) {
+      setState(() {
+        _selectedTags.add(trimmed);
+        _customTagCtrl.clear();
+      });
+    }
+  }
+
+  Future<void> _mountPack() async {
+    final priceUsd = double.tryParse(_priceCtrl.text.trim()) ?? 0.0;
+    final priceCents = (priceUsd * 100.0).round();
+    final previewRel = (_mediaType == 'MUSIC' &&
+            _scannedFiles.isNotEmpty &&
+            _previewTrackIdx >= 0 &&
+            _previewTrackIdx < _scannedFiles.length)
+        ? _scannedFiles[_previewTrackIdx].relativePath
+        : '';
+
+    setState(() {
+      _mounting = true;
+      _feedback = null;
+    });
+
+    try {
+      final mountedPack = await widget.appState.mountPack(
+        packId: _packIdCtrl.text.trim(),
+        folderPath: _folderCtrl.text.trim(),
+        title: _titleCtrl.text.trim(),
+        artist: _artistCtrl.text.trim(),
+        priceCents: priceCents,
+        mediaType: _mediaType,
+        tags: List<String>.from(_selectedTags),
+        description: _notesCtrl.text.trim(),
+        coverArtPath: _coverPathCtrl.text.trim(),
+        trailerFilePath: _mediaType == 'MOVIE' ? _trailerPathCtrl.text.trim() : '',
+        previewTrackRelPath: previewRel,
+        seriesId: _selectedSeriesId,
+        episodeNumber: _selectedSeriesId.isEmpty ? 0 : _episodeNumber,
+        preScannedFiles: _scannedFiles.isNotEmpty ? _scannedFiles : null,
+      );
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = false;
+          _feedback = mountedPack.isMovie
+              ? 'Movie + 60s-capped Trailer mounted & published.'
+              : 'Music pack + 30s preview mounted & published.';
+          _packIdCtrl.text = ApiClient.generateUuidV4();
+          _scannedFiles = const <PackMediaFile>[];
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = true;
+          _feedback = e.toString();
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _mounting = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.appState;
+    final isOpen = state.isStoreOpen;
+    final payable =
+        state.walletBalance?.formattedSellerPayable ?? '\$0.00';
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 860;
+        return Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              // Store Status Banner
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: KaarbitTheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: isOpen
+                        ? KaarbitTheme.ownedGreen.withValues(alpha: 0.5)
+                        : KaarbitTheme.border,
+                  ),
+                ),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: <Widget>[
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (state.storeIconB64.isNotEmpty)
+                          SizedBox(
+                            width: 42,
+                            height: 42,
+                            child: CoverArtwork(
+                              coverArtB64: state.storeIconB64,
+                              aspectRatio: 1.0,
+                              borderRadius: 8,
+                            ),
+                          )
+                        else
+                          Container(
+                            width: 16,
+                            height: 16,
+                            margin: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: isOpen
+                                  ? KaarbitTheme.ownedGreen
+                                  : KaarbitTheme.dangerRed,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        const SizedBox(width: 10),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              isOpen
+                                  ? 'STORE OPEN  (Live Presence)'
+                                  : 'STORE CLOSED',
+                              style: TextStyle(
+                                color: isOpen
+                                    ? KaarbitTheme.ownedGreen
+                                    : KaarbitTheme.dangerRed,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              'Creator Payable: $payable',
+                              style: const TextStyle(
+                                color: KaarbitTheme.textMuted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        OutlinedButton.icon(
+                          onPressed: _pickStoreIcon,
+                          icon: const Icon(Icons.image_outlined, size: 16),
+                          label: const Text('Store Icon...'),
+                        ),
+                        const SizedBox(width: 10),
+                        ElevatedButton(
+                          key: const Key('toggle_store_open_btn'),
+                          onPressed: _togglingStore ? null : _toggleStoreOpen,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: isOpen
+                                ? KaarbitTheme.dangerRed
+                                : KaarbitTheme.ownedGreen,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 14,
+                            ),
+                          ),
+                          child: Text(
+                            _togglingStore
+                                ? 'Updating...'
+                                : (isOpen ? 'CLOSE STORE' : 'OPEN STORE'),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // Split View: Left Publish Form / Right Mounted Packs Table
+              Expanded(
+                child: isWide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Expanded(child: _buildMountForm(context, state)),
+                          const SizedBox(width: 14),
+                          Expanded(child: _buildMountedPacksTable(context, state)),
+                        ],
+                      )
+                    : ListView(
+                        children: <Widget>[
+                          _buildMountForm(context, state, scrollable: false),
+                          const SizedBox(height: 14),
+                          _buildMountedPacksTable(
+                            context,
+                            state,
+                            scrollable: false,
+                          ),
+                        ],
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildMountForm(
+    BuildContext context,
+    AppState state, {
+    bool scrollable = true,
+  }) {
+    final isMovie = _mediaType == 'MOVIE';
+    final presets = isMovie ? _moviePresetTags : _musicPresetTags;
+    final mySeries = state.mySeries;
+    final validSeriesValue = mySeries.any((s) => s.id == _selectedSeriesId)
+        ? _selectedSeriesId
+        : '';
+
+    final formBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const Text(
+          'Mount Album / Pack',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        ),
+        const Divider(height: 20),
+
+        // Pack Folder / Files picker
+        const Text('Pack Folder', style: TextStyle(fontSize: 12)),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                key: const Key('publish_folder_input'),
+                controller: _folderCtrl,
+                onSubmitted: _applyFolderPath,
+                decoration: const InputDecoration(
+                  hintText: 'Choose folder or media files...',
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: _pickFolder,
+              child: const Text('Browse...'),
+            ),
+            const SizedBox(width: 6),
+            OutlinedButton(
+              onPressed: _pickFiles,
+              child: const Text('Files...'),
+            ),
+          ],
+        ),
+        if (_scannedFiles.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            'Detected ${_scannedFiles.length} supported media file(s):',
+            style: const TextStyle(
+              color: KaarbitTheme.ownedGreen,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            constraints: const BoxConstraints(maxHeight: 96),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: KaarbitTheme.canvas,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: KaarbitTheme.border),
+            ),
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: _scannedFiles.length,
+              itemBuilder: (_, idx) {
+                final f = _scannedFiles[idx];
+                return Text(
+                  '  ${f.relativePath} (${LocalMediaScanner.formatBytesHuman(f.sizeBytes)})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: KaarbitTheme.textMuted,
+                    fontSize: 11,
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+
+        // Pack UUID
+        const Text('Pack UUID', style: TextStyle(fontSize: 12)),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: _packIdCtrl,
+                decoration: const InputDecoration(hintText: 'UUIDv4'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: () =>
+                  setState(() => _packIdCtrl.text = ApiClient.generateUuidV4()),
+              child: const Text('Gen ID'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Title & Artist & Price
+        TextField(
+          key: const Key('publish_title_input'),
+          controller: _titleCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Title',
+            hintText: 'e.g. Midnight Synth Pack',
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            Expanded(
+              flex: 2,
+              child: TextField(
+                controller: _artistCtrl,
+                decoration: const InputDecoration(labelText: 'Artist'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                key: const Key('publish_price_input'),
+                controller: _priceCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Price (USD)',
+                  prefixText: '\$',
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _notesCtrl,
+          decoration: const InputDecoration(labelText: 'Notes'),
+        ),
+        const SizedBox(height: 12),
+
+        // Media Category
+        const Text('Media Category', style: TextStyle(fontSize: 12)),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          children: <Widget>[
+            ChoiceChip(
+              label: const Text('Music Pack'),
+              selected: _mediaType == 'MUSIC',
+              selectedColor: KaarbitTheme.accent,
+              onSelected: (_) => setState(() => _mediaType = 'MUSIC'),
+            ),
+            ChoiceChip(
+              label: const Text('Movie (Requires Trailer)'),
+              selected: _mediaType == 'MOVIE',
+              selectedColor: KaarbitTheme.accent,
+              onSelected: (_) => setState(() => _mediaType = 'MOVIE'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Cover Art picker
+        const Text(
+          'Cover Art / Poster (Optional PNG/JPG)',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: _coverPathCtrl,
+                decoration: const InputDecoration(hintText: 'Path to PNG/JPG'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: _pickCoverArt,
+              child: const Text('Image...'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Trailer (for MOVIE) or Preview Track (for multi-track MUSIC)
+        if (isMovie) ...<Widget>[
+          const Text(
+            'Mandatory Trailer Video (.mp4/.mov/.mkv/.webm, auto-capped to 60s)',
+            style: TextStyle(color: KaarbitTheme.warningAmber, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _trailerPathCtrl,
+                  decoration: const InputDecoration(
+                    hintText: 'Select trailer video file...',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _pickTrailer,
+                child: const Text('Trailer...'),
+              ),
+            ],
+          ),
+          if (_trailerPathCtrl.text.trim().isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'A trailer file is required before mounting a MOVIE listing.',
+                style: TextStyle(color: KaarbitTheme.dangerRed, fontSize: 11),
+              ),
+            ),
+          const SizedBox(height: 10),
+        ] else if (_scannedFiles.length > 1) ...<Widget>[
+          const Text(
+            'Preview Track (30s auto-clip)',
+            style: TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          DropdownButtonFormField<int>(
+            isExpanded: true,
+            initialValue: _previewTrackIdx.clamp(0, _scannedFiles.length - 1),
+            items: List<DropdownMenuItem<int>>.generate(
+              _scannedFiles.length,
+              (i) => DropdownMenuItem<int>(
+                value: i,
+                child: Text(
+                  _scannedFiles[i].relativePath,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            onChanged: (v) {
+              if (v != null) setState(() => _previewTrackIdx = v);
+            },
+          ),
+          const SizedBox(height: 10),
+        ],
+
+        // Optional Series & Episode stepper
+        const Text(
+          'Series (Optional — notifies followers on drop)',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: validSeriesValue,
+                items: <DropdownMenuItem<String>>[
+                  const DropdownMenuItem<String>(
+                    value: '',
+                    child: Text('None (Standalone Release)'),
+                  ),
+                  ...mySeries.map(
+                    (s) => DropdownMenuItem<String>(
+                      value: s.id,
+                      child: Text(
+                        s.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+                onChanged: (v) {
+                  setState(() {
+                    _selectedSeriesId = v ?? '';
+                    if (_selectedSeriesId.isNotEmpty) {
+                      final found = mySeries.firstWhere(
+                        (s) => s.id == _selectedSeriesId,
+                      );
+                      _episodeNumber = found.episodeCount + 1;
+                    }
+                  });
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            Opacity(
+              opacity: _selectedSeriesId.isEmpty ? 0.45 : 1.0,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Text('Ep', style: TextStyle(fontSize: 12)),
+                  IconButton(
+                    icon: const Icon(Icons.remove_circle_outline, size: 18),
+                    onPressed: _selectedSeriesId.isEmpty || _episodeNumber <= 1
+                        ? null
+                        : () => setState(() => _episodeNumber--),
+                  ),
+                  Text(
+                    '$_episodeNumber',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                    onPressed: _selectedSeriesId.isEmpty
+                        ? null
+                        : () => setState(() => _episodeNumber++),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        // Mandatory Tagging (1-5 tags)
+        Text(
+          'Tags (${_selectedTags.length} / 5) — Required',
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: presets.map((tag) {
+            final selected = _selectedTags
+                .any((t) => t.toLowerCase() == tag.toLowerCase());
+            return FilterChip(
+              key: Key('publish_tag_$tag'),
+              label: Text(tag, style: const TextStyle(fontSize: 12)),
+              selected: selected,
+              selectedColor: const Color(0xFF7C3AED),
+              onSelected: (_) => _toggleTag(tag),
+            );
+          }).toList(growable: false),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: _customTagCtrl,
+                onSubmitted: (_) => _addCustomTag(),
+                decoration: const InputDecoration(hintText: 'Custom tag...'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: _selectedTags.length >= 5 ? null : _addCustomTag,
+              child: const Text('Add Tag'),
+            ),
+          ],
+        ),
+        if (_selectedTags.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _selectedTags.map((t) {
+              return InputChip(
+                label: Text(t, style: const TextStyle(fontSize: 12)),
+                onDeleted: () => _toggleTag(t),
+              );
+            }).toList(growable: false),
+          ),
+        ] else
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'Select 1 to 5 tags before publishing.',
+              style: TextStyle(color: KaarbitTheme.dangerRed, fontSize: 12),
+            ),
+          ),
+
+        const SizedBox(height: 14),
+        ElevatedButton.icon(
+          key: const Key('mount_pack_btn'),
+          onPressed: (_mounting ||
+                  _selectedTags.isEmpty ||
+                  _selectedTags.length > 5 ||
+                  (isMovie && _trailerPathCtrl.text.trim().isEmpty))
+              ? null
+              : _mountPack,
+          icon: const Icon(Icons.publish_rounded, size: 18),
+          label: Text(_mounting ? 'Processing...' : 'Mount Pack'),
+        ),
+
+        if (_feedback != null) ...<Widget>[
+          const SizedBox(height: 10),
+          Text(
+            _feedback!,
+            style: TextStyle(
+              color: _feedbackIsError
+                  ? KaarbitTheme.dangerRed
+                  : KaarbitTheme.ownedGreen,
+              fontSize: 12,
+            ),
+          ),
+        ],
+
+        if (state.lastPublishedPackId.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          _PostPublishShareCard(
+            shareUrl: state.api.packShareUrl(state.lastPublishedPackId),
+          ),
+        ],
+      ],
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: KaarbitTheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: KaarbitTheme.border),
+      ),
+      child: scrollable ? SingleChildScrollView(child: formBody) : formBody,
+    );
+  }
+
+  Widget _buildMountedPacksTable(
+    BuildContext context,
+    AppState state, {
+    bool scrollable = true,
+  }) {
+    final packs = state.mountedPacks;
+
+    final tableContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          'Mounted Packs (${packs.length})',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+        ),
+        const Divider(height: 20),
+        if (packs.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Text(
+              'No packs mounted yet.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: KaarbitTheme.textMuted),
+            ),
+          )
+        else
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              headingRowHeight: 38,
+              dataRowMinHeight: 52,
+              dataRowMaxHeight: 58,
+              columnSpacing: 16,
+              columns: const <DataColumn>[
+                DataColumn(label: Text('Title')),
+                DataColumn(label: Text('Price')),
+                DataColumn(label: Text('Files')),
+                DataColumn(label: Text('Folder / UID')),
+                DataColumn(label: Text('Share')),
+              ],
+              rows: packs.map((p) {
+                final shareUrl = state.api.packShareUrl(p.packId);
+                return DataRow(
+                  cells: <DataCell>[
+                    DataCell(
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: CoverArtwork(
+                              coverArtB64: p.coverArtB64,
+                              aspectRatio: 1.0,
+                              borderRadius: 5,
+                              isVideo: p.isMovie,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 160),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  p.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                Text(
+                                  p.mediaType,
+                                  style: TextStyle(
+                                    color: p.isMovie
+                                        ? const Color(0xFFA855F7)
+                                        : KaarbitTheme.accentHover,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    DataCell(
+                      Text(KaarbitTheme.formatUsdCents(p.priceCents)),
+                    ),
+                    DataCell(Text('${p.mediaFiles.length}')),
+                    DataCell(
+                      Tooltip(
+                        message: 'UID: ${p.packId}\nFolder: ${p.folderPath}',
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 140),
+                          child: Text(
+                            p.folderName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: KaarbitTheme.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    DataCell(
+                      Tooltip(
+                        message: shareUrl,
+                        child: OutlinedButton(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: shareUrl));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('Share URL copied: $shareUrl'),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: const Size(0, 30),
+                          ),
+                          child: const Text(
+                            'Share',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }).toList(growable: false),
+            ),
+          ),
+      ],
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: KaarbitTheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: KaarbitTheme.border),
+      ),
+      child: scrollable ? SingleChildScrollView(child: tableContent) : tableContent,
+    );
+  }
+}
+
+class _PostPublishShareCard extends StatelessWidget {
+  const _PostPublishShareCard({required this.shareUrl});
+
+  final String shareUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: KaarbitTheme.card,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: KaarbitTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text(
+            'SHAREABLE STOREFRONT URL',
+            style: TextStyle(
+              color: KaarbitTheme.accentHover,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  shareUrl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: shareUrl));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Share URL copied: $shareUrl')),
+                  );
+                },
+                child: const Text('Copy Share URL', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

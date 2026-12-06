@@ -1,40 +1,63 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/auth_session.dart';
 import '../models/drop_notification.dart';
+import '../models/ledger_models.dart';
 import '../models/library_item.dart';
+import '../models/local_media_track.dart';
+import '../models/mounted_pack.dart';
 import '../models/network_notice.dart';
 import '../models/pack_item.dart';
+import '../models/relay_models.dart';
 import '../models/series_item.dart';
 import '../models/wallet_balance.dart';
 import '../services/api_client.dart';
+import '../services/local_media_scanner.dart';
 import '../services/notice_store.dart';
 import '../services/playback_controller.dart';
+import '../services/presence_client.dart';
+import '../services/watermark_verifier.dart';
 
+/// 1-to-1 mirror of `ActiveTab` + Settings in `clients/desktop/src/ui_shell.cpp`.
 enum NavTab {
   discover,
   series,
   library,
-  account,
+  publishPack,
+  manageSeries,
+  payouts,
+  relay,
+  watermarkCheck,
+  settings,
 }
 
-enum DiscoveryFilter {
-  trending('Trending', shelf: 'TRENDING'),
-  topRated('Top Rated', shelf: 'TOP_RATED'),
-  newDrops('New Drops', shelf: 'NEWEST'),
-  series('Series', shelf: 'ALL'),
-  music('Music', shelf: 'ALL', mediaType: 'MUSIC'),
-  movies('Movies', shelf: 'ALL', mediaType: 'MOVIE');
+enum DiscoveryShelf {
+  trending('Trending', apiValue: 'TRENDING'),
+  topRated('Top Rated', apiValue: 'TOP_RATED'),
+  newDrops('New Drops', apiValue: 'NEWEST'),
+  series('Series', apiValue: 'ALL'),
+  all('All', apiValue: 'ALL');
 
-  const DiscoveryFilter(
-    this.label, {
-    required this.shelf,
-    this.mediaType = 'ALL',
-  });
+  const DiscoveryShelf(this.label, {required this.apiValue});
 
   final String label;
-  final String shelf;
-  final String mediaType;
+  final String apiValue;
+}
+
+enum DiscoveryMediaFilter {
+  all('All Media', apiValue: 'ALL'),
+  music('Music', apiValue: 'MUSIC'),
+  movies('Movies', apiValue: 'MOVIE');
+
+  const DiscoveryMediaFilter(this.label, {required this.apiValue});
+
+  final String label;
+  final String apiValue;
 }
 
 class AppState extends ChangeNotifier {
@@ -42,61 +65,195 @@ class AppState extends ChangeNotifier {
     required this.api,
     required this.noticeStore,
     required this.playback,
-  }) {
+    PresenceClient? presence,
+    this.prefs,
+  }) : presence = presence ?? PresenceClient() {
     noticeStore.addListener(_onNoticesChanged);
+    _presenceSub = this.presence.events.listen(_onPresenceEvent);
+    _loadLocalPrefs();
   }
+
+  static const String mountedPacksKey = 'kaarbit_mounted_packs_v1';
+  static const String storeIconB64Key = 'kaarbit_store_icon_b64_v1';
+  static const String downloadsDirKey = 'kaarbit_downloads_dir_v1';
+  static const String relayEnabledKey = 'kaarbit_relay_enabled_v1';
+  static const String relayMaxKbpsKey = 'kaarbit_relay_max_kbps_v1';
+  static const String relayMaxCacheGbKey = 'kaarbit_relay_max_cache_gb_v1';
+  static const String devPaddleSecretKey = 'kaarbit_dev_paddle_secret_v1';
 
   final ApiClient api;
   final NoticeStore noticeStore;
   final PlaybackController playback;
+  final PresenceClient presence;
+  final SharedPreferences? prefs;
+  StreamSubscription<Map<String, dynamic>>? _presenceSub;
 
   NavTab _currentTab = NavTab.discover;
   bool _isOnline = false;
   bool _isBusy = false;
   String? _errorMessage;
+  String? _statusMessage;
 
-  DiscoveryFilter _activeFilter = DiscoveryFilter.trending;
+  // Discovery filters (1-to-1 with ui_shell.cpp: Sort + Media Type + Trusted + Tags)
+  DiscoveryShelf _discoveryShelf = DiscoveryShelf.trending;
+  DiscoveryMediaFilter _mediaFilter = DiscoveryMediaFilter.all;
+  bool _trustedOnly = false;
   String _searchQuery = '';
   final Set<String> _selectedTags = <String>{};
   List<String> _availableTags = const <String>[];
 
+  // Catalog, Series, Online Stores
   List<PackItem> _discoverPacks = const <PackItem>[];
+  List<OnlineStoreEntry> _onlineStores = const <OnlineStoreEntry>[];
   List<SeriesItem> _seriesList = const <SeriesItem>[];
+  int _seriesFilterIdx = 0; // 0=All Series, 1=Following, 2=Music, 3=Movies
+
+  // Detail Inspector Drawer
+  PackItem? _inspectedPack;
+  SeriesItem? _inspectedSeries;
+
+  // Library (Active + Trash + Local Disk Files)
   List<LibraryItem> _activeLibrary = const <LibraryItem>[];
   List<LibraryItem> _archivedLibrary = const <LibraryItem>[];
+  List<LocalMediaTrack> _localTracks = const <LocalMediaTrack>[];
   bool _libraryShowArchived = false;
+  String _selectedLibraryPackId = '';
+  String _librarySearchQuery = '';
+  String _downloadsDir = '';
 
+  // Creator — Publish Pack & Store Presence
+  bool _isStoreOpen = false;
+  String _storeIconB64 = '';
+  List<MountedPack> _mountedPacks = <MountedPack>[];
+  String _lastPublishedPackId = '';
+  String _preselectedSeriesId = '';
+  int _preselectedEpisodeNumber = 1;
+
+  // Ledger (Sales & Invoices / Payouts)
+  SellerSalesData _sellerSales = const SellerSalesData();
+  BuyerInvoicesData _buyerInvoices = const BuyerInvoicesData();
+
+  // Relay Mode
+  RelayStats _relayStats = const RelayStats();
+  String _relayCacheDir = '';
+
+  // Watermark Inspector
+  WatermarkCheckResult? _lastWatermarkResult;
+
+  // Notifications, Notices, Wallet
   List<DropNotification> _notifications = const <DropNotification>[];
   int _unreadNotifications = 0;
-
   List<NetworkNotice> _rawNotices = const <NetworkNotice>[];
   WalletBalance? _walletBalance;
+  String _devPaddleSecret = 'dev_paddle_webhook_secret';
 
+  // Getters
   NavTab get currentTab => _currentTab;
   bool get isOnline => _isOnline;
   bool get isBusy => _isBusy;
   String? get errorMessage => _errorMessage;
+  String? get statusMessage => _statusMessage;
   bool get isAuthenticated => api.isAuthenticated;
   AuthSession? get session => api.session;
 
-  DiscoveryFilter get activeFilter => _activeFilter;
+  DiscoveryShelf get discoveryShelf => _discoveryShelf;
+  DiscoveryMediaFilter get mediaFilter => _mediaFilter;
+  bool get trustedOnly => _trustedOnly;
   String get searchQuery => _searchQuery;
   Set<String> get selectedTags => Set<String>.unmodifiable(_selectedTags);
   List<String> get availableTags => _availableTags;
 
   List<PackItem> get discoverPacks => _discoverPacks;
+  List<OnlineStoreEntry> get onlineStores => _onlineStores;
   List<SeriesItem> get seriesList => _seriesList;
+  List<SeriesItem> get mySeries => _seriesList
+      .where((s) => s.creatorId == api.currentUserId)
+      .toList(growable: false);
+  int get seriesFilterIdx => _seriesFilterIdx;
+
+  PackItem? get inspectedPack => _inspectedPack;
+  SeriesItem? get inspectedSeries => _inspectedSeries;
+
   List<LibraryItem> get activeLibrary => _activeLibrary;
   List<LibraryItem> get archivedLibrary => _archivedLibrary;
+  List<LocalMediaTrack> get localTracks => _localTracks;
   bool get libraryShowArchived => _libraryShowArchived;
+  String get selectedLibraryPackId => _selectedLibraryPackId;
+  String get librarySearchQuery => _librarySearchQuery;
+  String get downloadsDir => _downloadsDir;
+
+  int get liveLibraryCount {
+    final ids = <String>{
+      ..._activeLibrary.map((e) => e.packId),
+      ..._localTracks.map((t) => t.packId),
+    };
+    return ids.length;
+  }
+
+  bool get isStoreOpen => _isStoreOpen;
+  String get storeIconB64 => _storeIconB64;
+  List<MountedPack> get mountedPacks => List<MountedPack>.unmodifiable(_mountedPacks);
+  String get lastPublishedPackId => _lastPublishedPackId;
+  String get preselectedSeriesId => _preselectedSeriesId;
+  int get preselectedEpisodeNumber => _preselectedEpisodeNumber;
+
+  SellerSalesData get sellerSales => _sellerSales;
+  BuyerInvoicesData get buyerInvoices => _buyerInvoices;
+
+  RelayStats get relayStats => _relayStats;
+  WatermarkCheckResult? get lastWatermarkResult => _lastWatermarkResult;
 
   List<DropNotification> get notifications => _notifications;
   int get unreadNotifications => _unreadNotifications;
   List<NetworkNotice> get visibleNotices =>
       noticeStore.filterAndDeduplicate(_rawNotices);
   WalletBalance? get walletBalance => _walletBalance;
+  String get devPaddleSecret => _devPaddleSecret;
 
-  Future<void> initialize() async {
+  void _loadLocalPrefs() {
+    final p = prefs;
+    if (p == null) return;
+    _storeIconB64 = p.getString(storeIconB64Key) ?? '';
+    _downloadsDir = p.getString(downloadsDirKey) ?? '';
+    _devPaddleSecret =
+        p.getString(devPaddleSecretKey) ?? 'dev_paddle_webhook_secret';
+    _relayStats = _relayStats.copyWith(
+      enabled: p.getBool(relayEnabledKey) ?? false,
+      maxUploadKbps: p.getInt(relayMaxKbpsKey) ?? 2000,
+      maxCacheGb: p.getInt(relayMaxCacheGbKey) ?? 5,
+    );
+    final rawMounted = p.getString(mountedPacksKey);
+    if (rawMounted != null && rawMounted.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawMounted);
+        if (decoded is List) {
+          _mountedPacks = decoded
+              .whereType<Map<String, dynamic>>()
+              .map(MountedPack.fromJson)
+              .where((m) => m.packId.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _saveMountedPacks() async {
+    final p = prefs;
+    if (p == null) return;
+    await p.setString(
+      mountedPacksKey,
+      jsonEncode(_mountedPacks.map((m) => m.toJson()).toList(growable: false)),
+    );
+  }
+
+  Future<void> initialize({bool resolvePlatformDirs = true}) async {
+    if (resolvePlatformDirs) {
+      if (_downloadsDir.isEmpty) {
+        _downloadsDir = await LocalMediaScanner.resolveDefaultDownloadsDir();
+      }
+      _relayCacheDir = await LocalMediaScanner.resolveRelayCacheDir();
+      rescanRelayCache();
+    }
     await refreshAll();
   }
 
@@ -104,13 +261,85 @@ class AppState extends ChangeNotifier {
     if (_currentTab == tab) return;
     _currentTab = tab;
     notifyListeners();
-    if (tab == NavTab.series && _seriesList.isEmpty) {
-      refreshSeries();
-    } else if (tab == NavTab.library) {
-      refreshLibrary();
-    } else if (tab == NavTab.account) {
-      refreshAccount();
+    switch (tab) {
+      case NavTab.discover:
+        refreshDiscover(silent: true);
+        break;
+      case NavTab.series:
+      case NavTab.manageSeries:
+        refreshSeries(silent: true);
+        break;
+      case NavTab.library:
+        refreshLibrary(silent: true);
+        break;
+      case NavTab.publishPack:
+        refreshSeries(silent: true);
+        refreshAccount(silent: true);
+        break;
+      case NavTab.payouts:
+        refreshSalesAndInvoices(silent: true);
+        refreshAccount(silent: true);
+        break;
+      case NavTab.relay:
+        rescanRelayCache();
+        refreshOnlineStores(silent: true);
+        refreshAccount(silent: true);
+        break;
+      case NavTab.watermarkCheck:
+        break;
+      case NavTab.settings:
+        refreshAccount(silent: true);
+        break;
     }
+  }
+
+  void openPublishForSeries(SeriesItem series) {
+    _preselectedSeriesId = series.id;
+    _preselectedEpisodeNumber = series.episodeCount + 1;
+    _currentTab = NavTab.publishPack;
+    notifyListeners();
+  }
+
+  void setSeriesFilterIdx(int idx) {
+    if (_seriesFilterIdx == idx) return;
+    _seriesFilterIdx = idx;
+    notifyListeners();
+  }
+
+  void inspectPack(PackItem pack) {
+    _inspectedPack = pack;
+    _inspectedSeries = null;
+    notifyListeners();
+  }
+
+  void inspectPackById(String packId) {
+    for (final p in _discoverPacks) {
+      if (p.packId == packId) {
+        inspectPack(p);
+        return;
+      }
+    }
+    for (final st in _onlineStores) {
+      for (final p in st.packs) {
+        if (p.packId == packId) {
+          inspectPack(p);
+          return;
+        }
+      }
+    }
+  }
+
+  void inspectSeries(SeriesItem series) {
+    _inspectedSeries = series;
+    _inspectedPack = null;
+    notifyListeners();
+  }
+
+  void closeInspector() {
+    if (_inspectedPack == null && _inspectedSeries == null) return;
+    _inspectedPack = null;
+    _inspectedSeries = null;
+    notifyListeners();
   }
 
   Future<void> setServerUrl(String url) async {
@@ -118,17 +347,28 @@ class AppState extends ChangeNotifier {
     await refreshAll();
   }
 
-  Future<void> setDiscoveryFilter(DiscoveryFilter filter) async {
-    if (_activeFilter == filter) return;
-    _activeFilter = filter;
+  Future<void> setDiscoveryShelf(DiscoveryShelf shelf) async {
+    if (_discoveryShelf == shelf) return;
+    _discoveryShelf = shelf;
     notifyListeners();
-    if (filter == DiscoveryFilter.series) {
-      _currentTab = NavTab.series;
-      notifyListeners();
+    if (shelf == DiscoveryShelf.series) {
       await refreshSeries();
     } else {
       await refreshDiscover();
     }
+  }
+
+  Future<void> setMediaFilter(DiscoveryMediaFilter filter) async {
+    if (_mediaFilter == filter) return;
+    _mediaFilter = filter;
+    notifyListeners();
+    await refreshDiscover();
+  }
+
+  Future<void> toggleTrustedOnly() async {
+    _trustedOnly = !_trustedOnly;
+    notifyListeners();
+    await refreshDiscover();
   }
 
   Future<void> setSearchQuery(String query) async {
@@ -138,8 +378,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> toggleTag(String tag) async {
-    if (_selectedTags.contains(tag)) {
-      _selectedTags.remove(tag);
+    final existing = _selectedTags.firstWhere(
+      (t) => t.toLowerCase() == tag.toLowerCase(),
+      orElse: () => '',
+    );
+    if (existing.isNotEmpty) {
+      _selectedTags.remove(existing);
     } else {
       _selectedTags.add(tag);
     }
@@ -161,6 +405,26 @@ class AppState extends ChangeNotifier {
     refreshLibrary();
   }
 
+  void setSelectedLibraryPackId(String packId) {
+    _selectedLibraryPackId = packId;
+    notifyListeners();
+  }
+
+  void setLibrarySearchQuery(String query) {
+    _librarySearchQuery = query;
+    notifyListeners();
+  }
+
+  void openPackInLibrary(String packId) {
+    _libraryShowArchived = false;
+    _selectedLibraryPackId = packId;
+    _inspectedPack = null;
+    _inspectedSeries = null;
+    _currentTab = NavTab.library;
+    notifyListeners();
+    refreshLibrary(silent: true);
+  }
+
   Future<void> refreshAll() async {
     _isBusy = true;
     _errorMessage = null;
@@ -169,12 +433,15 @@ class AppState extends ChangeNotifier {
       _isOnline = await api.checkHealth();
       await Future.wait<void>(<Future<void>>[
         refreshDiscover(silent: true),
-        if (api.isAuthenticated) refreshSeries(silent: true),
+        refreshOnlineStores(silent: true),
+        refreshSeries(silent: true),
         if (api.isAuthenticated) refreshLibrary(silent: true),
         if (api.isAuthenticated) refreshNotifications(silent: true),
         if (api.isAuthenticated) refreshNotices(silent: true),
         if (api.isAuthenticated) refreshAccount(silent: true),
+        if (api.isAuthenticated) refreshSalesAndInvoices(silent: true),
       ]);
+      rescanLocalLibrary(notify: false);
     } finally {
       _isBusy = false;
       notifyListeners();
@@ -189,10 +456,11 @@ class AppState extends ChangeNotifier {
     }
     try {
       final result = await api.fetchDiscovery(
-        shelf: _activeFilter.shelf,
-        mediaType: _activeFilter.mediaType,
+        shelf: _discoveryShelf.apiValue,
+        mediaType: _mediaFilter.apiValue,
         query: _searchQuery,
         tags: _selectedTags.toList(growable: false),
+        trustedOnly: _trustedOnly,
       );
       _discoverPacks = result.items;
       _availableTags = result.availableTags;
@@ -207,6 +475,14 @@ class AppState extends ChangeNotifier {
       }
       notifyListeners();
     }
+  }
+
+  Future<void> refreshOnlineStores({bool silent = false}) async {
+    try {
+      _onlineStores = await api.fetchOnlineStores();
+      _isOnline = true;
+      if (!silent) notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> refreshSeries({bool silent = false}) async {
@@ -229,6 +505,29 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<SeriesItem> createSeries({
+    required String title,
+    required String description,
+    required String mediaType,
+    String coverImagePath = '',
+  }) async {
+    var coverB64 = '';
+    if (coverImagePath.trim().isNotEmpty) {
+      coverB64 = await _encodeImageBase64(coverImagePath.trim());
+    }
+    final created = await api.createSeries(
+      title: title.trim(),
+      description: description.trim(),
+      coverUrl: coverB64,
+      mediaType: mediaType,
+    );
+    _preselectedSeriesId = created.id;
+    _preselectedEpisodeNumber = 1;
+    await refreshSeries(silent: true);
+    notifyListeners();
+    return created;
+  }
+
   Future<void> toggleSeriesFollow(SeriesItem item) async {
     try {
       final updated = await api.toggleSeriesFollow(
@@ -239,12 +538,180 @@ class AppState extends ChangeNotifier {
         _seriesList = _seriesList
             .map((s) => s.id == updated.id ? updated : s)
             .toList(growable: false);
+        if (_inspectedSeries?.id == updated.id) {
+          _inspectedSeries = updated;
+        }
         notifyListeners();
       }
     } catch (e) {
       _errorMessage = e.toString();
       notifyListeners();
     }
+  }
+
+  /// Mirrors `DesktopController::seller_set_store_open`:
+  /// Connects WebSocket `/ws` presence (`register` -> `heartbeat` + `announce_pack`)
+  /// or closes (`store_close`) and refreshes `/stores/online`.
+  Future<void> setStoreOpen(bool open) async {
+    final uid = api.currentUserId;
+    if (uid.isEmpty) {
+      throw const ApiException('Sign in required to open or close your store.');
+    }
+    final wsUrl = PresenceClient.deriveWsUrl(api.baseUrl);
+    await presence.setStoreOpen(
+      open: open,
+      wsUrl: wsUrl,
+      userId: uid,
+      storeName: session?.displayName ?? 'KAARBIT Creator',
+      storeIconB64: _storeIconB64,
+      mountedPacks: _mountedPacks,
+    );
+    _isStoreOpen = open;
+    _statusMessage =
+        open ? 'Store is now LIVE.' : 'Store closed.';
+    notifyListeners();
+    await refreshOnlineStores(silent: true);
+    await refreshDiscover(silent: true);
+  }
+
+  Future<void> setStoreIconFromFile(String imagePath) async {
+    final b64 = await _encodeImageBase64(imagePath);
+    _storeIconB64 = b64;
+    await prefs?.setString(storeIconB64Key, b64);
+    notifyListeners();
+  }
+
+  /// Mirrors `DesktopController::seller_mount_pack_internal`:
+  /// 1. Validates inputs & 1–5 tags (and mandatory trailer for MOVIE)
+  /// 2. Scans local folder/files via `LocalMediaScanner`
+  /// 3. Encodes optional cover art to base64 (<= 128 KiB)
+  /// 4. Calls `POST /packs/publish` on Control Plane
+  /// 5. Persists `MountedPack` + writes `pack_manifest.json`
+  /// 6. Announces pack via WebSocket `/ws` if store is open
+  /// 7. Rescans local library and refreshes catalog/library
+  Future<MountedPack> mountPack({
+    required String packId,
+    required String folderPath,
+    required String title,
+    required String artist,
+    required int priceCents,
+    required String mediaType,
+    required List<String> tags,
+    String description = '',
+    String coverArtPath = '',
+    String trailerFilePath = '',
+    String previewTrackRelPath = '',
+    String seriesId = '',
+    int episodeNumber = 0,
+    List<PackMediaFile>? preScannedFiles,
+  }) async {
+    final normPackId = packId.trim().isNotEmpty
+        ? packId.trim()
+        : ApiClient.generateUuidV4();
+    if (!ApiClient.isValidUuid(normPackId)) {
+      throw const ApiException('Pack UUID must be a valid 36-character UUID.');
+    }
+    if (title.trim().isEmpty) {
+      throw const ApiException('Pack title is required.');
+    }
+    if (priceCents <= 0) {
+      throw const ApiException('Price must be greater than \$0.00.');
+    }
+
+    final cleanTags = _cleanTags(tags);
+    if (cleanTags.isEmpty || cleanTags.length > 5) {
+      throw const ApiException('Select 1 to 5 tags before publishing.');
+    }
+
+    final normMediaType =
+        mediaType.toUpperCase() == 'MOVIE' ? 'MOVIE' : 'MUSIC';
+    final isMovie = normMediaType == 'MOVIE';
+    if (isMovie && trailerFilePath.trim().isEmpty) {
+      throw const ApiException(
+        'MOVIE listings require a trailer video file (.mp4/.mov/.mkv/.webm).',
+      );
+    }
+
+    if (_mountedPacks.any((m) => m.packId == normPackId)) {
+      throw ApiException('Duplicate Pack UID: $normPackId is already mounted.');
+    }
+
+    final scannedFiles = (preScannedFiles != null && preScannedFiles.isNotEmpty)
+        ? preScannedFiles
+        : LocalMediaScanner.scanSupportedMediaFiles(folderPath);
+    if (folderPath.trim().isEmpty && scannedFiles.isEmpty) {
+      throw const ApiException('Select a pack folder or media files to mount.');
+    }
+    if (scannedFiles.isEmpty) {
+      throw const ApiException(
+        'No supported media files found in selected folder.',
+      );
+    }
+
+    var coverB64 = '';
+    if (coverArtPath.trim().isNotEmpty) {
+      coverB64 = await _encodeImageBase64(coverArtPath.trim());
+    }
+
+    final trailerPackId = (isMovie || scannedFiles.isNotEmpty)
+        ? ApiClient.generateUuidV4()
+        : '';
+
+    await api.publishPack(
+      packId: normPackId,
+      title: title.trim(),
+      artist: artist.trim().isNotEmpty
+          ? artist.trim()
+          : (session?.displayName ?? 'Creator'),
+      mediaType: normMediaType,
+      priceCents: priceCents,
+      tags: cleanTags,
+      isTrailer: false,
+      trailerPackId: trailerPackId,
+      coverArtB64: coverB64,
+      hasInlineTrailer: trailerPackId.isNotEmpty,
+      trailerTitle: isMovie
+          ? '${title.trim()} (Trailer)'
+          : '${title.trim()} (30s Preview)',
+      seriesId: seriesId,
+      episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
+    );
+
+    final mounted = MountedPack(
+      packId: normPackId,
+      title: title.trim(),
+      artist: artist.trim().isNotEmpty
+          ? artist.trim()
+          : (session?.displayName ?? 'Creator'),
+      mediaType: normMediaType,
+      priceCents: priceCents,
+      folderPath: folderPath.trim(),
+      description: description.trim(),
+      coverArtPath: coverArtPath.trim(),
+      coverArtB64: coverB64,
+      trailerPackId: trailerPackId,
+      trailerFilePath: trailerFilePath.trim(),
+      previewTrackRelPath: previewTrackRelPath,
+      tags: cleanTags,
+      seriesId: seriesId,
+      episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
+      mediaFiles: scannedFiles,
+    );
+
+    _mountedPacks = <MountedPack>[..._mountedPacks, mounted];
+    _lastPublishedPackId = normPackId;
+    await _saveMountedPacks();
+    LocalMediaScanner.writePackManifestBestEffort(mounted);
+
+    if (_isStoreOpen) {
+      presence.announceMountedPack(mounted);
+    }
+
+    rescanLocalLibrary(notify: false);
+    notifyListeners();
+    await refreshLibrary(silent: true);
+    await refreshDiscover(silent: true);
+    return mounted;
   }
 
   Future<void> refreshLibrary({bool silent = false}) async {
@@ -255,12 +722,14 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      final results = await Future.wait<List<LibraryItem>>(<Future<List<LibraryItem>>>[
+      final results =
+          await Future.wait<List<LibraryItem>>(<Future<List<LibraryItem>>>[
         api.fetchLibrary(archived: false),
         api.fetchLibrary(archived: true),
       ]);
       _activeLibrary = results[0];
       _archivedLibrary = results[1];
+      rescanLocalLibrary(notify: false);
     } catch (e) {
       if (!silent) {
         _errorMessage = e.toString();
@@ -273,10 +742,78 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteLibraryPack(String packId) async {
+  void rescanLocalLibrary({bool notify = true}) {
+    final archivedIds = _archivedLibrary.map((e) => e.packId).toSet();
+    final meta = <String, ({String title, String artist})>{};
+    for (final item in _activeLibrary) {
+      meta[item.packId] = (title: item.packTitle, artist: item.artist);
+    }
+    for (final mp in _mountedPacks) {
+      meta.putIfAbsent(mp.packId, () => (title: mp.title, artist: mp.artist));
+    }
+    for (final pk in _discoverPacks) {
+      meta.putIfAbsent(pk.packId, () => (title: pk.title, artist: pk.artist));
+    }
+    _localTracks = LocalMediaScanner.scanLibraryTracks(
+      downloadsDir: _downloadsDir,
+      mountedPacks: _mountedPacks,
+      archivedPackIds: archivedIds,
+      metaLookup: meta,
+    );
+    if (notify) notifyListeners();
+  }
+
+  bool hasLocalDownloadedCopy(String packId) {
+    if (packId.isEmpty || _downloadsDir.isEmpty) return false;
+    final dir = Directory('$_downloadsDir${Platform.pathSeparator}$packId');
+    if (!dir.existsSync()) return false;
+    try {
+      return dir.listSync(recursive: true).whereType<File>().isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setDownloadsDir(String path) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) {
+      throw const ApiException('Downloads directory path cannot be empty.');
+    }
+    final dir = Directory(trimmed);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    _downloadsDir = dir.path;
+    await prefs?.setString(downloadsDirKey, _downloadsDir);
+    rescanLocalLibrary();
+  }
+
+  Future<void> resetDownloadsDir() async {
+    _downloadsDir = await LocalMediaScanner.resolveDefaultDownloadsDir();
+    await prefs?.setString(downloadsDirKey, _downloadsDir);
+    rescanLocalLibrary();
+  }
+
+  Future<bool> openDownloadsFolder() =>
+      LocalMediaScanner.openFolderInOs(_downloadsDir);
+
+  Future<void> deleteLibraryPack(
+    String packId, {
+    bool removeLocalFiles = false,
+  }) async {
     try {
       await api.deleteLibraryPack(packId);
+      if (removeLocalFiles && _downloadsDir.isNotEmpty) {
+        final dir = Directory('$_downloadsDir${Platform.pathSeparator}$packId');
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      }
+      if (_selectedLibraryPackId == packId) {
+        _selectedLibraryPackId = '';
+      }
       await refreshLibrary();
+      await refreshDiscover(silent: true);
     } catch (e) {
       _errorMessage = e.toString();
       notifyListeners();
@@ -287,10 +824,196 @@ class AppState extends ChangeNotifier {
     try {
       await api.restoreLibraryPack(packId);
       await refreshLibrary();
+      await refreshDiscover(silent: true);
     } catch (e) {
       _errorMessage = e.toString();
       notifyListeners();
     }
+  }
+
+  Future<BuyPackResult> buyPack(PackItem pack) async {
+    final res = await api.buyPack(
+      sellerId: pack.sellerId,
+      packId: pack.packId,
+      amountCents: pack.priceCents,
+      packTitle: pack.title,
+    );
+    await Future.wait<void>(<Future<void>>[
+      refreshAccount(silent: true),
+      refreshLibrary(silent: true),
+      refreshSalesAndInvoices(silent: true),
+      refreshDiscover(silent: true),
+    ]);
+    return res;
+  }
+
+  Future<RedownloadPackResult> redownloadPack(String packId) async {
+    final res = await api.redownloadPack(packId: packId);
+    await Future.wait<void>(<Future<void>>[
+      refreshAccount(silent: true),
+      refreshLibrary(silent: true),
+      refreshSalesAndInvoices(silent: true),
+    ]);
+    return res;
+  }
+
+  Future<RatingResult> submitRating({
+    required String receiptId,
+    required int stars,
+    required String comment,
+  }) async {
+    final res = await api.submitRating(
+      receiptId: receiptId,
+      stars: stars,
+      comment: comment,
+    );
+    await refreshDiscover(silent: true);
+    return res;
+  }
+
+  Future<String> submitAbuseReport({
+    required String targetUserId,
+    required String packId,
+    required String receiptId,
+    required String category,
+    required String details,
+  }) async {
+    final id = await api.submitAbuseReport(
+      targetUserId: targetUserId,
+      packId: packId,
+      receiptId: receiptId,
+      category: category,
+      details: details,
+    );
+    return id;
+  }
+
+  Future<void> refreshSalesAndInvoices({bool silent = false}) async {
+    if (!api.isAuthenticated) return;
+    if (!silent) {
+      _isBusy = true;
+      _errorMessage = null;
+      notifyListeners();
+    }
+    try {
+      final results = await Future.wait<dynamic>(<Future<dynamic>>[
+        api.fetchSellerSales(),
+        api.fetchBuyerInvoices(),
+      ]);
+      _sellerSales = results[0] as SellerSalesData;
+      _buyerInvoices = results[1] as BuyerInvoicesData;
+    } catch (e) {
+      if (!silent) {
+        _errorMessage = e.toString();
+      }
+    } finally {
+      if (!silent) {
+        _isBusy = false;
+      }
+      notifyListeners();
+    }
+  }
+
+  String buildLedgerCsv() {
+    String esc(String s) {
+      if (!s.contains(',') && !s.contains('"') && !s.contains('\n')) return s;
+      return '"${s.replaceAll('"', '""')}"';
+    }
+
+    final buf = StringBuffer()
+      ..writeln(
+        'ledger_section,event_type,created_at_utc,receipt_id,pack_id,pack_title,'
+        'counterparty_id,gross_or_paid_cents,seller_payable_cents,platform_fee_cents,'
+        'download_count,remaining_free_downloads',
+      );
+    for (final s in _sellerSales.sales) {
+      buf.writeln(
+        'SELLER_SALE,${esc(s.eventType)},${esc(s.createdAtUtc)},${esc(s.receiptId)},'
+        '${esc(s.packId)},${esc(s.packTitle)},${esc(s.buyerId)},${s.grossAmountCents},'
+        '${s.sellerPayableCents},${s.platformFeeCents},${s.downloadCount},0',
+      );
+    }
+    for (final inv in _buyerInvoices.invoices) {
+      buf.writeln(
+        'BUYER_INVOICE,${esc(inv.eventType)},${esc(inv.createdAtUtc)},${esc(inv.receiptId)},'
+        '${esc(inv.packId)},${esc(inv.packTitle)},${esc(inv.sellerId)},${inv.amountCents},'
+        '0,0,${inv.downloadCount},${inv.remainingFreeDownloads}',
+      );
+    }
+    return buf.toString();
+  }
+
+  Future<void> exportLedgerCsv(String outputPath) async {
+    final file = File(outputPath);
+    await file.writeAsString(buildLedgerCsv());
+  }
+
+  void rescanRelayCache() {
+    final scan = LocalMediaScanner.scanRelayCache(_relayCacheDir);
+    _relayStats = _relayStats.copyWith(
+      cachedBlobs: scan.cachedBlobs,
+      cachedBytes: scan.cachedBytes,
+      cachedPackIds: scan.cachedPackIds,
+    );
+    notifyListeners();
+  }
+
+  Future<void> configureRelay({
+    required bool enabled,
+    required int maxUploadKbps,
+    required int maxCacheGb,
+  }) async {
+    final scan = LocalMediaScanner.scanRelayCache(_relayCacheDir);
+    final uid = api.currentUserId;
+    if (uid.isNotEmpty) {
+      await presence.configureRelay(
+        enabled: enabled,
+        wsUrl: PresenceClient.deriveWsUrl(api.baseUrl),
+        userId: uid,
+        cachedPackIds: scan.cachedPackIds,
+      );
+    }
+    _relayStats = _relayStats.copyWith(
+      enabled: enabled,
+      maxUploadKbps: maxUploadKbps,
+      maxCacheGb: maxCacheGb,
+      cachedBlobs: scan.cachedBlobs,
+      cachedBytes: scan.cachedBytes,
+      cachedPackIds: scan.cachedPackIds,
+    );
+    await prefs?.setBool(relayEnabledKey, enabled);
+    await prefs?.setInt(relayMaxKbpsKey, maxUploadKbps);
+    await prefs?.setInt(relayMaxCacheGbKey, maxCacheGb);
+    notifyListeners();
+  }
+
+  Future<WatermarkCheckResult> verifyWatermark(String wavPath) async {
+    final result = await WatermarkVerifier.verifyFile(wavPath);
+    _lastWatermarkResult = result;
+    notifyListeners();
+    return result;
+  }
+
+  Future<int> simulateDevTopup({
+    required String webhookSecret,
+    int amountCents = 2000,
+  }) async {
+    _devPaddleSecret = webhookSecret;
+    await prefs?.setString(devPaddleSecretKey, webhookSecret);
+    final newBalance = await api.simulatePaddleTopup(
+      webhookSecret: webhookSecret,
+      amountCents: amountCents,
+    );
+    await refreshAccount(silent: false);
+    return newBalance;
+  }
+
+  Future<void> updateProfile({
+    String? displayName,
+    String? email,
+  }) async {
+    await api.updateProfile(displayName: displayName, email: email);
+    notifyListeners();
   }
 
   Future<void> refreshNotifications({bool silent = false}) async {
@@ -300,9 +1023,7 @@ class AppState extends ChangeNotifier {
       _notifications = res.notifications;
       _unreadNotifications = res.unreadCount;
       if (!silent) notifyListeners();
-    } catch (_) {
-      // Non-fatal
-    }
+    } catch (_) {}
   }
 
   Future<void> markNotificationsRead({String? notificationId}) async {
@@ -328,9 +1049,7 @@ class AppState extends ChangeNotifier {
     try {
       _rawNotices = await api.fetchNotices();
       if (!silent) notifyListeners();
-    } catch (_) {
-      // Non-fatal
-    }
+    } catch (_) {}
   }
 
   Future<void> refreshAccount({bool silent = false}) async {
@@ -338,12 +1057,37 @@ class AppState extends ChangeNotifier {
     try {
       _walletBalance = await api.fetchWalletBalance();
       if (!silent) notifyListeners();
-    } catch (_) {
-      // Non-fatal
-    }
+    } catch (_) {}
+  }
+
+  Future<void> playLocalTracks(
+    List<LocalMediaTrack> tracks, {
+    int startIndex = 0,
+  }) async {
+    if (tracks.isEmpty) return;
+    final items = tracks.map((t) {
+      final cover = _lookupCoverB64(t.packId);
+      return PlaybackItem(
+        packId: t.packId,
+        title: t.displayName,
+        artist: t.artist.isNotEmpty ? t.artist : t.packTitle,
+        mediaUrl: t.fullPath,
+        isVideo: t.isVideo,
+        isPreview: false,
+        coverArtB64: cover,
+      );
+    }).toList(growable: false);
+    await playback.playQueue(items, startIndex: startIndex);
   }
 
   Future<void> playPack(PackItem pack, {required bool preview}) async {
+    final matchingLocal =
+        _localTracks.where((t) => t.packId == pack.packId).toList(growable: false);
+    if (!preview && matchingLocal.isNotEmpty) {
+      await playLocalTracks(matchingLocal, startIndex: 0);
+      return;
+    }
+
     if (preview) {
       final trailerId = pack.trailerPackId.isNotEmpty
           ? pack.trailerPackId
@@ -362,7 +1106,7 @@ class AppState extends ChangeNotifier {
             packTitle: pack.title,
           );
           playback.reportError(
-            'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires a peer client.',
+            'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires an active peer transfer.',
           );
           return;
         } catch (e) {
@@ -372,26 +1116,93 @@ class AppState extends ChangeNotifier {
       }
     }
     playback.reportError(
-      'Direct media streaming is served P2P from online seeders, not HTTP on server.exe.',
+      'Direct media streaming is served P2P from online seeders when not cached locally.',
     );
   }
 
   Future<void> playLibraryItem(LibraryItem item) async {
+    final matchingLocal =
+        _localTracks.where((t) => t.packId == item.packId).toList(growable: false);
+    if (matchingLocal.isNotEmpty) {
+      await playLocalTracks(matchingLocal, startIndex: 0);
+      return;
+    }
     playback.reportError(
-      'Owned packs transfer P2P from online seeders (seeder ${item.seederOnline ? 'online' : 'offline'}).',
+      'Owned pack is not cached locally yet (seeder ${item.seederOnline ? 'online' : 'offline'}).',
     );
+  }
+
+  String _lookupCoverB64(String packId) {
+    for (final mp in _mountedPacks) {
+      if (mp.packId == packId && mp.coverArtB64.isNotEmpty) {
+        return mp.coverArtB64;
+      }
+    }
+    for (final pk in _discoverPacks) {
+      if (pk.packId == packId && pk.coverArtB64.isNotEmpty) {
+        return pk.coverArtB64;
+      }
+    }
+    return '';
+  }
+
+  Future<String> _encodeImageBase64(String filePath) async {
+    final file = File(filePath);
+    if (!file.existsSync()) {
+      throw ApiException('Image file not found: $filePath');
+    }
+    final bytes = file.readAsBytesSync();
+    if (bytes.length > 96 * 1024) {
+      throw const ApiException(
+        'Image exceeds 96 KiB (128 KiB base64) Control Plane limit. Choose a smaller cover image.',
+      );
+    }
+    return base64Encode(bytes);
+  }
+
+  List<String> _cleanTags(List<String> raw) {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final t in raw) {
+      final trimmed = t.trim();
+      if (trimmed.isEmpty || trimmed.length > 32) continue;
+      if (seen.add(trimmed.toLowerCase())) {
+        out.add(trimmed);
+      }
+    }
+    return out;
   }
 
   Future<void> signOut() async {
     await playback.stop();
+    await presence.disconnect(sendStoreClose: true);
     await api.signOut();
+    _isStoreOpen = false;
     _activeLibrary = const <LibraryItem>[];
     _archivedLibrary = const <LibraryItem>[];
+    _localTracks = const <LocalMediaTrack>[];
     _notifications = const <DropNotification>[];
     _unreadNotifications = 0;
     _rawNotices = const <NetworkNotice>[];
     _walletBalance = null;
+    _sellerSales = const SellerSalesData();
+    _buyerInvoices = const BuyerInvoicesData();
+    _inspectedPack = null;
+    _inspectedSeries = null;
     notifyListeners();
+  }
+
+  void _onPresenceEvent(Map<String, dynamic> ev) {
+    final type = ev['type'] as String? ?? '';
+    if (type == 'purchase_confirmed' ||
+        type == 'download_completed' ||
+        type == 'wallet_credited') {
+      refreshAccount(silent: true);
+      refreshSalesAndInvoices(silent: true);
+      refreshLibrary(silent: true);
+    } else if (type == 'admin_message') {
+      refreshNotices(silent: true);
+    }
   }
 
   void _onNoticesChanged() {
@@ -400,7 +1211,9 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _presenceSub?.cancel();
     noticeStore.removeListener(_onNoticesChanged);
+    presence.dispose();
     super.dispose();
   }
 }

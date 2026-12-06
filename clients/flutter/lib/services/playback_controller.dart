@@ -1,8 +1,17 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+
+import '../models/relay_models.dart';
+
+enum PlaybackRepeatMode {
+  off,
+  all,
+  one,
+}
 
 class PlaybackItem {
   const PlaybackItem({
@@ -129,33 +138,52 @@ class PlaybackController extends ChangeNotifier {
   static const Duration videoPreviewCap = Duration(seconds: 60);
 
   final PlaybackBackend _backend;
-  final List<StreamSubscription<dynamic>> _subscriptions = <StreamSubscription<dynamic>>[];
+  final List<StreamSubscription<dynamic>> _subscriptions =
+      <StreamSubscription<dynamic>>[];
+  final Random _rng = Random();
   Timer? _previewGuardTimer;
 
-  List<PlaybackItem> _queue = const <PlaybackItem>[];
+  List<PlaybackItem> _queue = <PlaybackItem>[];
   int _queueIndex = -1;
   bool _isPlaying = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   double _volume = 0.85;
+  bool _isMuted = false;
+  bool _shuffle = false;
+  PlaybackRepeatMode _repeatMode = PlaybackRepeatMode.off;
+  EqualizerSettings _equalizer = const EqualizerSettings();
+  bool _inlineVideoOpen = false;
   bool _previewLimitReached = false;
   String? _lastError;
   bool _enforcingCap = false;
 
   PlaybackItem? get currentItem =>
-      (_queueIndex >= 0 && _queueIndex < _queue.length) ? _queue[_queueIndex] : null;
-  List<PlaybackItem> get queue => _queue;
+      (_queueIndex >= 0 && _queueIndex < _queue.length)
+          ? _queue[_queueIndex]
+          : null;
+  List<PlaybackItem> get queue => List<PlaybackItem>.unmodifiable(_queue);
   int get queueIndex => _queueIndex;
   bool get isPlaying => _isPlaying;
   Duration get position => _position;
   Duration get duration => _duration;
   double get volume => _volume;
+  bool get isMuted => _isMuted;
+  bool get shuffle => _shuffle;
+  PlaybackRepeatMode get repeatMode => _repeatMode;
+  EqualizerSettings get equalizer => _equalizer;
+  bool get inlineVideoOpen =>
+      _inlineVideoOpen && currentItem != null && currentItem!.isVideo;
   bool get previewLimitReached => _previewLimitReached;
   String? get lastError => _lastError;
   VideoController? get videoController => _backend.videoController;
 
-  bool get hasPrevious => _queueIndex > 0;
-  bool get hasNext => _queueIndex >= 0 && _queueIndex + 1 < _queue.length;
+  bool get hasPrevious =>
+      _queue.isNotEmpty &&
+      (_queueIndex > 0 || _repeatMode == PlaybackRepeatMode.all || _position.inSeconds > 3);
+  bool get hasNext =>
+      _queue.isNotEmpty &&
+      (_queueIndex + 1 < _queue.length || _repeatMode == PlaybackRepeatMode.all || _shuffle);
 
   Duration? get activePreviewCap {
     final item = currentItem;
@@ -179,21 +207,92 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> playQueue(List<PlaybackItem> items, {int startIndex = 0}) async {
     if (items.isEmpty) return;
-    _queue = List<PlaybackItem>.unmodifiable(items);
-    _queueIndex = startIndex.clamp(0, items.length - 1);
+    _queue = List<PlaybackItem>.from(items);
+    _queueIndex = startIndex.clamp(0, _queue.length - 1);
     await _openCurrent();
+  }
+
+  Future<void> jumpToQueueIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    _queueIndex = index;
+    await _openCurrent();
+  }
+
+  void removeFromQueue(int index) {
+    if (index < 0 || index >= _queue.length || index == _queueIndex) return;
+    _queue.removeAt(index);
+    if (index < _queueIndex) {
+      _queueIndex--;
+    }
+    notifyListeners();
+  }
+
+  Future<void> clearQueue() async {
+    await stop();
   }
 
   Future<void> next() async {
-    if (!hasNext) return;
-    _queueIndex++;
-    await _openCurrent();
+    if (_queue.isEmpty) return;
+    if (_repeatMode == PlaybackRepeatMode.one) {
+      await seek(Duration.zero);
+      await _backend.play();
+      return;
+    }
+    if (_shuffle && _queue.length > 1) {
+      var candidate = _queueIndex;
+      while (candidate == _queueIndex) {
+        candidate = _rng.nextInt(_queue.length);
+      }
+      _queueIndex = candidate;
+      await _openCurrent();
+      return;
+    }
+    if (_queueIndex + 1 < _queue.length) {
+      _queueIndex++;
+      await _openCurrent();
+    } else if (_repeatMode == PlaybackRepeatMode.all) {
+      _queueIndex = 0;
+      await _openCurrent();
+    }
   }
 
   Future<void> previous() async {
-    if (!hasPrevious) return;
-    _queueIndex--;
-    await _openCurrent();
+    if (_queue.isEmpty) return;
+    if (_position.inSeconds > 3) {
+      await seek(Duration.zero);
+      return;
+    }
+    if (_queueIndex > 0) {
+      _queueIndex--;
+      await _openCurrent();
+    } else if (_repeatMode == PlaybackRepeatMode.all) {
+      _queueIndex = _queue.length - 1;
+      await _openCurrent();
+    }
+  }
+
+  void toggleShuffle() {
+    _shuffle = !_shuffle;
+    notifyListeners();
+  }
+
+  void cycleRepeatMode() {
+    _repeatMode = switch (_repeatMode) {
+      PlaybackRepeatMode.off => PlaybackRepeatMode.all,
+      PlaybackRepeatMode.all => PlaybackRepeatMode.one,
+      PlaybackRepeatMode.one => PlaybackRepeatMode.off,
+    };
+    notifyListeners();
+  }
+
+  void setEqualizer(EqualizerSettings settings) {
+    _equalizer = settings;
+    notifyListeners();
+  }
+
+  void closeInlineVideo() {
+    _inlineVideoOpen = false;
+    notifyListeners();
   }
 
   Future<void> togglePlayPause() async {
@@ -227,16 +326,26 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> setVolume(double value) async {
     _volume = value.clamp(0.0, 1.0);
-    await _backend.setVolume(_volume);
+    if (_volume > 0 && _isMuted) {
+      _isMuted = false;
+    }
+    await _backend.setVolume(_isMuted ? 0.0 : _volume);
+    notifyListeners();
+  }
+
+  Future<void> toggleMute() async {
+    _isMuted = !_isMuted;
+    await _backend.setVolume(_isMuted ? 0.0 : _volume);
     notifyListeners();
   }
 
   Future<void> stop() async {
     _previewGuardTimer?.cancel();
     _previewGuardTimer = null;
-    _queue = const <PlaybackItem>[];
+    _queue = <PlaybackItem>[];
     _queueIndex = -1;
     _isPlaying = false;
+    _inlineVideoOpen = false;
     _position = Duration.zero;
     _duration = Duration.zero;
     _previewLimitReached = false;
@@ -262,9 +371,10 @@ class PlaybackController extends ChangeNotifier {
     _previewLimitReached = false;
     _position = Duration.zero;
     _duration = Duration.zero;
+    _inlineVideoOpen = item.isVideo;
     notifyListeners();
     try {
-      await _backend.setVolume(_volume);
+      await _backend.setVolume(_isMuted ? 0.0 : _volume);
       await _backend.open(
         item.mediaUrl,
         headers: item.httpHeaders.isEmpty ? null : item.httpHeaders,

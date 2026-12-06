@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -9,7 +8,9 @@ import 'package:kaarbit_app/main.dart';
 import 'package:kaarbit_app/services/api_client.dart';
 import 'package:kaarbit_app/services/notice_store.dart';
 import 'package:kaarbit_app/services/playback_controller.dart';
+import 'package:kaarbit_app/services/presence_client.dart';
 import 'package:kaarbit_app/state/app_state.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -51,7 +52,30 @@ class _NoopPlaybackBackend implements PlaybackBackend {
   }
 }
 
-Future<AppState> _buildTestAppState() async {
+class _FakePresenceSocket implements PresenceSocket {
+  final _ctrl = StreamController<dynamic>.broadcast();
+  final List<Map<String, dynamic>> sentFrames = <Map<String, dynamic>>[];
+  bool _closed = false;
+
+  @override
+  Stream<dynamic> get stream => _ctrl.stream;
+
+  @override
+  bool get isClosed => _closed;
+
+  @override
+  void sendText(String text) {
+    sentFrames.add(jsonDecode(text) as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> close() async {
+    _closed = true;
+    await _ctrl.close();
+  }
+}
+
+Future<AppState> _buildTestAppState({bool emptyBackend = false}) async {
   SharedPreferences.setMockInitialValues(<String, Object>{
     ApiClient.userIdKey: '00000000-0000-4000-8000-000000000001',
     ApiClient.authTokenKey: 'test-token',
@@ -61,29 +85,46 @@ Future<AppState> _buildTestAppState() async {
   final mockHttp = MockClient((req) async {
     final path = req.url.path;
     if (path == '/api/config/public') {
-      return http.Response(jsonEncode(<String, dynamic>{'fx_rate_ngn': 1600}), 200);
+      return http.Response(
+        jsonEncode(<String, dynamic>{'fx_rate_ngn': 1600}),
+        200,
+      );
     }
     if (path == '/stores/discovery') {
       return http.Response(
         jsonEncode(<String, dynamic>{
           'shelf': 'TRENDING',
-          'available_tags': <String>['afrobeats'],
-          'items': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'store_id': 'st1',
-              'seller_id': 's1',
-              'store_name': 'Kaarbit Store',
-              'pack': <String, dynamic>{
-                'pack_id': 'p1',
-                'title': 'Neon Lagos',
-                'artist': 'Artist One',
-                'media_type': 'MUSIC',
-                'price_cents': 1000,
-                'is_owned': false,
-              },
-            },
-          ],
+          'available_tags': emptyBackend ? <String>[] : <String>['Afrobeats'],
+          'items': emptyBackend
+              ? <dynamic>[]
+              : <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'store_id': 'st1',
+                    'seller_id': 's1',
+                    'store_name': 'Kaarbit Store',
+                    'pack': <String, dynamic>{
+                      'pack_id': 'p1',
+                      'title': 'Neon Lagos',
+                      'artist': 'Artist One',
+                      'media_type': 'MUSIC',
+                      'price_cents': 1000,
+                      'is_owned': false,
+                    },
+                  },
+                ],
         }),
+        200,
+      );
+    }
+    if (path == '/packs') {
+      return http.Response(
+        jsonEncode(<String, dynamic>{'packs': <dynamic>[]}),
+        200,
+      );
+    }
+    if (path == '/stores/online') {
+      return http.Response(
+        jsonEncode(<String, dynamic>{'stores': <dynamic>[]}),
         200,
       );
     }
@@ -99,10 +140,31 @@ Future<AppState> _buildTestAppState() async {
         200,
       );
     }
+    if (path == '/seller/sales') {
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'seller_id': '00000000-0000-4000-8000-000000000001',
+          'total_gross_cents': 0,
+          'total_seller_payable_cents': 0,
+          'sales': <dynamic>[],
+        }),
+        200,
+      );
+    }
+    if (path == '/buyer/invoices') {
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'buyer_id': '00000000-0000-4000-8000-000000000001',
+          'total_spent_cents': 0,
+          'invoices': <dynamic>[],
+        }),
+        200,
+      );
+    }
     if (path == '/notifications') {
       return http.Response(
         jsonEncode(<String, dynamic>{
-          'unread_count': 1,
+          'unread_count': emptyBackend ? 0 : 1,
           'notifications': <dynamic>[],
         }),
         200,
@@ -118,7 +180,7 @@ Future<AppState> _buildTestAppState() async {
       return http.Response(
         jsonEncode(<String, dynamic>{
           'user_id': '00000000-0000-4000-8000-000000000001',
-          'wallet_balance_cents': 5000,
+          'wallet_balance_cents': emptyBackend ? 0 : 5000,
           'seller_payable_cents': 0,
           'relay_earnings_cents': 0,
         }),
@@ -129,17 +191,23 @@ Future<AppState> _buildTestAppState() async {
   });
 
   final api = ApiClient(prefs: prefs, httpClient: mockHttp);
+  final presence = PresenceClient(
+    connector: (_, {headers}) async => _FakePresenceSocket(),
+  );
   final state = AppState(
     api: api,
     noticeStore: NoticeStore(prefs),
     playback: PlaybackController(backend: _NoopPlaybackBackend()),
+    presence: presence,
+    prefs: prefs,
   );
-  await state.initialize();
+  await state.initialize(resolvePlatformDirs: false);
   return state;
 }
 
 void main() {
-  testWidgets('Desktop viewport (1280x800) renders sidebar, top bar, and player',
+  testWidgets(
+      'Desktop viewport (1280x800) renders exact 1:1 sidebar, top bar, and player',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -150,9 +218,108 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('KAARBIT'), findsOneWidget);
+    expect(find.text('MAIN'), findsOneWidget);
+    expect(find.text('CREATOR'), findsOneWidget);
+    expect(find.text('NODE'), findsOneWidget);
+    expect(find.text('Publish Pack'), findsOneWidget);
+    expect(find.text('Manage Series'), findsOneWidget);
+    expect(find.text('Payouts'), findsOneWidget);
+    expect(find.text('Relay Mode'), findsOneWidget);
+    expect(find.text('Watermark Check'), findsOneWidget);
+    expect(find.text('WALLET BALANCE'), findsOneWidget);
+    expect(find.text('\$50.00'), findsOneWidget);
+    expect(find.text('Copy ID'), findsOneWidget);
+    expect(find.text('Settings & Wallet'), findsOneWidget);
+
     expect(find.text('Copy'), findsOneWidget);
     expect(find.text('Edit'), findsOneWidget);
-    expect(find.text('Neon Lagos'), findsOneWidget);
+    expect(find.text('Queue'), findsOneWidget);
+    expect(find.text('Neon Lagos'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('All 9 sidebar routes render cleanly with zero fake data on empty backend',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final state = await _buildTestAppState(emptyBackend: true);
+    await tester.pumpWidget(KaarbitApp(appState: state));
+    await tester.pumpAndSettle();
+
+    // 1. Discover empty state (no fabricated packs)
+    expect(find.text('\$0.00'), findsOneWidget);
+    expect(
+      find.text(
+        'No packs match the active discovery shelf, tag filters, or search query.',
+      ),
+      findsOneWidget,
+    );
+
+    // 2. Series empty state
+    state.setTab(NavTab.series);
+    await tester.pumpAndSettle();
+    expect(find.text('Creator Series & Episodic Drops'), findsOneWidget);
+    expect(
+      find.text(
+        'No series match the current filter. Create one in Manage Series!',
+      ),
+      findsOneWidget,
+    );
+
+    // 3. My Library empty state
+    state.setTab(NavTab.library);
+    await tester.pumpAndSettle();
+    expect(find.text('ALBUMS & PACKS (0)'), findsOneWidget);
+    expect(find.text('Open Downloads'), findsOneWidget);
+    expect(find.text('Scan'), findsOneWidget);
+
+    // 4. Publish Pack
+    state.setTab(NavTab.publishPack);
+    await tester.pumpAndSettle();
+    expect(find.text('STORE CLOSED'), findsOneWidget);
+    expect(find.text('OPEN STORE'), findsOneWidget);
+    expect(find.text('Mount Pack'), findsOneWidget);
+    expect(find.text('No packs mounted yet.'), findsOneWidget);
+
+    // 5. Manage Series
+    state.setTab(NavTab.manageSeries);
+    await tester.pumpAndSettle();
+    expect(find.text('Create New Series'), findsOneWidget);
+    expect(find.text('You have not created any series yet.'), findsOneWidget);
+
+    // 6. Payouts
+    state.setTab(NavTab.payouts);
+    await tester.pumpAndSettle();
+    expect(find.text('Sales & Invoices Ledger'), findsOneWidget);
+    expect(
+      find.text('No sales recorded for this User ID yet.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('No purchases recorded for this User ID yet.'),
+      findsOneWidget,
+    );
+
+    // 7. Relay Mode
+    state.setTab(NavTab.relay);
+    await tester.pumpAndSettle();
+    expect(find.text('Opt-In Relay Mode (Retention Engine)'), findsOneWidget);
+    expect(find.text('DISABLED'), findsOneWidget);
+
+    // 8. Watermark Check
+    state.setTab(NavTab.watermarkCheck);
+    await tester.pumpAndSettle();
+    expect(find.text('Watermark Provenance Inspector'), findsOneWidget);
+    expect(find.text('Verify Watermark'), findsOneWidget);
+
+    // 9. Settings & Wallet
+    state.setTab(NavTab.settings);
+    await tester.pumpAndSettle();
+    expect(find.text('Profile & Node Configuration'), findsOneWidget);
+    expect(find.text('Pay with Paystack'), findsOneWidget);
+
     expect(tester.takeException(), isNull);
   });
 
@@ -168,9 +335,9 @@ void main() {
 
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('Discover'), findsOneWidget);
-    expect(find.text('Series'), findsNWidgets(2)); // nav destination + filter chip
-    expect(find.text('Library'), findsOneWidget);
-    expect(find.text('Account'), findsOneWidget);
+    expect(find.text('Series'), findsWidgets);
+    expect(find.text('My Library'), findsOneWidget);
+    expect(find.text('Settings'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -184,7 +351,7 @@ void main() {
     await tester.pumpWidget(KaarbitApp(appState: state));
     await tester.pumpAndSettle();
 
-    expect(find.text('Neon Lagos'), findsOneWidget);
+    expect(find.text('Neon Lagos'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 }
