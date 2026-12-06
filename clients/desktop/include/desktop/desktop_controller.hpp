@@ -84,6 +84,8 @@ public:
     bool is_server_connected() const noexcept {
         return server_connected_.load(std::memory_order_acquire);
     }
+    std::uint32_t active_p2p_connections() const;
+    std::string peer_id() const;
 
     // Seller Mode
     bool seller_mount_pack(
@@ -108,6 +110,7 @@ public:
         const std::string& trailer_pack_id,
         bool want_video = false) const;
     bool set_store_icon(const std::filesystem::path& image_path, std::string& out_error);
+    void set_store_icon_b64(std::string b64);
     std::string store_icon_b64() const;
     bool seller_set_store_open(bool is_open, std::string& out_error);
     bool is_store_open() const noexcept {
@@ -160,6 +163,11 @@ public:
         const std::string& trailer_pack_id,
         const std::string& pack_title,
         std::string& out_error);
+    bool start_pull_with_receipt(
+        const std::string& pack_id,
+        const std::string& receipt_token_json,
+        std::string& out_error,
+        const std::string& pack_title = {});
     bool wait_for_pull_completion(std::chrono::milliseconds timeout);
 
     bool refresh_sales_and_invoices_now(std::string& out_error);
@@ -296,6 +304,7 @@ private:
     mutable std::mutex pull_mu_;
     std::condition_variable pull_cv_;
     PullProgressState pull_progress_{};
+    std::chrono::steady_clock::time_point pull_started_at_{};
     std::thread pull_thread_;
 
     mutable std::mutex mount_mu_;

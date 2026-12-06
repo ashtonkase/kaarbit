@@ -333,6 +333,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
+    final desktopSupported = state.isDesktopNodeSupported;
     final isOpen = state.isStoreOpen;
     final payable =
         state.walletBalance?.formattedSellerPayable ?? '\$0.00';
@@ -345,6 +346,36 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
+              if (!desktopSupported) ...<Widget>[
+                Container(
+                  key: const Key('publish_desktop_only_banner'),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: KaarbitTheme.warningAmber.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: KaarbitTheme.warningAmber.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: const Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.desktop_windows_rounded,
+                        color: KaarbitTheme.warningAmber,
+                        size: 20,
+                      ),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Seeding & Pack Publishing require the Desktop kaarbit-node daemon (Windows). Discover, Previews, Series, and Library playback remain 100% functional on Android.',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               // Store Status Banner
               Container(
                 padding: const EdgeInsets.all(14),
@@ -405,7 +436,8 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                               ),
                             ),
                             Text(
-                              'Creator Payable: $payable',
+                              'Creator Payable: $payable'
+                              '${state.isLocalNodeConnected && state.nodeStatus.peerId.isNotEmpty ? '  •  Node ${state.nodeStatus.peerId.substring(0, state.nodeStatus.peerId.length > 8 ? 8 : state.nodeStatus.peerId.length)} (${state.nodeStatus.activeConnections} P2P)' : ''}',
                               style: const TextStyle(
                                 color: KaarbitTheme.textMuted,
                                 fontSize: 12,
@@ -426,7 +458,9 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                         const SizedBox(width: 10),
                         ElevatedButton(
                           key: const Key('toggle_store_open_btn'),
-                          onPressed: _togglingStore ? null : _toggleStoreOpen,
+                          onPressed: (!desktopSupported || _togglingStore)
+                              ? null
+                              : _toggleStoreOpen,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: isOpen
                                 ? KaarbitTheme.dangerRed
@@ -907,7 +941,8 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
         const SizedBox(height: 14),
         ElevatedButton.icon(
           key: const Key('mount_pack_btn'),
-          onPressed: (_mounting ||
+          onPressed: (!state.isDesktopNodeSupported ||
+                  _mounting ||
                   _selectedTags.isEmpty ||
                   _selectedTags.length > 5 ||
                   (isMovie && _trailerPathCtrl.text.trim().isEmpty))

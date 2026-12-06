@@ -90,6 +90,7 @@ public:
     bool lookup_relay_pack(const std::string& pack_id, RelayCachedPack& out_pack, std::uint32_t& out_max_kbps) const;
 
     const std::string& peer_id() const noexcept { return peer_id_; }
+    std::uint32_t active_connections() const;
     const std::filesystem::path& storage_dir() const noexcept { return storage_dir_; }
     bool is_stopping() const noexcept { return stopping_.load(std::memory_order_acquire); }
     std::mutex& canonical_prep_mutex() noexcept { return canonical_prep_mutex_; }
@@ -178,7 +179,7 @@ private:
     std::unordered_map<std::string, RelayCachedPack> relay_packs_;
 
     // Active P2P sessions
-    std::mutex sessions_mutex_;
+    mutable std::mutex sessions_mutex_;
     std::unordered_map<std::string, std::shared_ptr<InboundPeerSession>> inbound_sessions_;
     std::weak_ptr<OutboundAttempt> active_outbound_;
 

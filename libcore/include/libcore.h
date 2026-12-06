@@ -38,6 +38,10 @@ int core_relay_configure(CoreNode* node, int enabled, uint32_t max_upload_kbps, 
 // Provenance / Watermark Verification
 int core_verify_watermark(const char* audio_file_path, char* out_receipt_id_buf, size_t buf_len);
 
+// Node Telemetry
+uint32_t    core_get_active_connections(CoreNode* node);
+const char* core_get_peer_id(CoreNode* node);
+
 #ifdef __cplusplus
 }
 #endif

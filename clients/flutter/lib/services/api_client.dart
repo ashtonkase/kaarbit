@@ -70,6 +70,8 @@ class SignedReceipt {
     required this.amountCents,
     required this.issuedAtUnix,
     required this.signatureHex,
+    this.publicKeyHex = '',
+    this.rawJson = const <String, dynamic>{},
   });
 
   final String receiptId;
@@ -79,6 +81,8 @@ class SignedReceipt {
   final int amountCents;
   final int issuedAtUnix;
   final String signatureHex;
+  final String publicKeyHex;
+  final Map<String, dynamic> rawJson;
 
   factory SignedReceipt.fromJson(Map<String, dynamic> json) {
     return SignedReceipt(
@@ -89,6 +93,8 @@ class SignedReceipt {
       amountCents: (json['amount_cents'] as num?)?.toInt() ?? 0,
       issuedAtUnix: (json['issued_at_unix'] as num?)?.toInt() ?? 0,
       signatureHex: (json['signature_hex'] as String?) ?? '',
+      publicKeyHex: (json['public_key_hex'] as String?) ?? '',
+      rawJson: Map<String, dynamic>.from(json),
     );
   }
 }

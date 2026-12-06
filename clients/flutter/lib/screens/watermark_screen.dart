@@ -129,9 +129,9 @@ class _WatermarkScreenState extends State<WatermarkScreen> {
                           ? Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                const Text(
-                                  'VERIFIED PROVENANCE',
-                                  style: TextStyle(
+                                Text(
+                                  'VERIFIED PROVENANCE${widget.appState.lastWatermarkSource.isNotEmpty ? '  (${widget.appState.lastWatermarkSource})' : ''}',
+                                  style: const TextStyle(
                                     color: KaarbitTheme.ownedGreen,
                                     fontSize: 14,
                                     fontWeight: FontWeight.w800,

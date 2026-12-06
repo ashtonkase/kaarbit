@@ -106,3 +106,18 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Bundle headless C++ P2P node daemon (`kaarbit-node.exe`) into `node/` subfolder
+# so its vcpkg runtime DLLs stay isolated from `media_kit` DLLs in root.
+set(KAARBIT_NODE_RELEASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/msvc-v145/clients/node/Release")
+if(EXISTS "${KAARBIT_NODE_RELEASE_DIR}/kaarbit-node.exe")
+  install(FILES "${KAARBIT_NODE_RELEASE_DIR}/kaarbit-node.exe"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/node"
+    COMPONENT Runtime)
+  file(GLOB KAARBIT_NODE_DLLS "${KAARBIT_NODE_RELEASE_DIR}/*.dll")
+  if(KAARBIT_NODE_DLLS)
+    install(FILES ${KAARBIT_NODE_DLLS}
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/node"
+      COMPONENT Runtime)
+  endif()
+endif()

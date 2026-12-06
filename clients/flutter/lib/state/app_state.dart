@@ -12,12 +12,14 @@ import '../models/library_item.dart';
 import '../models/local_media_track.dart';
 import '../models/mounted_pack.dart';
 import '../models/network_notice.dart';
+import '../models/node_models.dart';
 import '../models/pack_item.dart';
 import '../models/relay_models.dart';
 import '../models/series_item.dart';
 import '../models/wallet_balance.dart';
 import '../services/api_client.dart';
 import '../services/local_media_scanner.dart';
+import '../services/local_node_client.dart';
 import '../services/notice_store.dart';
 import '../services/playback_controller.dart';
 import '../services/presence_client.dart';
@@ -66,8 +68,10 @@ class AppState extends ChangeNotifier {
     required this.noticeStore,
     required this.playback,
     PresenceClient? presence,
+    LocalNodeClient? localNode,
     this.prefs,
-  }) : presence = presence ?? PresenceClient() {
+  })  : presence = presence ?? PresenceClient(),
+        localNode = localNode ?? LocalNodeClient() {
     noticeStore.addListener(_onNoticesChanged);
     _presenceSub = this.presence.events.listen(_onPresenceEvent);
     _loadLocalPrefs();
@@ -85,8 +89,12 @@ class AppState extends ChangeNotifier {
   final NoticeStore noticeStore;
   final PlaybackController playback;
   final PresenceClient presence;
+  final LocalNodeClient localNode;
   final SharedPreferences? prefs;
   StreamSubscription<Map<String, dynamic>>? _presenceSub;
+  WebSocket? _nodeEventsSocket;
+  StreamSubscription<dynamic>? _nodeEventsSub;
+  Timer? _pullPollTimer;
 
   NavTab _currentTab = NavTab.discover;
   bool _isOnline = false;
@@ -137,8 +145,12 @@ class AppState extends ChangeNotifier {
   RelayStats _relayStats = const RelayStats();
   String _relayCacheDir = '';
 
-  // Watermark Inspector
+  // Watermark Inspector & Local Node Bridge
   WatermarkCheckResult? _lastWatermarkResult;
+  String _lastWatermarkSource = '';
+  NodeStatus _nodeStatus = const NodeStatus();
+  PullProgress _pullProgress = const PullProgress();
+  final Map<String, String> _pullPackTitles = <String, String>{};
 
   // Notifications, Notices, Wallet
   List<DropNotification> _notifications = const <DropNotification>[];
@@ -204,6 +216,11 @@ class AppState extends ChangeNotifier {
 
   RelayStats get relayStats => _relayStats;
   WatermarkCheckResult? get lastWatermarkResult => _lastWatermarkResult;
+  String get lastWatermarkSource => _lastWatermarkSource;
+  bool get isDesktopNodeSupported => localNode.isDesktopNodeSupported;
+  bool get isLocalNodeConnected => localNode.isConnected;
+  NodeStatus get nodeStatus => _nodeStatus;
+  PullProgress get pullProgress => _pullProgress;
 
   List<DropNotification> get notifications => _notifications;
   int get unreadNotifications => _unreadNotifications;
@@ -256,7 +273,36 @@ class AppState extends ChangeNotifier {
       _relayCacheDir = await LocalMediaScanner.resolveRelayCacheDir();
       rescanRelayCache();
     }
-    await refreshAll();
+    await refreshAll(syncLocalNode: resolvePlatformDirs || localNode.isConnected);
+  }
+
+  Future<void> _syncLocalNode() async {
+    if (!localNode.isDesktopNodeSupported || !api.isAuthenticated) return;
+    final ok = await localNode.ensureStartedAndConfigured(
+      serverUrl: api.baseUrl,
+      userId: api.currentUserId,
+      userHandle: session?.displayName ?? 'KAARBIT Creator',
+      downloadDir: _downloadsDir,
+      storeIconB64: _storeIconB64,
+    );
+    if (ok) {
+      try {
+        _nodeStatus = await localNode.fetchStatus();
+        _isStoreOpen = _nodeStatus.storeOpen;
+      } catch (_) {}
+    }
+  }
+
+  Future<void> shutdownLocalNode() async {
+    _pullPollTimer?.cancel();
+    _pullPollTimer = null;
+    await _nodeEventsSub?.cancel();
+    _nodeEventsSub = null;
+    try {
+      await _nodeEventsSocket?.close();
+    } catch (_) {}
+    _nodeEventsSocket = null;
+    await localNode.shutdown();
   }
 
   void setTab(NavTab tab) {
@@ -427,12 +473,15 @@ class AppState extends ChangeNotifier {
     refreshLibrary(silent: true);
   }
 
-  Future<void> refreshAll() async {
+  Future<void> refreshAll({bool syncLocalNode = true}) async {
     _isBusy = true;
     _errorMessage = null;
     notifyListeners();
     try {
       _isOnline = await api.checkHealth();
+      if (syncLocalNode) {
+        await _syncLocalNode();
+      }
       await Future.wait<void>(<Future<void>>[
         refreshDiscover(silent: true),
         refreshSeries(silent: true),
@@ -636,18 +685,24 @@ class AppState extends ChangeNotifier {
     if (uid.isEmpty) {
       throw const ApiException('Sign in required to open or close your store.');
     }
-    final wsUrl = PresenceClient.deriveWsUrl(api.baseUrl);
-    await presence.setStoreOpen(
-      open: open,
-      wsUrl: wsUrl,
-      userId: uid,
-      storeName: session?.displayName ?? 'KAARBIT Creator',
-      storeIconB64: _storeIconB64,
-      mountedPacks: _mountedPacks,
-    );
-    _isStoreOpen = open;
-    _statusMessage =
-        open ? 'Store is now LIVE.' : 'Store closed.';
+    if (localNode.isConnected) {
+      _nodeStatus = open
+          ? await localNode.openStore(storeIconB64: _storeIconB64)
+          : await localNode.closeStore();
+      _isStoreOpen = _nodeStatus.storeOpen;
+    } else {
+      final wsUrl = PresenceClient.deriveWsUrl(api.baseUrl);
+      await presence.setStoreOpen(
+        open: open,
+        wsUrl: wsUrl,
+        userId: uid,
+        storeName: session?.displayName ?? 'KAARBIT Creator',
+        storeIconB64: _storeIconB64,
+        mountedPacks: _mountedPacks,
+      );
+      _isStoreOpen = open;
+    }
+    _statusMessage = open ? 'Store is now LIVE.' : 'Store closed.';
     notifyListeners();
     await refreshOnlineStores(silent: true);
     await refreshDiscover(silent: true);
@@ -657,6 +712,17 @@ class AppState extends ChangeNotifier {
     final b64 = await _encodeImageBase64(imagePath);
     _storeIconB64 = b64;
     await prefs?.setString(storeIconB64Key, b64);
+    if (localNode.isConnected && api.isAuthenticated) {
+      try {
+        await localNode.configure(
+          serverUrl: api.baseUrl,
+          userId: api.currentUserId,
+          userHandle: session?.displayName ?? 'KAARBIT Creator',
+          downloadDir: _downloadsDir,
+          storeIconB64: b64,
+        );
+      } catch (_) {}
+    }
     notifyListeners();
   }
 
@@ -736,25 +802,57 @@ class AppState extends ChangeNotifier {
         ? ApiClient.generateUuidV4()
         : '';
 
-    await api.publishPack(
-      packId: normPackId,
-      title: title.trim(),
-      artist: artist.trim().isNotEmpty
-          ? artist.trim()
-          : (session?.displayName ?? 'Creator'),
-      mediaType: normMediaType,
-      priceCents: priceCents,
-      tags: cleanTags,
-      isTrailer: false,
-      trailerPackId: trailerPackId,
-      coverArtB64: coverB64,
-      hasInlineTrailer: trailerPackId.isNotEmpty,
-      trailerTitle: isMovie
-          ? '${title.trim()} (Trailer)'
-          : '${title.trim()} (30s Preview)',
-      seriesId: seriesId,
-      episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
-    );
+    var resolvedTrailerPackId = trailerPackId;
+    if (localNode.isConnected) {
+      final res = await localNode.mountPack(
+        packId: normPackId,
+        folderPath: folderPath.trim(),
+        title: title.trim(),
+        artist: artist.trim().isNotEmpty
+            ? artist.trim()
+            : (session?.displayName ?? 'Creator'),
+        priceCents: priceCents,
+        mediaType: normMediaType,
+        tags: cleanTags,
+        description: description.trim(),
+        coverArtPath: coverArtPath.trim(),
+        coverArtB64: coverB64,
+        trailerFilePath: trailerFilePath.trim(),
+        previewTrackRelPath: previewTrackRelPath,
+        seriesId: seriesId,
+        episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
+      );
+      final rawMp = res['mounted_pack'];
+      if (rawMp is Map<String, dynamic>) {
+        final nativeTrailer = (rawMp['trailer_pack_id'] as String?) ?? '';
+        if (nativeTrailer.isNotEmpty) {
+          resolvedTrailerPackId = nativeTrailer;
+        }
+      }
+      try {
+        _nodeStatus = await localNode.fetchStatus();
+      } catch (_) {}
+    } else {
+      await api.publishPack(
+        packId: normPackId,
+        title: title.trim(),
+        artist: artist.trim().isNotEmpty
+            ? artist.trim()
+            : (session?.displayName ?? 'Creator'),
+        mediaType: normMediaType,
+        priceCents: priceCents,
+        tags: cleanTags,
+        isTrailer: false,
+        trailerPackId: trailerPackId,
+        coverArtB64: coverB64,
+        hasInlineTrailer: trailerPackId.isNotEmpty,
+        trailerTitle: isMovie
+            ? '${title.trim()} (Trailer)'
+            : '${title.trim()} (30s Preview)',
+        seriesId: seriesId,
+        episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
+      );
+    }
 
     final mounted = MountedPack(
       packId: normPackId,
@@ -768,7 +866,7 @@ class AppState extends ChangeNotifier {
       description: description.trim(),
       coverArtPath: coverArtPath.trim(),
       coverArtB64: coverB64,
-      trailerPackId: trailerPackId,
+      trailerPackId: resolvedTrailerPackId,
       trailerFilePath: trailerFilePath.trim(),
       previewTrackRelPath: previewTrackRelPath,
       tags: cleanTags,
@@ -782,7 +880,7 @@ class AppState extends ChangeNotifier {
     await _saveMountedPacks();
     LocalMediaScanner.writePackManifestBestEffort(mounted);
 
-    if (_isStoreOpen) {
+    if (_isStoreOpen && !localNode.isConnected) {
       presence.announceMountedPack(mounted);
     }
 
@@ -864,12 +962,32 @@ class AppState extends ChangeNotifier {
     }
     _downloadsDir = dir.path;
     await prefs?.setString(downloadsDirKey, _downloadsDir);
+    if (localNode.isConnected && api.isAuthenticated) {
+      try {
+        await localNode.configure(
+          serverUrl: api.baseUrl,
+          userId: api.currentUserId,
+          userHandle: session?.displayName ?? 'KAARBIT Creator',
+          downloadDir: _downloadsDir,
+        );
+      } catch (_) {}
+    }
     rescanLocalLibrary();
   }
 
   Future<void> resetDownloadsDir() async {
     _downloadsDir = await LocalMediaScanner.resolveDefaultDownloadsDir();
     await prefs?.setString(downloadsDirKey, _downloadsDir);
+    if (localNode.isConnected && api.isAuthenticated) {
+      try {
+        await localNode.configure(
+          serverUrl: api.baseUrl,
+          userId: api.currentUserId,
+          userHandle: session?.displayName ?? 'KAARBIT Creator',
+          downloadDir: _downloadsDir,
+        );
+      } catch (_) {}
+    }
     rescanLocalLibrary();
   }
 
@@ -917,6 +1035,15 @@ class AppState extends ChangeNotifier {
       amountCents: pack.priceCents,
       packTitle: pack.title,
     );
+    if (localNode.isConnected) {
+      try {
+        await startPackDownload(
+          packId: pack.packId,
+          receiptToken: res.receiptToken.rawJson,
+          packTitle: pack.title,
+        );
+      } catch (_) {}
+    }
     await Future.wait<void>(<Future<void>>[
       refreshAccount(silent: true),
       refreshLibrary(silent: true),
@@ -926,14 +1053,135 @@ class AppState extends ChangeNotifier {
     return res;
   }
 
-  Future<RedownloadPackResult> redownloadPack(String packId) async {
+  Future<RedownloadPackResult> redownloadPack(
+    String packId, {
+    String packTitle = '',
+  }) async {
     final res = await api.redownloadPack(packId: packId);
+    if (localNode.isConnected) {
+      await startPackDownload(
+        packId: packId,
+        receiptToken: res.receiptToken.rawJson,
+        packTitle: packTitle,
+      );
+    }
     await Future.wait<void>(<Future<void>>[
       refreshAccount(silent: true),
       refreshLibrary(silent: true),
       refreshSalesAndInvoices(silent: true),
     ]);
     return res;
+  }
+
+  Future<void> downloadOwnedPack(
+    String packId, {
+    String packTitle = '',
+  }) async {
+    if (!localNode.isConnected) {
+      throw const ApiException(
+        'P2P pack download requires the Desktop kaarbit-node daemon.',
+      );
+    }
+    await redownloadPack(packId, packTitle: packTitle);
+  }
+
+  Future<void> startPackDownload({
+    required String packId,
+    Map<String, dynamic>? receiptToken,
+    String mode = 'receipt',
+    String sellerId = '',
+    int amountCents = 0,
+    String packTitle = '',
+  }) async {
+    if (packTitle.isNotEmpty) {
+      _pullPackTitles[packId] = packTitle;
+    }
+    final initial = await localNode.startDownload(
+      packId: packId,
+      mode: mode,
+      receiptToken: receiptToken,
+      sellerId: sellerId,
+      amountCents: amountCents,
+      packTitle: packTitle,
+      downloadDir: _downloadsDir,
+    );
+    _applyPullProgress(initial);
+    unawaited(_attachNodeEventsAndPoll());
+  }
+
+  void clearPullProgress() {
+    if (_pullProgress.active) return;
+    _pullProgress = const PullProgress();
+    notifyListeners();
+  }
+
+  void _applyPullProgress(PullProgress next) {
+    final resolvedTitle = next.packTitle.isNotEmpty
+        ? next.packTitle
+        : (_pullPackTitles[next.packId] ?? _pullProgress.packTitle);
+    _pullProgress = next.copyWith(packTitle: resolvedTitle);
+    notifyListeners();
+  }
+
+  Future<void> _attachNodeEventsAndPoll() async {
+    if (_nodeEventsSocket == null && localNode.isConnected) {
+      final sock = await localNode.connectEventsSocket();
+      if (sock != null) {
+        _nodeEventsSocket = sock;
+        _nodeEventsSub = sock.listen(
+          (raw) {
+            if (raw is! String || raw.isEmpty) return;
+            try {
+              final decoded = jsonDecode(raw) as Map<String, dynamic>;
+              final rawPull = decoded['pull_progress'];
+              if (rawPull is Map<String, dynamic>) {
+                final next = PullProgress.fromJson(rawPull);
+                final wasActive = _pullProgress.active;
+                _applyPullProgress(next);
+                if (wasActive && next.succeeded && !next.active) {
+                  _onPullSucceeded();
+                }
+              }
+            } catch (_) {}
+          },
+          onDone: () {
+            _nodeEventsSocket = null;
+          },
+          onError: (_) {
+            _nodeEventsSocket = null;
+          },
+        );
+      }
+    }
+
+    _pullPollTimer?.cancel();
+    _pullPollTimer = Timer.periodic(const Duration(milliseconds: 250), (t) async {
+      if (!localNode.isConnected) {
+        t.cancel();
+        return;
+      }
+      try {
+        final st = await localNode.fetchStatus();
+        _nodeStatus = st;
+        final wasActive = _pullProgress.active;
+        _applyPullProgress(st.pullProgress);
+        if (!st.pullProgress.active) {
+          t.cancel();
+          _pullPollTimer = null;
+          if (wasActive && st.pullProgress.succeeded) {
+            _onPullSucceeded();
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  void _onPullSucceeded() {
+    rescanLocalLibrary();
+    rescanRelayCache();
+    refreshLibrary(silent: true);
+    refreshAccount(silent: true);
+    refreshSalesAndInvoices(silent: true);
   }
 
   Future<RatingResult> submitRating({
@@ -1043,23 +1291,43 @@ class AppState extends ChangeNotifier {
     required int maxCacheGb,
   }) async {
     final scan = LocalMediaScanner.scanRelayCache(_relayCacheDir);
-    final uid = api.currentUserId;
-    if (uid.isNotEmpty) {
-      await presence.configureRelay(
+    if (localNode.isConnected) {
+      _nodeStatus = await localNode.toggleRelay(
         enabled: enabled,
-        wsUrl: PresenceClient.deriveWsUrl(api.baseUrl),
-        userId: uid,
+        maxUploadKbps: maxUploadKbps,
+        maxCacheGb: maxCacheGb,
+      );
+      _relayStats = _relayStats.copyWith(
+        enabled: _nodeStatus.relayEnabled,
+        maxUploadKbps: _nodeStatus.relayMaxUploadKbps,
+        maxCacheGb: _nodeStatus.relayMaxCacheGb,
+        cachedBlobs: _nodeStatus.relayCachedBlobs > 0
+            ? _nodeStatus.relayCachedBlobs
+            : scan.cachedBlobs,
+        cachedBytes: _nodeStatus.relayCachedBytes > 0
+            ? _nodeStatus.relayCachedBytes
+            : scan.cachedBytes,
+        cachedPackIds: scan.cachedPackIds,
+      );
+    } else {
+      final uid = api.currentUserId;
+      if (uid.isNotEmpty) {
+        await presence.configureRelay(
+          enabled: enabled,
+          wsUrl: PresenceClient.deriveWsUrl(api.baseUrl),
+          userId: uid,
+          cachedPackIds: scan.cachedPackIds,
+        );
+      }
+      _relayStats = _relayStats.copyWith(
+        enabled: enabled,
+        maxUploadKbps: maxUploadKbps,
+        maxCacheGb: maxCacheGb,
+        cachedBlobs: scan.cachedBlobs,
+        cachedBytes: scan.cachedBytes,
         cachedPackIds: scan.cachedPackIds,
       );
     }
-    _relayStats = _relayStats.copyWith(
-      enabled: enabled,
-      maxUploadKbps: maxUploadKbps,
-      maxCacheGb: maxCacheGb,
-      cachedBlobs: scan.cachedBlobs,
-      cachedBytes: scan.cachedBytes,
-      cachedPackIds: scan.cachedPackIds,
-    );
     await prefs?.setBool(relayEnabledKey, enabled);
     await prefs?.setInt(relayMaxKbpsKey, maxUploadKbps);
     await prefs?.setInt(relayMaxCacheGbKey, maxCacheGb);
@@ -1067,7 +1335,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<WatermarkCheckResult> verifyWatermark(String wavPath) async {
-    final result = await WatermarkVerifier.verifyFile(wavPath);
+    WatermarkCheckResult result;
+    if (localNode.isConnected) {
+      result = await localNode.verifyWatermark(wavPath);
+      _lastWatermarkSource = 'C++ Native Node';
+    } else {
+      result = await WatermarkVerifier.verifyFile(wavPath);
+      _lastWatermarkSource = 'Local Verifier';
+    }
     _lastWatermarkResult = result;
     notifyListeners();
     return result;
@@ -1184,6 +1459,14 @@ class AppState extends ChangeNotifier {
             trailerPackId: trailerId,
             packTitle: pack.title,
           );
+          if (localNode.isConnected) {
+            await startPackDownload(
+              packId: trailerId,
+              receiptToken: pull.receiptToken.rawJson,
+              packTitle: '${pack.title} (Preview)',
+            );
+            return;
+          }
           playback.reportError(
             'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires an active peer transfer.',
           );
@@ -1204,6 +1487,14 @@ class AppState extends ChangeNotifier {
         _localTracks.where((t) => t.packId == item.packId).toList(growable: false);
     if (matchingLocal.isNotEmpty) {
       await playLocalTracks(matchingLocal, startIndex: 0);
+      return;
+    }
+    if (localNode.isConnected) {
+      try {
+        await downloadOwnedPack(item.packId, packTitle: item.packTitle);
+      } catch (e) {
+        playback.reportError(e.toString());
+      }
       return;
     }
     playback.reportError(
@@ -1290,9 +1581,13 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _pullPollTimer?.cancel();
+    _nodeEventsSub?.cancel();
+    _nodeEventsSocket?.close();
     _presenceSub?.cancel();
     noticeStore.removeListener(_onNoticesChanged);
     presence.dispose();
+    localNode.dispose();
     super.dispose();
   }
 }

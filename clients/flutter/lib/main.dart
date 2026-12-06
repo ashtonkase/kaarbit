@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,13 +40,38 @@ Future<void> main() async {
   runApp(KaarbitApp(appState: appState));
 }
 
-class KaarbitApp extends StatelessWidget {
+class KaarbitApp extends StatefulWidget {
   const KaarbitApp({super.key, required this.appState});
 
   final AppState appState;
 
   @override
+  State<KaarbitApp> createState() => _KaarbitAppState();
+}
+
+class _KaarbitAppState extends State<KaarbitApp> {
+  AppLifecycleListener? _lifecycleListener;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: () async {
+        await widget.appState.shutdownLocalNode();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final appState = widget.appState;
     return MaterialApp(
       title: 'KAARBIT',
       debugShowCheckedModeBanner: false,

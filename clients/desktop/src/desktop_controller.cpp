@@ -959,6 +959,28 @@ DesktopConfig DesktopController::config() const {
     return config_;
 }
 
+std::uint32_t DesktopController::active_p2p_connections() const {
+    CoreNode* node = nullptr;
+    {
+        std::lock_guard lock(state_mu_);
+        node = core_node_;
+    }
+    return node ? core_get_active_connections(node) : 0U;
+}
+
+std::string DesktopController::peer_id() const {
+    CoreNode* node = nullptr;
+    {
+        std::lock_guard lock(state_mu_);
+        node = core_node_;
+    }
+    if (!node) {
+        return {};
+    }
+    const char* pid = core_get_peer_id(node);
+    return pid ? std::string(pid) : std::string{};
+}
+
 bool DesktopController::seller_mount_pack(
     const std::string& pack_id,
     const std::filesystem::path& folder_path,
@@ -1172,6 +1194,14 @@ bool DesktopController::set_store_icon(const std::filesystem::path& image_path, 
     save_profile_state_best_effort();
     set_status_banner("Store icon updated.");
     return true;
+}
+
+void DesktopController::set_store_icon_b64(std::string b64) {
+    {
+        std::lock_guard lock(state_mu_);
+        store_icon_b64_ = std::move(b64);
+    }
+    save_profile_state_best_effort();
 }
 
 std::string DesktopController::store_icon_b64() const {
@@ -2283,11 +2313,13 @@ bool DesktopController::start_buy_and_pull(
 
     {
         std::lock_guard lock(pull_mu_);
+        pull_started_at_ = std::chrono::steady_clock::now();
         pull_progress_ = PullProgressState{
             .active = true,
             .pack_id = pack_id,
             .chunks_done = 0,
             .chunks_total = 0,
+            .speed_kbps = 0.0,
             .status_code = 0,
             .status_message = "Purchasing license on Control Plane...",
             .final_path = {},
@@ -2422,11 +2454,13 @@ bool DesktopController::start_redownload_and_pull(
 
     {
         std::lock_guard lock(pull_mu_);
+        pull_started_at_ = std::chrono::steady_clock::now();
         pull_progress_ = PullProgressState{
             .active = true,
             .pack_id = pack_id,
             .chunks_done = 0,
             .chunks_total = 0,
+            .speed_kbps = 0.0,
             .status_code = 0,
             .status_message = "Requesting fresh re-download token...",
             .final_path = {},
@@ -2551,11 +2585,13 @@ bool DesktopController::start_trailer_pull(
 
     {
         std::lock_guard lock(pull_mu_);
+        pull_started_at_ = std::chrono::steady_clock::now();
         pull_progress_ = PullProgressState{
             .active = true,
             .pack_id = trailer_pack_id,
             .chunks_done = 0,
             .chunks_total = 0,
+            .speed_kbps = 0.0,
             .status_code = 0,
             .status_message = "Requesting trailer pull...",
             .final_path = {},
@@ -2640,6 +2676,118 @@ bool DesktopController::start_trailer_pull(
     return true;
 }
 
+bool DesktopController::start_pull_with_receipt(
+    const std::string& pack_id,
+    const std::string& receipt_token_json,
+    std::string& out_error,
+    const std::string& pack_title) {
+    if (pack_id.empty()) {
+        out_error = "pack_id is required";
+        return false;
+    }
+    if (receipt_token_json.empty()) {
+        out_error = "receipt_token_json is required";
+        return false;
+    }
+
+    {
+        std::lock_guard lock(pull_mu_);
+        if (pull_progress_.active) {
+            out_error = "Another pack transfer is already in progress";
+            return false;
+        }
+    }
+
+    if (pull_thread_.joinable()) {
+        pull_thread_.join();
+    }
+
+    CoreNode* node = nullptr;
+    std::filesystem::path dl_dir;
+    {
+        std::lock_guard lock(state_mu_);
+        node = core_node_;
+        dl_dir = config_.download_dir;
+        if (!pack_title.empty()) {
+            pack_meta_cache_[pack_id].title = pack_title;
+        }
+    }
+    if (!node) {
+        out_error = "CoreNode is not connected";
+        return false;
+    }
+    if (!dl_dir.empty() && !ensure_directory_writable(dl_dir, out_error)) {
+        push_toast("error", "Download Folder Not Writable", out_error, 8.0F);
+        return false;
+    }
+
+    {
+        std::lock_guard lock(pull_mu_);
+        pull_started_at_ = std::chrono::steady_clock::now();
+        pull_progress_ = PullProgressState{
+            .active = true,
+            .pack_id = pack_id,
+            .chunks_done = 0,
+            .chunks_total = 0,
+            .speed_kbps = 0.0,
+            .status_code = 0,
+            .status_message = "Connecting to P2P seeder...",
+            .final_path = {},
+            .succeeded = false,
+            .failed = false,
+        };
+    }
+
+    pull_thread_ = std::thread([this, node, pack_id, receipt_token_json]() {
+        const int rc = core_buyer_pull_pack(
+            node,
+            pack_id.c_str(),
+            reinterpret_cast<const uint8_t*>(receipt_token_json.data()),
+            receipt_token_json.size(),
+            &DesktopController::on_core_progress,
+            &DesktopController::on_core_status,
+            this);
+
+        if (rc == 0) {
+            rescan_library();
+            rescan_relay_cache();
+            save_profile_state_best_effort();
+            std::string bal_err;
+            (void)refresh_wallet_balance_now(bal_err);
+            (void)refresh_owned_packs_now(bal_err);
+            (void)refresh_sales_and_invoices_now(bal_err);
+        }
+
+        {
+            std::lock_guard lock(pull_mu_);
+            pull_progress_.active = false;
+            if (rc == 0) {
+                pull_progress_.succeeded = true;
+                pull_progress_.failed = false;
+                if (pull_progress_.status_message.empty()) {
+                    pull_progress_.status_message = "Transfer verified (BLAKE3 + Watermark)";
+                }
+            } else {
+                pull_progress_.succeeded = false;
+                pull_progress_.failed = true;
+                pull_progress_.status_code = rc;
+                if (pull_progress_.status_message.empty()) {
+                    pull_progress_.status_message = "P2P pull failed (code " + std::to_string(rc) + ")";
+                }
+            }
+        }
+        pull_cv_.notify_all();
+
+        if (rc == 0) {
+            set_status_banner("Pack pulled & verified: " + short_id(pack_id));
+        } else {
+            set_status_banner("Pack pull failed (code " + std::to_string(rc) + ")");
+        }
+    });
+
+    return true;
+}
+
 bool DesktopController::wait_for_pull_completion(std::chrono::milliseconds timeout) {
     std::unique_lock lock(pull_mu_);
     return pull_cv_.wait_for(lock, timeout, [&]() {
@@ -2662,6 +2810,13 @@ void DesktopController::on_core_progress(
     }
     self->pull_progress_.chunks_done = chunks_done;
     self->pull_progress_.chunks_total = chunks_total;
+    if (self->pull_started_at_.time_since_epoch().count() > 0) {
+        const auto elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - self->pull_started_at_).count();
+        if (elapsed >= 0.05) {
+            self->pull_progress_.speed_kbps = (static_cast<double>(chunks_done) * 64.0) / elapsed;
+        }
+    }
     self->pull_progress_.status_message =
         "Pulling chunk " + std::to_string(chunks_done) + "/" + std::to_string(chunks_total);
 }

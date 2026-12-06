@@ -1123,6 +1123,13 @@ void NodeEngine::set_event_callback(CoreEventCb cb, void* user_data) {
     event_cb_user_data_ = user_data;
 }
 
+std::uint32_t NodeEngine::active_connections() const {
+    std::lock_guard lock(sessions_mutex_);
+    const std::uint32_t inbound = static_cast<std::uint32_t>(inbound_sessions_.size());
+    const std::uint32_t outbound = active_outbound_.expired() ? 0U : 1U;
+    return inbound + outbound;
+}
+
 int NodeEngine::set_download_dir(const std::filesystem::path& download_dir) {
     if (download_dir.empty()) {
         std::lock_guard lock(state_mutex_);

@@ -155,4 +155,22 @@ int core_verify_watermark(const char* audio_file_path, char* out_receipt_id_buf,
     }
 }
 
+uint32_t core_get_active_connections(CoreNode* node) {
+    if (!node || !node->engine) {
+        return 0U;
+    }
+    try {
+        return node->engine->active_connections();
+    } catch (...) {
+        return 0U;
+    }
+}
+
+const char* core_get_peer_id(CoreNode* node) {
+    if (!node || !node->engine) {
+        return "";
+    }
+    return node->engine->peer_id().c_str();
+}
+
 } // extern "C"

@@ -4,6 +4,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../models/ledger_models.dart';
 import '../models/library_item.dart';
 import '../models/local_media_track.dart';
+import '../models/node_models.dart';
 import '../services/local_media_scanner.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
@@ -180,6 +181,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
           const SizedBox(height: 12),
+
+          if (state.pullProgress.active ||
+              state.pullProgress.succeeded ||
+              state.pullProgress.failed) ...<Widget>[
+            _P2pTransferBanner(
+              progress: state.pullProgress,
+              onDismiss: state.clearPullProgress,
+            ),
+            const SizedBox(height: 12),
+          ],
 
           if (showArchived)
             Expanded(child: _buildTrashView(context, state, archivedItems))
@@ -647,8 +658,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   )
                 else if (selectedGroup.cloudItem != null)
                   ElevatedButton.icon(
-                    onPressed: () =>
-                        state.playLibraryItem(selectedGroup.cloudItem!),
+                    key: const Key('library_redownload_btn'),
+                    onPressed: state.pullProgress.active
+                        ? null
+                        : () async {
+                            try {
+                              await state.playLibraryItem(
+                                selectedGroup.cloudItem!,
+                              );
+                            } catch (e) {
+                              if (mounted) {
+                                setState(() {
+                                  _feedbackIsError = true;
+                                  _feedback = e.toString();
+                                });
+                              }
+                            }
+                          },
                     icon: const Icon(Icons.cloud_download_rounded, size: 16),
                     label: const Text('Re-download'),
                     style: ElevatedButton.styleFrom(
@@ -855,4 +881,108 @@ class _AlbumGroup {
   bool hasVideo;
   final LibraryItem? cloudItem;
   final List<LocalMediaTrack> tracks;
+}
+
+class _P2pTransferBanner extends StatelessWidget {
+  const _P2pTransferBanner({
+    required this.progress,
+    required this.onDismiss,
+  });
+
+  final PullProgress progress;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = progress.failed
+        ? KaarbitTheme.dangerRed
+        : (progress.succeeded
+            ? KaarbitTheme.ownedGreen
+            : KaarbitTheme.accentHover);
+    final label = progress.packTitle.isNotEmpty
+        ? progress.packTitle
+        : progress.packId;
+    final chunksText = progress.chunksTotal > 0
+        ? '${progress.chunksDone}/${progress.chunksTotal} chunks'
+        : (progress.active ? 'Connecting...' : '');
+    final speedText = progress.formattedSpeed;
+
+    return Container(
+      key: const Key('p2p_transfer_banner'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: KaarbitTheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderColor.withValues(alpha: 0.7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                progress.failed
+                    ? Icons.error_outline_rounded
+                    : (progress.succeeded
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.downloading_rounded),
+                color: borderColor,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  progress.active
+                      ? 'P2P Download: $label'
+                      : (progress.succeeded
+                          ? 'Download Complete: $label'
+                          : 'Download Failed: $label'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              if (chunksText.isNotEmpty)
+                Text(
+                  speedText.isNotEmpty ? '$chunksText • $speedText' : chunksText,
+                  style: const TextStyle(
+                    color: KaarbitTheme.textMuted,
+                    fontSize: 12,
+                  ),
+                ),
+              if (!progress.active)
+                IconButton(
+                  tooltip: 'Dismiss',
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  onPressed: onDismiss,
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: progress.active
+                ? (progress.chunksTotal > 0 ? progress.fraction : null)
+                : (progress.succeeded ? 1.0 : 0.0),
+            color: borderColor,
+            backgroundColor: KaarbitTheme.card,
+          ),
+          if (progress.statusMessage.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              progress.statusMessage,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: KaarbitTheme.textMuted,
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

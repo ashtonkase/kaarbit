@@ -270,6 +270,25 @@ endif()
 
 add_test(NAME e2e_pass7c_library_ownership COMMAND e2e_pass7c_library_ownership)
 
+if(WIN32)
+    add_executable(e2e_pass9_node_bridge
+        e2e_pass9_node_bridge.cpp
+    )
+
+    target_link_libraries(e2e_pass9_node_bridge
+        PRIVATE
+            kaarbit_node_core
+            server_core
+            desktop_core
+            libcore
+            PostgreSQL::PostgreSQL
+            glaze::glaze
+            project_options
+    )
+
+    add_test(NAME e2e_pass9_node_bridge COMMAND e2e_pass9_node_bridge)
+endif()
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -295,6 +314,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             e2e_pass4a_multifile_and_ui
             e2e_pass4b_pro_media
             e2e_pass7a_media_stability
+            e2e_pass9_node_bridge
             PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

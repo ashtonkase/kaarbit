@@ -64,6 +64,7 @@ class _RelayScreenState extends State<RelayScreen> {
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
+    final desktopSupported = state.isDesktopNodeSupported;
     final rs = state.relayStats;
     final earnings =
         state.walletBalance?.formattedRelayEarnings ?? '\$0.00';
@@ -106,12 +107,44 @@ class _RelayScreenState extends State<RelayScreen> {
                     ),
                   ),
                   const Divider(height: 24),
+                  if (!desktopSupported) ...<Widget>[
+                    Container(
+                      key: const Key('relay_desktop_only_banner'),
+                      padding: const EdgeInsets.all(12),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: KaarbitTheme.warningAmber.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: KaarbitTheme.warningAmber.withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: const Row(
+                        children: <Widget>[
+                          Icon(
+                            Icons.desktop_windows_rounded,
+                            color: KaarbitTheme.warningAmber,
+                            size: 20,
+                          ),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Relay Seeding is a Desktop-only node feature (requires kaarbit-node on Windows).',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   Material(
                     type: MaterialType.transparency,
                     child: CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       value: _enabled,
-                      onChanged: (v) => setState(() => _enabled = v ?? false),
+                      onChanged: desktopSupported
+                          ? (v) => setState(() => _enabled = v ?? false)
+                          : null,
                       title: const Text('Enable Opt-In Relay Seeding'),
                     ),
                   ),
@@ -125,7 +158,9 @@ class _RelayScreenState extends State<RelayScreen> {
                     min: 250,
                     max: 20000,
                     divisions: 79,
-                    onChanged: (v) => setState(() => _maxKbps = v),
+                    onChanged: desktopSupported
+                        ? (v) => setState(() => _maxKbps = v)
+                        : null,
                   ),
                   const SizedBox(height: 8),
                   Text(
@@ -137,14 +172,17 @@ class _RelayScreenState extends State<RelayScreen> {
                     min: 1,
                     max: 100,
                     divisions: 99,
-                    onChanged: (v) => setState(() => _maxCacheGb = v),
+                    onChanged: desktopSupported
+                        ? (v) => setState(() => _maxCacheGb = v)
+                        : null,
                   ),
                   const SizedBox(height: 12),
                   Row(
                     children: <Widget>[
                       ElevatedButton(
                         key: const Key('apply_relay_settings_btn'),
-                        onPressed: _saving ? null : _applySettings,
+                        onPressed:
+                            (!desktopSupported || _saving) ? null : _applySettings,
                         child: Text(
                           _saving ? 'Applying...' : 'Apply Relay Settings',
                         ),
