@@ -1,0 +1,112 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kaarbit-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kaarbit}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../../sql:/docker-entrypoint-initdb.d:ro
+    networks:
+      - kaarbit-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-kaarbit}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: kaarbit-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    networks:
+      - kaarbit-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kaarbit-server:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile.server
+    container_name: kaarbit-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "8080"
+    environment:
+      KAARBIT_BIND_ADDR: "0.0.0.0"
+      KAARBIT_PORT: "8080"
+      KAARBIT_PG_CONNINFO: "host=postgres port=5432 dbname=${POSTGRES_DB:-kaarbit} user=${POSTGRES_USER:-postgres} password=${POSTGRES_PASSWORD}"
+      KAARBIT_REDIS_HOST: "redis"
+      KAARBIT_REDIS_PORT: "6379"
+      KAARBIT_PAYSTACK_SECRET_KEY: ${KAARBIT_PAYSTACK_SECRET_KEY:-}
+      KAARBIT_PAYSTACK_PUBLIC_KEY: ${KAARBIT_PAYSTACK_PUBLIC_KEY:-}
+      KAARBIT_PADDLE_SECRET: ${KAARBIT_PADDLE_SECRET:?Set KAARBIT_PADDLE_SECRET in .env}
+      KAARBIT_JWT_SECRET: ${KAARBIT_JWT_SECRET:?Set KAARBIT_JWT_SECRET in .env}
+      KAARBIT_ADMIN_KEY: ${KAARBIT_ADMIN_KEY:?Set KAARBIT_ADMIN_KEY in .env}
+      KAARBIT_CORS_ORIGIN: ${KAARBIT_CORS_ORIGIN:-https://store.kaarbit.ng}
+      KAARBIT_FX_RATE_NGN: ${KAARBIT_FX_RATE_NGN:-1600.0000}
+      KAARBIT_CLIENT_DOWNLOAD_URL: ${KAARBIT_CLIENT_DOWNLOAD_URL:-https://github.com/kaarbit/kaarbit/releases/latest}
+      KAARBIT_TRUST_PROXY: "1"
+      KAARBIT_ADMIN_WEB_PATH: "/app/tools/admin_web/index.html"
+      KAARBIT_STORE_WEB_PATH: "/app/tools/store_web/index.html"
+    networks:
+      - kaarbit-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: kaarbit-caddy
+    restart: unless-stopped
+    depends_on:
+      - kaarbit-server
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-api.kaarbit.ng}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@kaarbit.ng}
+      KAARBIT_CORS_ORIGIN: ${KAARBIT_CORS_ORIGIN:-https://store.kaarbit.ng}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - kaarbit-net
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: kaarbit-coturn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command:
+      - "-c"
+      - "/etc/coturn/turnserver.conf"
+      - "--realm=${TURN_DOMAIN:-turn.kaarbit.ng}"
+      - "--user=${TURN_USER:-kaarbit}:${TURN_PASS:?Set TURN_PASS in .env}"
+      - "--external-ip=${VPS_PUBLIC_IP:?Set VPS_PUBLIC_IP in .env}"
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  kaarbit-net:
+    driver: bridge

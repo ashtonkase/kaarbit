@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(KAARBIT_ENABLE_ASAN "Enable MSVC AddressSanitizer (/fsanitize=address)" OFF)
+option(KAARBIT_BUILD_SERVER_ONLY "Build only the Control Plane server target" OFF)
 
 add_library(project_options INTERFACE)
 if(MSVC)
@@ -47,13 +48,15 @@ target_include_directories(shared INTERFACE
 )
 target_compile_features(shared INTERFACE cxx_std_20)
 
-enable_testing()
-
-add_subdirectory(libcore)
 add_subdirectory(server)
-if(WIN32)
-    add_subdirectory(clients/desktop)
-    add_subdirectory(clients/node)
+
+if(NOT KAARBIT_BUILD_SERVER_ONLY)
+    enable_testing()
+    add_subdirectory(libcore)
+    if(WIN32)
+        add_subdirectory(clients/desktop)
+        add_subdirectory(clients/node)
+    endif()
+    add_subdirectory(tools/nrs_export)
+    add_subdirectory(tests)
 endif()
-add_subdirectory(tools/nrs_export)
-add_subdirectory(tests)

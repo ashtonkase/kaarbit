@@ -1,0 +1,104 @@
+# Multi-stage Linux build for KAARBIT Control Plane (`server`)
+# Build context: repository root (../../)
+
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    ninja-build \
+    git \
+    curl \
+    zip \
+    unzip \
+    tar \
+    pkg-config \
+    libssl-dev \
+    libpq-dev \
+    perl \
+    autoconf \
+    automake \
+    libtool \
+    m4 \
+    bison \
+    flex \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Bootstrap vcpkg pinned to the repo's vcpkg.json builtin-baseline
+WORKDIR /opt
+RUN git clone https://github.com/microsoft/vcpkg.git /opt/vcpkg \
+    && cd /opt/vcpkg \
+    && git checkout a7ec8170916d8c01ce1efc151de2b36aec45702b \
+    && ./bootstrap-vcpkg.sh -disableMetrics
+
+WORKDIR /src
+COPY CMakeLists.txt ./
+COPY shared ./shared
+COPY server ./server
+COPY tools/admin_web ./tools/admin_web
+COPY tools/store_web ./tools/store_web
+
+# Install only the server's vcpkg dependencies (no desktop GUI/FFmpeg/WebRTC bloat)
+RUN /opt/vcpkg/vcpkg install \
+    --triplet x64-linux \
+    --x-install-root=/opt/vcpkg_installed \
+    boost-asio \
+    boost-beast \
+    boost-redis \
+    libpq \
+    libsodium \
+    glaze \
+    libmaxminddb
+
+RUN cmake -S /src -B /src/build \
+    -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DKAARBIT_BUILD_SERVER_ONLY=ON \
+    -DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake \
+    -DVCPKG_TARGET_TRIPLET=x64-linux \
+    -DVCPKG_INSTALLED_DIR=/opt/vcpkg_installed \
+    && cmake --build /src/build --target server --parallel "$(nproc)"
+
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    libsodium23 \
+    libmaxminddb0 \
+    libssl3t64 \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --create-home --shell /usr/sbin/nologin kaarbit
+
+WORKDIR /app
+
+COPY --from=builder /src/build/server/server /app/kaarbit-server
+COPY --from=builder /src/tools/admin_web /app/tools/admin_web
+COPY --from=builder /src/tools/store_web /app/tools/store_web
+
+# Copy any dynamically linked vcpkg libraries if present
+RUN mkdir -p /app/lib
+COPY --from=builder /opt/vcpkg_installed/x64-linux/lib /tmp/vcpkg_lib
+RUN find /tmp/vcpkg_lib -maxdepth 1 -name '*.so*' -exec cp -P {} /app/lib/ \; || true \
+    && rm -rf /tmp/vcpkg_lib \
+    && chown -R kaarbit:kaarbit /app
+
+ENV LD_LIBRARY_PATH=/app/lib
+ENV KAARBIT_BIND_ADDR=0.0.0.0
+ENV KAARBIT_PORT=8080
+ENV KAARBIT_ADMIN_WEB_PATH=/app/tools/admin_web/index.html
+ENV KAARBIT_STORE_WEB_PATH=/app/tools/store_web/index.html
+
+USER kaarbit
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+    CMD curl -fsS http://127.0.0.1:8080/api/config/public || exit 1
+
+ENTRYPOINT ["/app/kaarbit-server"]
