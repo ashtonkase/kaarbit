@@ -6,22 +6,25 @@
   <title>KAARBIT Control Plane — Admin Panel</title>
   <style>
     :root {
-      --bg: #0b0e14;
-      --surface: #121722;
-      --surface-2: #181f2e;
-      --border: #273145;
-      --text: #eef2f8;
-      --muted: #8b9bb4;
-      --green: #2ecc71;
-      --blue: #3b82f6;
-      --amber: #f59e0b;
-      --red: #ef4444;
-      --purple: #a855f7;
+      --bg: #0E1012;
+      --surface: #141619;
+      --surface-2: #1B1E23;
+      --elevated: #262A31;
+      --border: rgba(244, 238, 219, 0.14);
+      --border-strong: #F4EEDB;
+      --text: #F4EEDB;
+      --muted: #B8B2A2;
+      --on-cream: #0E1012;
+      --green: #34D399;
+      --amber: #F59E0B;
+      --red: #EF4444;
+      --font-display: "Barlow Condensed", "Oswald", "Arial Narrow", Impact, sans-serif;
+      --font-body: "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-body);
       background: var(--bg);
       color: var(--text);
       line-height: 1.45;
@@ -34,15 +37,23 @@
       gap: 12px;
       padding: 14px 20px;
       background: var(--surface);
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1.5px solid var(--border-strong);
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 16px;
-      letter-spacing: 0.4px;
+      gap: 12px;
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 22px;
+      letter-spacing: -0.4px;
+      text-transform: uppercase;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
+      object-fit: contain;
     }
     .dot {
       width: 10px;
@@ -51,7 +62,7 @@
       background: var(--muted);
       display: inline-block;
     }
-    .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(46,204,113,.6); }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(52,211,153,.6); }
     .dot.err { background: var(--red); box-shadow: 0 0 8px rgba(239,68,68,.6); }
     .auth-bar {
       display: flex;
@@ -69,23 +80,28 @@
     }
     input:focus, select:focus, textarea:focus {
       outline: none;
-      border-color: var(--blue);
+      border-color: var(--border-strong);
     }
     button {
       cursor: pointer;
-      background: #1f3b6e;
-      border-color: #2f5599;
-      font-weight: 600;
-      transition: background 0.15s;
+      background: var(--text);
+      color: var(--on-cream);
+      border-color: var(--text);
+      font-family: var(--font-display);
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+      transition: background 0.15s, color 0.15s;
     }
-    button:hover { background: #294e8f; }
-    button.btn-danger { background: #6b1d1d; border-color: #992b2b; }
-    button.btn-danger:hover { background: #8c2626; }
-    button.btn-warn { background: #6b460d; border-color: #996515; }
-    button.btn-warn:hover { background: #8a5b12; }
-    button.btn-ok { background: #175c36; border-color: #21854e; }
-    button.btn-ok:hover { background: #1e7545; }
-    button.btn-muted { background: var(--surface-2); border-color: var(--border); }
+    button:hover { background: #FAF5E8; }
+    button.btn-danger { background: var(--red); color: var(--text); border-color: var(--red); }
+    button.btn-danger:hover { background: #dc2626; }
+    button.btn-warn { background: var(--elevated); color: var(--amber); border-color: var(--amber); }
+    button.btn-warn:hover { background: #332712; }
+    button.btn-ok { background: var(--text); color: var(--on-cream); border-color: var(--text); }
+    button.btn-ok:hover { background: #FAF5E8; }
+    button.btn-muted { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    button.btn-muted:hover { background: var(--elevated); border-color: var(--border-strong); }
     main {
       padding: 18px 20px 32px;
       max-width: 1520px;
@@ -101,25 +117,32 @@
     }
     .card {
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 10px;
       padding: 14px;
     }
     .stat-label {
-      font-size: 11px;
+      font-family: var(--font-display);
+      font-size: 13px;
+      font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.6px;
       color: var(--muted);
       margin-bottom: 4px;
     }
     .stat-value {
-      font-size: 20px;
-      font-weight: 700;
+      font-family: var(--font-display);
+      font-size: 26px;
+      font-weight: 800;
+      line-height: 1.0;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
     }
     .stat-sub {
       font-size: 12px;
       color: var(--muted);
-      margin-top: 3px;
+      margin-top: 4px;
+      font-variant-numeric: tabular-nums;
     }
     .grid-2 {
       display: grid;
@@ -131,10 +154,12 @@
     }
     h2 {
       margin: 0 0 10px;
-      font-size: 14px;
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.6px;
-      color: var(--blue);
+      letter-spacing: -0.2px;
+      color: var(--text);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -142,7 +167,7 @@
     }
     .map-wrap {
       position: relative;
-      background: #0d121c;
+      background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 10px;
@@ -153,27 +178,31 @@
       display: block;
     }
     .region-shape {
-      fill: #1b2436;
-      stroke: #32415c;
-      stroke-width: 1.2;
+      fill: url(#creamDots);
+      stroke: var(--bg);
+      stroke-width: 1.6;
       cursor: pointer;
-      transition: fill 0.2s, stroke 0.2s;
+      opacity: 0.78;
+      transition: opacity 0.2s, stroke 0.2s, fill 0.2s;
     }
-    .region-shape:hover { fill: #263550; stroke: var(--blue); }
-    .region-shape.active { fill: #1c3d5a; stroke: var(--green); stroke-width: 1.8; }
-    .region-shape.selected { fill: #254b73; stroke: var(--amber); stroke-width: 2; }
+    .region-shape:hover { opacity: 0.98; stroke: var(--text); }
+    .region-shape.active { opacity: 1.0; stroke: var(--green); stroke-width: 2; }
+    .region-shape.selected { opacity: 1.0; stroke: var(--text); stroke-width: 2.5; }
     .badge-pill {
       display: inline-block;
-      padding: 2px 8px;
+      padding: 3px 10px;
       border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
       border: 1px solid transparent;
     }
-    .pill-green { background: rgba(46,204,113,.15); color: var(--green); border-color: rgba(46,204,113,.4); }
-    .pill-amber { background: rgba(245,158,11,.15); color: var(--amber); border-color: rgba(245,158,11,.4); }
-    .pill-red { background: rgba(239,68,68,.15); color: var(--red); border-color: rgba(239,68,68,.4); }
-    .pill-blue { background: rgba(59,130,246,.15); color: var(--blue); border-color: rgba(59,130,246,.4); }
+    .pill-green { background: var(--text); color: var(--on-cream); border-color: var(--text); }
+    .pill-amber { background: rgba(245,158,11,.15); color: var(--amber); border-color: rgba(245,158,11,.45); }
+    .pill-red { background: rgba(239,68,68,.15); color: var(--red); border-color: rgba(239,68,68,.45); }
+    .pill-blue { background: var(--text); color: var(--on-cream); border-color: var(--text); }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -184,12 +213,13 @@
       padding: 8px 10px;
       border-bottom: 1px solid var(--border);
       vertical-align: top;
+      font-variant-numeric: tabular-nums;
     }
     th {
       color: var(--muted);
       font-size: 11px;
       text-transform: uppercase;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.6px;
     }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
     .row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -216,13 +246,14 @@
       display: none;
     }
     .notice-bar.show { display: block; }
-    .notice-bar.ok { background: rgba(46,204,113,.15); border: 1px solid rgba(46,204,113,.4); color: var(--green); }
-    .notice-bar.err { background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.4); color: var(--red); }
+    .notice-bar.ok { background: rgba(52,211,153,.14); border: 1px solid rgba(52,211,153,.45); color: var(--green); }
+    .notice-bar.err { background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.45); color: var(--red); }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
+      <img src="/kaarbit-icon.png" alt="KAARBIT" class="brand-icon" />
       <span id="connDot" class="dot"></span>
       <span>KAARBIT ADMIN CONTROL PANEL</span>
       <span id="connBadge" class="badge-pill pill-amber">LOCKED</span>
@@ -284,8 +315,14 @@
         </h2>
         <div class="map-wrap">
           <svg class="world-map" viewBox="0 0 900 420" xmlns="http://www.w3.org/2000/svg">
-            <rect x="0" y="0" width="900" height="420" fill="#0b1018" rx="6" />
-            <g stroke="#172030" stroke-width="0.7">
+            <defs>
+              <pattern id="creamDots" width="6" height="6" patternUnits="userSpaceOnUse">
+                <rect width="6" height="6" fill="#F4EEDB" />
+                <circle cx="2" cy="2" r="0.8" fill="#B8B2A2" opacity="0.45" />
+              </pattern>
+            </defs>
+            <rect x="0" y="0" width="900" height="420" fill="#0E1012" rx="6" />
+            <g stroke="rgba(244, 238, 219, 0.08)" stroke-width="0.7">
               <line x1="0" y1="105" x2="900" y2="105" />
               <line x1="0" y1="210" x2="900" y2="210" />
               <line x1="0" y1="315" x2="900" y2="315" />

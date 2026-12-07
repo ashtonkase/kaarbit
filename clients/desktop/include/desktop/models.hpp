@@ -276,6 +276,9 @@ struct PublishPackApiRequest {
     std::vector<std::string> tags;
     std::string series_id;
     std::int32_t episode_number{0};
+    std::string file_name;
+    std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
 };
 
 struct PublishPackApiResponse {

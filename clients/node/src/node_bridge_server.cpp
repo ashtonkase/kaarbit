@@ -558,6 +558,8 @@ bool NodeBridgeServer::start(std::string& out_error) {
                             }
                             if (ok && !body.store_icon_b64.empty()) {
                                 controller_.set_store_icon_b64(body.store_icon_b64);
+                            } else if (ok && !body.user_handle.empty() && body.user_handle != cur.user_handle) {
+                                controller_.set_store_icon_b64(controller_.store_icon_b64());
                             }
                         } else {
                             desktop::DesktopConfig dcfg = config_.initial_config;

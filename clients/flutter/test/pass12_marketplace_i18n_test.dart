@@ -364,7 +364,7 @@ void main() {
     await tester.tap(find.byKey(const Key('sidebar_live_stores_tile')));
     await tester.pumpAndSettle();
 
-    expect(find.text('LIVE STORES'), findsOneWidget);
+    expect(find.text('LIVE STORES'), findsWidgets);
     expect(find.text('Studio Eko'), findsWidgets);
 
     // 2. Click live store card -> smooth route into StorefrontScreen
@@ -466,8 +466,8 @@ void main() {
 
     // English default
     expect(find.text('Language & Region'), findsOneWidget);
-    expect(find.text('Discover'), findsOneWidget);
-    expect(find.text('Live Stores'), findsOneWidget);
+    expect(find.text('DISCOVER'), findsOneWidget);
+    expect(find.text('LIVE STORES'), findsWidgets);
 
     // Switch to French via the Settings dropdown
     final dropdown = find.byKey(const Key('language_selector_dropdown'));
@@ -481,8 +481,8 @@ void main() {
     expect(state.locale.languageCode, 'fr');
     expect(prefs.getString(AppState.localeCodeKey), 'fr');
     expect(find.text('Langue et région'), findsOneWidget);
-    expect(find.text('Découvrir'), findsOneWidget);
-    expect(find.text('Boutiques en direct'), findsOneWidget);
+    expect(find.text('DÉCOUVRIR'), findsOneWidget);
+    expect(find.text('BOUTIQUES EN DIRECT'), findsOneWidget);
 
     // Switch live to Japanese
     await state.setLocale(const Locale('ja'));

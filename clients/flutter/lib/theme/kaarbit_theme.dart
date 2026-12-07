@@ -3,75 +3,104 @@ import 'package:material_ui/material_ui.dart';
 class KaarbitTheme {
   KaarbitTheme._();
 
-  // Neutral Dark Gray Surfaces (zero blue tint)
-  static const Color canvas = Color(0xFF0E1012);
-  static const Color surface = Color(0xFF15181C);
-  static const Color card = Color(0xFF1D2127);
-  static const Color elevated = Color(0xFF2C313A);
-  static const Color elevatedHover = Color(0xFF373D48);
-  static const Color scrubberFill = Color(0xFF3A404C);
-  static const Color chipUnselected = Color(0xFF1A1E24);
-  static const Color chipSelected = Color(0xFF2E333B);
+  static const String displayFontFamily = 'BarlowCondensed';
+  static const String bodyFontFamily = 'NotoSans';
 
-  // Warm Mayonnaise Accents & Typography (zero harsh pure white)
+  // Neutral Dark Gray Surfaces (Strict: zero blue tint, zero harsh pure white)
+  static const Color canvas = Color(0xFF0E1012);
+  static const Color surface = Color(0xFF141619);
+  static const Color card = Color(0xFF1B1E23);
+  static const Color elevated = Color(0xFF262A31);
+  static const Color elevatedHover = Color(0xFF2F343D);
+  static const Color scrubberFill = Color(0xFFF4EEDB);
+  static const Color chipUnselected = Color(0xFF1B1E23);
+  static const Color chipSelected = Color(0xFFF4EEDB);
+
+  // Warm Mayonnaise Accents & Typography
   static const Color textPrimary = Color(0xFFF4EEDB);
   static const Color textMuted = Color(0xFFB8B2A2);
-  static const Color hairlineSoft = Color(0x14F4EEDB); // #F4EEDB @ ~8% opacity
-  static const Color border = Color(0x1AF4EEDB); // #F4EEDB @ ~10% opacity
-  static const Color hairline = Color(0x1FF4EEDB); // #F4EEDB @ ~12% opacity
-  static const Color activeBorder = Color(0x4DF4EEDB); // #F4EEDB @ ~30% opacity
-  static const Color hoverGlow = Color(0x66F4EEDB); // #F4EEDB @ ~40% opacity
+  static const Color textOnAccent = Color(0xFF0E1012);
+  static const Color hairlineSoft = Color(0x1AF4EEDB); // #F4EEDB @ 10% opacity
+  static const Color border = Color(0x1FF4EEDB); // #F4EEDB @ ~12% opacity
+  static const Color hairline = Color(0x24F4EEDB); // #F4EEDB @ ~14% opacity
+  static const Color activeBorder = Color(0x73F4EEDB); // #F4EEDB @ 45% opacity
+  static const Color hoverGlow = Color(0x73F4EEDB); // #F4EEDB @ 45% opacity
+  static const Color editorialBorder = Color(0xFFF4EEDB); // Solid 1.5px editorial border
 
-  // Semantic aliases (dark gray fills, warm mayonnaise foreground highlights)
+  // Semantic aliases (zero blue)
   static const Color accent = elevated;
   static const Color accentHover = textPrimary;
 
-  static const Color ownedGreen = Color(0xFF10B981);
+  static const Color ownedGreen = Color(0xFF34D399);
   static const Color creatorCyan = textPrimary;
   static const Color warningAmber = Color(0xFFF59E0B);
   static const Color dangerRed = Color(0xFFEF4444);
 
-  /// Paula Scher editorial display headline: monumental, tightly-tracked Warm Mayonnaise.
+  /// Paula Scher editorial display headline: monumental, tightly-tracked condensed Warm Mayonnaise.
   static TextStyle editorialDisplay({
     double fontSize = 38,
-    double letterSpacing = -2.0,
-    double height = 0.98,
+    double letterSpacing = -1.5,
+    double height = 0.94,
     Color color = textPrimary,
+    FontStyle fontStyle = FontStyle.normal,
   }) {
     return TextStyle(
+      fontFamily: displayFontFamily,
       color: color,
       fontSize: fontSize,
-      fontWeight: FontWeight.w900,
+      fontWeight: FontWeight.w800,
+      fontStyle: fontStyle,
       letterSpacing: letterSpacing,
       height: height,
     );
   }
 
-  /// Tightly-tracked bold editorial section header for Netflix-style rails & views.
-  static TextStyle editorialSection({
-    double fontSize = 20,
-    double letterSpacing = -1.2,
+  /// Bold condensed uppercase italic/slanted sidebar navigation type.
+  static TextStyle editorialNav({
+    double fontSize = 19,
+    double letterSpacing = -0.6,
+    double height = 0.96,
     Color color = textPrimary,
   }) {
     return TextStyle(
+      fontFamily: displayFontFamily,
       color: color,
       fontSize: fontSize,
-      fontWeight: FontWeight.w900,
+      fontWeight: FontWeight.w800,
+      fontStyle: FontStyle.italic,
       letterSpacing: letterSpacing,
-      height: 1.05,
+      height: height,
+    );
+  }
+
+  /// Tightly-tracked bold editorial section header for Netflix/Steam rails & views.
+  static TextStyle editorialSection({
+    double fontSize = 22,
+    double letterSpacing = -0.8,
+    Color color = textPrimary,
+  }) {
+    return TextStyle(
+      fontFamily: displayFontFamily,
+      color: color,
+      fontSize: fontSize,
+      fontWeight: FontWeight.w800,
+      letterSpacing: letterSpacing,
+      height: 0.98,
     );
   }
 
   /// Crisp editorial kicker / eyebrow label.
   static TextStyle editorialKicker({
-    double fontSize = 10.5,
+    double fontSize = 10,
     Color color = textMuted,
+    double letterSpacing = 1.8,
   }) {
     return TextStyle(
+      fontFamily: bodyFontFamily,
       color: color,
       fontSize: fontSize,
       fontWeight: FontWeight.w800,
-      letterSpacing: 1.4,
+      letterSpacing: letterSpacing,
     );
   }
 
@@ -82,10 +111,55 @@ class KaarbitTheme {
     Color color = textPrimary,
   }) {
     return TextStyle(
+      fontFamily: bodyFontFamily,
       color: color,
       fontSize: fontSize,
       fontWeight: fontWeight,
       fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+    );
+  }
+
+  /// High-contrast Warm Mayonnaise CTA button with dark #0E1012 text.
+  static ButtonStyle primaryCtaStyle({
+    EdgeInsetsGeometry padding =
+        const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+    double radius = 8,
+  }) {
+    return ElevatedButton.styleFrom(
+      backgroundColor: textPrimary,
+      foregroundColor: textOnAccent,
+      elevation: 0,
+      padding: padding,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      textStyle: const TextStyle(
+        fontFamily: displayFontFamily,
+        fontWeight: FontWeight.w800,
+        letterSpacing: 0.4,
+      ),
+    );
+  }
+
+  /// Dark #0E1012 block CTA for placement on Warm Mayonnaise banners.
+  static ButtonStyle darkOnCreamStyle({
+    EdgeInsetsGeometry padding =
+        const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+    double radius = 8,
+  }) {
+    return ElevatedButton.styleFrom(
+      backgroundColor: canvas,
+      foregroundColor: textPrimary,
+      elevation: 0,
+      padding: padding,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      textStyle: const TextStyle(
+        fontFamily: displayFontFamily,
+        fontWeight: FontWeight.w800,
+        letterSpacing: 0.4,
+      ),
     );
   }
 
@@ -101,9 +175,9 @@ class KaarbitTheme {
   static ThemeData dark() {
     final base = ThemeData.dark(useMaterial3: true);
     const colorScheme = ColorScheme.dark(
-      primary: elevated,
-      onPrimary: textPrimary,
-      secondary: elevatedHover,
+      primary: textPrimary,
+      onPrimary: textOnAccent,
+      secondary: elevated,
       onSecondary: textPrimary,
       surface: surface,
       onSurface: textPrimary,
@@ -118,19 +192,19 @@ class KaarbitTheme {
         return card;
       }
       if (states.contains(WidgetState.pressed)) {
-        return scrubberFill;
+        return textMuted;
       }
       if (states.contains(WidgetState.hovered)) {
-        return elevatedHover;
+        return const Color(0xFFFAF5E8);
       }
-      return elevated;
+      return textPrimary;
     });
 
     final primaryButtonFg = WidgetStateProperty.resolveWith<Color?>((states) {
       if (states.contains(WidgetState.disabled)) {
         return textMuted.withValues(alpha: 0.5);
       }
-      return textPrimary;
+      return textOnAccent;
     });
 
     return base.copyWith(
@@ -169,13 +243,13 @@ class KaarbitTheme {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: border),
+          side: const BorderSide(color: activeBorder, width: 1.2),
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
         color: card,
         surfaceTintColor: Colors.transparent,
-        textStyle: const TextStyle(color: textPrimary),
+        textStyle: const TextStyle(color: textPrimary, fontFamily: bodyFontFamily),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: const BorderSide(color: border),
@@ -183,7 +257,7 @@ class KaarbitTheme {
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: surface,
-        indicatorColor: chipSelected,
+        indicatorColor: elevated,
         iconTheme: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return const IconThemeData(color: textPrimary);
@@ -193,12 +267,14 @@ class KaarbitTheme {
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
             return const TextStyle(
+              fontFamily: bodyFontFamily,
               color: textPrimary,
               fontSize: 12,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
             );
           }
           return const TextStyle(
+            fontFamily: bodyFontFamily,
             color: textMuted,
             fontSize: 12,
             fontWeight: FontWeight.w500,
@@ -218,20 +294,22 @@ class KaarbitTheme {
           borderRadius: BorderRadius.circular(999),
         ),
         labelStyle: const TextStyle(
+          fontFamily: bodyFontFamily,
           color: textMuted,
           fontSize: 12,
-          fontWeight: FontWeight.w500,
+          fontWeight: FontWeight.w600,
         ),
         secondaryLabelStyle: const TextStyle(
-          color: textPrimary,
+          fontFamily: bodyFontFamily,
+          color: textOnAccent,
           fontSize: 12,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w800,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: scrubberFill,
-        inactiveTrackColor: card,
+        inactiveTrackColor: elevated,
         thumbColor: textPrimary,
         overlayColor: textPrimary.withValues(alpha: 0.14),
         disabledActiveTrackColor: card,
@@ -245,19 +323,19 @@ class KaarbitTheme {
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return textPrimary;
+            return textOnAccent;
           }
           return textMuted;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return elevated;
+            return textPrimary;
           }
           return card;
         }),
         trackOutlineColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return activeBorder;
+            return textPrimary;
           }
           return border;
         }),
@@ -265,11 +343,11 @@ class KaarbitTheme {
       checkboxTheme: CheckboxThemeData(
         fillColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return elevated;
+            return textPrimary;
           }
           return Colors.transparent;
         }),
-        checkColor: const WidgetStatePropertyAll<Color>(textPrimary),
+        checkColor: const WidgetStatePropertyAll<Color>(textOnAccent),
         side: const BorderSide(color: activeBorder, width: 1.5),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
@@ -282,7 +360,7 @@ class KaarbitTheme {
           }),
           foregroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) {
-              return textPrimary;
+              return textOnAccent;
             }
             return textMuted;
           }),
@@ -294,8 +372,16 @@ class KaarbitTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: card,
-        hintStyle: const TextStyle(color: textMuted, fontSize: 14),
-        labelStyle: const TextStyle(color: textMuted, fontSize: 14),
+        hintStyle: const TextStyle(
+          fontFamily: bodyFontFamily,
+          color: textMuted,
+          fontSize: 13.5,
+        ),
+        labelStyle: const TextStyle(
+          fontFamily: bodyFontFamily,
+          color: textMuted,
+          fontSize: 13.5,
+        ),
         prefixIconColor: textMuted,
         suffixIconColor: textMuted,
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -309,7 +395,7 @@ class KaarbitTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: activeBorder, width: 1.5),
+          borderSide: const BorderSide(color: textPrimary, width: 1.5),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
@@ -322,8 +408,7 @@ class KaarbitTheme {
           ),
           shape: WidgetStatePropertyAll<OutlinedBorder>(
             RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-              side: const BorderSide(color: border),
+              borderRadius: BorderRadius.circular(8),
             ),
           ),
         ),
@@ -335,7 +420,7 @@ class KaarbitTheme {
           elevation: const WidgetStatePropertyAll<double>(0),
           shape: WidgetStatePropertyAll<OutlinedBorder>(
             RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(8),
             ),
           ),
         ),
@@ -348,23 +433,27 @@ class KaarbitTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: textPrimary,
-          side: const BorderSide(color: border),
+          side: const BorderSide(color: hairline),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(8),
           ),
         ),
       ),
       textTheme: base.textTheme.apply(
+        fontFamily: bodyFontFamily,
         bodyColor: textPrimary,
         displayColor: textPrimary,
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: card,
-        contentTextStyle: const TextStyle(color: textPrimary),
+        contentTextStyle: const TextStyle(
+          fontFamily: bodyFontFamily,
+          color: textPrimary,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
-          side: const BorderSide(color: border),
+          side: const BorderSide(color: activeBorder),
         ),
         behavior: SnackBarBehavior.floating,
       ),

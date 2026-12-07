@@ -144,7 +144,7 @@ class LiveStoresScreen extends StatelessWidget {
                     delegate: SliverChildBuilderDelegate(
                       (context, idx) {
                         final st = stores[idx];
-                        final heroTag = 'live_dir_store_avatar_${st.storeId}';
+                        final heroTag = 'store-avatar-${st.sellerId}';
                         return LiveStoreCard(
                           key: Key('live_store_card_${st.storeId}'),
                           store: st,

@@ -419,6 +419,7 @@ class ApiClient {
     String? shelf,
     String? mediaType,
     String? query,
+    String? sellerId,
     List<String> tags = const <String>[],
     bool trustedOnly = false,
   }) async {
@@ -431,6 +432,9 @@ class ApiClient {
     }
     if (query != null && query.trim().isNotEmpty) {
       params['q'] = query.trim();
+    }
+    if (sellerId != null && sellerId.trim().isNotEmpty) {
+      params['seller_id'] = sellerId.trim();
     }
     if (currentUserId.isNotEmpty) {
       params['buyer_id'] = currentUserId;
@@ -731,6 +735,9 @@ class ApiClient {
     String trailerTitle = '',
     String seriesId = '',
     int episodeNumber = 0,
+    String fileName = '',
+    int fileCount = 1,
+    List<String> trackNames = const <String>[],
   }) async {
     final uid = _requireUserId();
     final data = await _postJson('/packs/publish', <String, dynamic>{
@@ -748,6 +755,9 @@ class ApiClient {
       'tags': tags,
       'series_id': seriesId,
       'episode_number': episodeNumber,
+      if (fileName.isNotEmpty) 'file_name': fileName,
+      if (fileCount > 0) 'file_count': fileCount,
+      if (trackNames.isNotEmpty) 'track_names': trackNames,
     });
     return PublishPackResult.fromJson(data);
   }
@@ -766,6 +776,40 @@ class ApiClient {
         if (trailerPackId.isNotEmpty) 'trailer_pack_id': trailerPackId,
       },
     );
+  }
+
+  /// `GET /stores/:sellerOrStoreId/packs` — fetches a live creator's storefront
+  /// metadata and mounted pack catalog, with fallback to `/catalog?seller_id=...`.
+  Future<OnlineStoreEntry?> fetchStorePacks(String sellerOrStoreId) async {
+    final id = sellerOrStoreId.trim();
+    if (id.isEmpty) return null;
+    final params = <String, dynamic>{};
+    if (currentUserId.isNotEmpty) {
+      params['buyer_id'] = currentUserId;
+    }
+    try {
+      final uri = _buildUri('/stores/${Uri.encodeComponent(id)}/packs', params);
+      final data = await _getJson(uri);
+      return OnlineStoreEntry.fromJson(data);
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+    } catch (_) {}
+
+    try {
+      final disc = await fetchDiscovery(sellerId: id);
+      if (disc.stores.isNotEmpty) {
+        return disc.stores.first;
+      }
+      final live = await fetchLiveStores();
+      final low = id.toLowerCase();
+      for (final st in live) {
+        if (st.sellerId.toLowerCase() == low ||
+            st.storeId.toLowerCase() == low) {
+          return st;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// `GET /stores/live` — returns all currently online creator stores with

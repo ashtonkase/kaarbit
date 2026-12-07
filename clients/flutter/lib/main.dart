@@ -21,6 +21,7 @@ import 'services/notice_store.dart';
 import 'services/playback_controller.dart';
 import 'state/app_state.dart';
 import 'theme/kaarbit_theme.dart';
+import 'theme/motion.dart';
 import 'widgets/responsive_shell.dart';
 
 Future<void> main() async {
@@ -92,21 +93,16 @@ class _KaarbitAppState extends State<KaarbitApp> {
               : ResponsiveShell(
                   appState: appState,
                   body: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    switchInCurve: Curves.easeOutCubic,
+                    duration: KaarbitMotion.pageForwardDuration,
+                    reverseDuration: KaarbitMotion.pageReverseDuration,
+                    switchInCurve: KaarbitMotion.pageCurve,
                     switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) {
-                      return FadeTransition(
-                        opacity: animation,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0, 0.015),
-                            end: Offset.zero,
-                          ).animate(animation),
-                          child: child,
-                        ),
-                      );
-                    },
+                    transitionBuilder: (child, animation) =>
+                        KaarbitMotion.tabTransitionBuilder(
+                      child,
+                      animation,
+                      context,
+                    ),
                     child: KeyedSubtree(
                       key: ValueKey<NavTab>(appState.currentTab),
                       child: switch (appState.currentTab) {

@@ -237,6 +237,19 @@ bool icontains(std::string_view haystack, std::string_view needle) noexcept {
     return it != haystack.end();
 }
 
+bool ids_match_ci(std::string_view a, std::string_view b) noexcept {
+    if (a.empty() || b.empty() || a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 class WsSession : public std::enable_shared_from_this<WsSession> {
@@ -563,8 +576,10 @@ private:
                 if (role == "relay" || role == "seller") {
                     role_ = role;
                 }
-                active_store = store_id_;
-                active_seller = seller_id_.empty() ? active_peer : seller_id_;
+                active_store = !msg.store_id.empty() ? msg.store_id : store_id_;
+                active_seller = !msg.seller_id.empty()
+                    ? msg.seller_id
+                    : (seller_id_.empty() ? active_peer : seller_id_);
             }
             if (active_peer.empty() || msg.pack_id.empty()) {
                 enqueue_text(to_json_string(WsAckMessage{
@@ -573,6 +588,21 @@ private:
                     .detail = "announce_pack requires registered peer_id and pack_id",
                 }));
                 co_return;
+            }
+            if (role == "seller" && active_store.empty()) {
+                if (const auto live = presence_->resolve_live_store_identity(active_seller)) {
+                    active_store = live->store_id;
+                    if (!live->seller_id.empty()) {
+                        active_seller = live->seller_id;
+                    }
+                    std::lock_guard lock(meta_mu_);
+                    if (store_id_.empty()) {
+                        store_id_ = active_store;
+                    }
+                    if (seller_id_.empty()) {
+                        seller_id_ = active_seller;
+                    }
+                }
             }
             const std::string media_type = msg.media_type.empty()
                 ? std::string("MUSIC")
@@ -644,7 +674,7 @@ private:
                 .tags = std::move(clean_tags),
                 .announced_at_unix = unix_now_seconds(),
             };
-            presence_->announce_pack(msg.pack_id, active_peer, role, meta);
+            presence_->announce_pack(msg.pack_id, active_peer, role, meta, active_seller, active_store);
             enqueue_text(to_json_string(WsAckMessage{
                 .type = "pack_announced",
                 .status = "ok",
@@ -903,6 +933,13 @@ asio::awaitable<bool> PresenceService::refresh_store_heartbeat(
         co_return false;
     }
 
+    if (seller_id.empty()) {
+        seller_id = !peer_id.empty() ? peer_id : store_id;
+    }
+    if (peer_id.empty()) {
+        peer_id = seller_id;
+    }
+
     OnlineStoreInfo info{
         .store_id = store_id,
         .seller_id = std::move(seller_id),
@@ -916,7 +953,20 @@ asio::awaitable<bool> PresenceService::refresh_store_heartbeat(
     {
         std::lock_guard lock(sessions_mutex_);
         const auto now = std::chrono::steady_clock::now();
-        const auto existing_it = online_stores_.find(store_id);
+        std::string canonical_key = store_id;
+        auto existing_it = online_stores_.find(canonical_key);
+        if (existing_it == online_stores_.end()) {
+            for (auto it = online_stores_.begin(); it != online_stores_.end(); ++it) {
+                if (it->second.expires_at > now &&
+                    (ids_match_ci(it->second.info.seller_id, info.seller_id) ||
+                     ids_match_ci(it->second.info.peer_id, info.peer_id))) {
+                    existing_it = it;
+                    canonical_key = it->first;
+                    info.store_id = it->second.info.store_id;
+                    break;
+                }
+            }
+        }
         if (existing_it != online_stores_.end()) {
             newly_opened = (existing_it->second.expires_at <= now);
             if (info.store_name.empty()) {
@@ -925,10 +975,16 @@ asio::awaitable<bool> PresenceService::refresh_store_heartbeat(
             if (info.store_icon_b64.empty()) {
                 info.store_icon_b64 = existing_it->second.info.store_icon_b64;
             }
+            if (info.seller_id.empty()) {
+                info.seller_id = existing_it->second.info.seller_id;
+            }
+            if (info.peer_id.empty()) {
+                info.peer_id = existing_it->second.info.peer_id;
+            }
         } else {
             newly_opened = true;
         }
-        online_stores_[store_id] = OnlineStoreEntry{
+        online_stores_[canonical_key] = OnlineStoreEntry{
             .info = info,
             .expires_at = now + std::chrono::seconds{kStoreOnlineTtlSeconds},
         };
@@ -1010,12 +1066,49 @@ void PresenceService::populate_store_packs_locked(
     OnlineStoreInfo& store,
     std::string_view media_type_filter,
     std::string_view search_query) const {
+    if (store.seller_id.empty()) {
+        store.seller_id = !store.peer_id.empty() ? store.peer_id : store.store_id;
+    }
+    if (store.peer_id.empty()) {
+        store.peer_id = !store.seller_id.empty() ? store.seller_id : store.store_id;
+    }
+    if (store.store_id.empty()) {
+        store.store_id = !store.seller_id.empty() ? store.seller_id : store.peer_id;
+    }
+
+    auto entry_matches_store = [&](const PackSeederInfo& entry) -> bool {
+        if (entry.role != "seller") {
+            return false;
+        }
+        const std::array<std::string_view, 3> entry_ids = {
+            entry.peer_id,
+            entry.seller_id,
+            entry.store_id,
+        };
+        const std::array<std::string_view, 3> store_ids = {
+            store.peer_id,
+            store.seller_id,
+            store.store_id,
+        };
+        for (const auto eid : entry_ids) {
+            if (eid.empty()) {
+                continue;
+            }
+            for (const auto sid : store_ids) {
+                if (ids_match_ci(eid, sid)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
     store.packs.clear();
     std::int64_t max_announced = store.last_heartbeat_unix;
     const std::string filter_upper = to_upper_ascii(media_type_filter);
     for (const auto& [pack_id, entries] : pack_seeders_) {
         for (const auto& entry : entries) {
-            if (entry.peer_id == store.peer_id && entry.role == "seller") {
+            if (entry_matches_store(entry)) {
                 if (entry.is_trailer) {
                     break;
                 }
@@ -1048,6 +1141,7 @@ void PresenceService::populate_store_packs_locked(
                 max_announced = std::max(max_announced, entry.announced_at_unix);
                 store.packs.push_back(OnlinePackInfo{
                     .pack_id = pack_id,
+                    .seller_id = !entry.seller_id.empty() ? entry.seller_id : store.seller_id,
                     .title = effective_title,
                     .artist = entry.artist,
                     .media_type = entry_media,
@@ -1060,6 +1154,7 @@ void PresenceService::populate_store_packs_locked(
                     .track_names = entry.track_names,
                     .tags = entry.tags,
                     .announced_at_unix = entry.announced_at_unix,
+                    .seeder_online = true,
                 });
                 break;
             }
@@ -1150,6 +1245,7 @@ asio::awaitable<OnlineStoresResult> PresenceService::list_online_stores(
             if (!mget_ec && std::get<0>(mget_resp).has_value()) {
                 const auto& values = std::get<0>(mget_resp).value();
                 out.stores.reserve(values.size());
+                const auto now = std::chrono::steady_clock::now();
                 std::lock_guard lock(sessions_mutex_);
                 for (std::size_t i = 0; i < values.size() && i < keys.size(); ++i) {
                     if (!values[i].has_value()) {
@@ -1163,6 +1259,25 @@ asio::awaitable<OnlineStoresResult> PresenceService::list_online_stores(
                     populate_store_packs_locked(info, media_type_filter, search_query);
                     if (!has_filter || !info.packs.empty()) {
                         out.stores.push_back(std::move(info));
+                    }
+                }
+                for (auto it = online_stores_.begin(); it != online_stores_.end();) {
+                    if (it->second.expires_at <= now) {
+                        it = online_stores_.erase(it);
+                    } else {
+                        const bool already_present = std::any_of(
+                            out.stores.begin(), out.stores.end(), [&](const OnlineStoreInfo& existing) {
+                                return ids_match_ci(existing.store_id, it->second.info.store_id) ||
+                                       ids_match_ci(existing.seller_id, it->second.info.seller_id);
+                            });
+                        if (!already_present) {
+                            OnlineStoreInfo info = it->second.info;
+                            populate_store_packs_locked(info, media_type_filter, search_query);
+                            if (!has_filter || !info.packs.empty()) {
+                                out.stores.push_back(std::move(info));
+                            }
+                        }
+                        ++it;
                     }
                 }
                 out.ok = true;
@@ -1489,18 +1604,50 @@ void PresenceService::announce_pack(
     const std::string& pack_id,
     const std::string& peer_id,
     const std::string& role,
-    const OnlinePackInfo& metadata) {
+    const OnlinePackInfo& metadata,
+    const std::string& seller_id,
+    const std::string& store_id) {
     bool should_broadcast = false;
     std::string store_id_for_event;
+    std::string seller_id_for_event;
     {
         std::lock_guard lock(sessions_mutex_);
+        std::string resolved_seller = !seller_id.empty() ? seller_id : (!metadata.seller_id.empty() ? metadata.seller_id : peer_id);
+        std::string resolved_store = store_id;
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto& [sid, entry] : online_stores_) {
+            if (entry.expires_at <= now) {
+                continue;
+            }
+            if (ids_match_ci(entry.info.peer_id, peer_id) ||
+                ids_match_ci(entry.info.seller_id, resolved_seller) ||
+                ids_match_ci(entry.info.store_id, resolved_store) ||
+                ids_match_ci(sid, peer_id) ||
+                ids_match_ci(sid, resolved_seller)) {
+                if (resolved_store.empty()) {
+                    resolved_store = !entry.info.store_id.empty() ? entry.info.store_id : sid;
+                }
+                if (!entry.info.seller_id.empty()) {
+                    resolved_seller = entry.info.seller_id;
+                }
+                break;
+            }
+        }
+        if (resolved_store.empty()) {
+            resolved_store = resolved_seller;
+        }
+
         auto& entries = pack_seeders_[pack_id];
         const std::string norm_media = metadata.media_type.empty()
             ? std::string("MUSIC")
             : to_upper_ascii(metadata.media_type);
         bool updated_existing = false;
         for (auto& entry : entries) {
-            if (entry.peer_id == peer_id && entry.role == role) {
+            if (entry.role == role &&
+                (ids_match_ci(entry.peer_id, peer_id) || ids_match_ci(entry.seller_id, resolved_seller))) {
+                entry.peer_id = peer_id;
+                entry.seller_id = resolved_seller;
+                entry.store_id = resolved_store;
                 if (!metadata.title.empty()) {
                     entry.title = metadata.title;
                 }
@@ -1542,6 +1689,8 @@ void PresenceService::announce_pack(
         if (!updated_existing) {
             entries.push_back(PackSeederInfo{
                 .peer_id = peer_id,
+                .seller_id = resolved_seller,
+                .store_id = resolved_store,
                 .role = role,
                 .title = metadata.title,
                 .artist = metadata.artist,
@@ -1561,19 +1710,34 @@ void PresenceService::announce_pack(
         }
         if (role == "seller" && !metadata.is_trailer) {
             should_broadcast = true;
-            store_id_for_event = peer_id;
-            for (const auto& [sid, entry] : online_stores_) {
-                if (entry.info.peer_id == peer_id || entry.info.seller_id == peer_id) {
-                    store_id_for_event = sid;
-                    break;
-                }
-            }
+            store_id_for_event = resolved_store;
+            seller_id_for_event = resolved_seller;
         }
     }
     if (should_broadcast) {
-        (void)broadcast_store_event("pack_mounted", store_id_for_event, peer_id, pack_id, "pack_mounted", peer_id);
-        (void)broadcast_store_event("store_updated", store_id_for_event, peer_id, pack_id, "pack_mounted", peer_id);
+        (void)broadcast_store_event("pack_mounted", store_id_for_event, seller_id_for_event, pack_id, "pack_mounted", peer_id);
+        (void)broadcast_store_event("store_updated", store_id_for_event, seller_id_for_event, pack_id, "pack_mounted", peer_id);
     }
+}
+
+std::optional<OnlineStoreInfo> PresenceService::resolve_live_store_identity(const std::string& id) const {
+    if (id.empty()) {
+        return std::nullopt;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(sessions_mutex_);
+    for (const auto& [sid, entry] : online_stores_) {
+        if (entry.expires_at <= now) {
+            continue;
+        }
+        if (ids_match_ci(sid, id) ||
+            ids_match_ci(entry.info.store_id, id) ||
+            ids_match_ci(entry.info.seller_id, id) ||
+            ids_match_ci(entry.info.peer_id, id)) {
+            return entry.info;
+        }
+    }
+    return std::nullopt;
 }
 
 bool PresenceService::is_store_online(const std::string& store_or_seller_id) const {
@@ -1658,6 +1822,12 @@ void PresenceService::unannounce_pack(
     const std::string& role) {
     bool removed_seller_pack = false;
     std::string store_id_for_event = peer_id;
+    std::string seller_id_for_event = peer_id;
+    auto matches_id = [&](const PackSeederInfo& e) -> bool {
+        return ids_match_ci(e.peer_id, peer_id) ||
+               ids_match_ci(e.seller_id, peer_id) ||
+               ids_match_ci(e.store_id, peer_id);
+    };
     {
         std::lock_guard lock(sessions_mutex_);
         const auto it = pack_seeders_.find(pack_id);
@@ -1667,14 +1837,20 @@ void PresenceService::unannounce_pack(
         auto& entries = it->second;
         const auto old_size = entries.size();
         for (const auto& e : entries) {
-            if (e.peer_id == peer_id && (role.empty() || e.role == role) &&
+            if (matches_id(e) && (role.empty() || e.role == role) &&
                 e.role == "seller" && !e.is_trailer) {
                 removed_seller_pack = true;
+                if (!e.seller_id.empty()) {
+                    seller_id_for_event = e.seller_id;
+                }
+                if (!e.store_id.empty()) {
+                    store_id_for_event = e.store_id;
+                }
             }
         }
         entries.erase(
             std::remove_if(entries.begin(), entries.end(), [&](const PackSeederInfo& e) {
-                return e.peer_id == peer_id && (role.empty() || e.role == role);
+                return matches_id(e) && (role.empty() || e.role == role);
             }),
             entries.end());
         if (entries.empty()) {
@@ -1682,16 +1858,21 @@ void PresenceService::unannounce_pack(
         }
         if (entries.size() != old_size && removed_seller_pack) {
             for (const auto& [sid, entry] : online_stores_) {
-                if (entry.info.peer_id == peer_id || entry.info.seller_id == peer_id) {
+                if (ids_match_ci(entry.info.peer_id, peer_id) ||
+                    ids_match_ci(entry.info.seller_id, peer_id) ||
+                    ids_match_ci(sid, peer_id)) {
                     store_id_for_event = sid;
+                    if (!entry.info.seller_id.empty()) {
+                        seller_id_for_event = entry.info.seller_id;
+                    }
                     break;
                 }
             }
         }
     }
     if (removed_seller_pack) {
-        (void)broadcast_store_event("pack_unmounted", store_id_for_event, peer_id, pack_id, "pack_unmounted", peer_id);
-        (void)broadcast_store_event("store_updated", store_id_for_event, peer_id, pack_id, "pack_unmounted", peer_id);
+        (void)broadcast_store_event("pack_unmounted", store_id_for_event, seller_id_for_event, pack_id, "pack_unmounted", peer_id);
+        (void)broadcast_store_event("store_updated", store_id_for_event, seller_id_for_event, pack_id, "pack_unmounted", peer_id);
     }
 }
 

@@ -284,15 +284,21 @@ void main() {
     await tester.pumpWidget(KaarbitApp(appState: state));
     await tester.pumpAndSettle();
 
-    expect(find.text('KAARBIT'), findsOneWidget);
+    expect(find.text('KAARBIT'), findsNothing);
+    final bunnyImages = tester.widgetList<Image>(find.byType(Image)).toList();
+    expect(bunnyImages, isNotEmpty);
+    expect(
+      bunnyImages.any((img) => (img.width ?? 0) >= 88 && (img.height ?? 0) >= 88),
+      isTrue,
+    );
     expect(find.text('MAIN'), findsOneWidget);
     expect(find.text('CREATOR'), findsOneWidget);
     expect(find.text('NODE'), findsOneWidget);
-    expect(find.text('Publish Pack'), findsOneWidget);
-    expect(find.text('Manage Series'), findsOneWidget);
-    expect(find.text('Payouts'), findsOneWidget);
-    expect(find.text('Relay Mode'), findsOneWidget);
-    expect(find.text('Watermark Check'), findsOneWidget);
+    expect(find.text('PUBLISH PACK'), findsOneWidget);
+    expect(find.text('MANAGE SERIES'), findsOneWidget);
+    expect(find.text('PAYOUTS'), findsOneWidget);
+    expect(find.text('RELAY MODE'), findsOneWidget);
+    expect(find.text('WATERMARK CHECK'), findsOneWidget);
     expect(find.text('WALLET BALANCE'), findsOneWidget);
     expect(find.text('\$50.00'), findsOneWidget);
     expect(find.text('Copy ID'), findsOneWidget);
@@ -340,7 +346,7 @@ void main() {
     // 3. My Library empty state
     state.setTab(NavTab.library);
     await tester.pumpAndSettle();
-    expect(find.text('ALBUMS & PACKS (0)'), findsOneWidget);
+    expect(find.text('MY\nLIBRARY'), findsOneWidget);
     expect(find.text('Open Downloads'), findsOneWidget);
     expect(find.text('Scan'), findsOneWidget);
 
@@ -455,13 +461,14 @@ void main() {
 
     final theme = KaarbitTheme.dark();
     expect(theme.scaffoldBackgroundColor, const Color(0xFF0E1012));
-    expect(theme.colorScheme.surface, const Color(0xFF15181C));
-    expect(theme.cardColor, const Color(0xFF1D2127));
-    expect(theme.colorScheme.primary, const Color(0xFF2C313A));
+    expect(theme.colorScheme.surface, const Color(0xFF141619));
+    expect(theme.cardColor, const Color(0xFF1B1E23));
+    expect(theme.colorScheme.primary, const Color(0xFFF4EEDB));
+    expect(KaarbitTheme.elevated, const Color(0xFF262A31));
     expect(KaarbitTheme.textPrimary, const Color(0xFFF4EEDB));
     expect(KaarbitTheme.textMuted, const Color(0xFFB8B2A2));
-    expect(KaarbitTheme.chipUnselected, const Color(0xFF1A1E24));
-    expect(KaarbitTheme.chipSelected, const Color(0xFF2E333B));
+    expect(KaarbitTheme.chipUnselected, const Color(0xFF1B1E23));
+    expect(KaarbitTheme.chipSelected, const Color(0xFFF4EEDB));
 
     final state = await _buildTestAppState(emptyBackend: true);
     await tester.pumpWidget(KaarbitApp(appState: state));
@@ -471,8 +478,8 @@ void main() {
     expect(filterChips, isNotEmpty);
     for (final chip in filterChips) {
       expect(chip.showCheckmark, isFalse);
-      expect(chip.backgroundColor, const Color(0xFF1A1E24));
-      expect(chip.selectedColor, const Color(0xFF2E333B));
+      expect(chip.backgroundColor, const Color(0xFF1B1E23));
+      expect(chip.selectedColor, const Color(0xFFF4EEDB));
       if (!chip.selected) {
         expect(chip.side, BorderSide.none);
       }

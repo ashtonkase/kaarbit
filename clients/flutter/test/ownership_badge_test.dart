@@ -45,7 +45,7 @@ void main() {
     expect(find.text('Your Upload'), findsNothing);
     expect(find.text('30s'), findsOneWidget);
     // In flutter_test, defaultTargetPlatform is android -> concise 'Store' label.
-    expect(find.text('Store'), findsOneWidget);
+    expect(find.text('STORE'), findsOneWidget);
     expect(find.text('Get on Web'), findsNothing);
     expect(find.text('Buy on Web'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -70,7 +70,7 @@ void main() {
     await tester.pumpWidget(wrapCard(pack));
 
     expect(find.text('30s'), findsOneWidget);
-    expect(find.text('Buy'), findsOneWidget);
+    expect(find.text('BUY'), findsOneWidget);
     expect(find.text('Buy on Web'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -92,7 +92,7 @@ void main() {
 
     expect(find.text('\$15.00'), findsNothing);
     expect(find.text('Owned'), findsOneWidget);
-    expect(find.text('Play'), findsOneWidget);
+    expect(find.text('PLAY'), findsOneWidget);
   });
 
   testWidgets('Creator pack hides price and shows Your Upload badge + Play',
@@ -112,6 +112,6 @@ void main() {
 
     expect(find.text('\$29.99'), findsNothing);
     expect(find.text('Your Upload'), findsOneWidget);
-    expect(find.text('Play'), findsOneWidget);
+    expect(find.text('PLAY'), findsOneWidget);
   });
 }

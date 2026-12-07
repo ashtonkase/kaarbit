@@ -16,7 +16,7 @@ import 'pack_detail_screen.dart';
 /// Dedicated Clickable Creator Storefront Page featuring a Paula Scher
 /// monumental banner, live status badge, P2P ownership tagline, and the
 /// creator's full catalog of mounted packs & series.
-class StorefrontScreen extends StatelessWidget {
+class StorefrontScreen extends StatefulWidget {
   const StorefrontScreen({
     super.key,
     required this.appState,
@@ -28,16 +28,61 @@ class StorefrontScreen extends StatelessWidget {
   final OnlineStoreEntry store;
   final String? avatarHeroTag;
 
+  @override
+  State<StorefrontScreen> createState() => _StorefrontScreenState();
+}
+
+class _StorefrontScreenState extends State<StorefrontScreen> {
+  String get _targetId => widget.store.sellerId.isNotEmpty
+      ? widget.store.sellerId
+      : widget.store.storeId;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.appState.setActiveStorefrontId(_targetId);
+    widget.appState.fetchStorefront(_targetId);
+  }
+
+  @override
+  void dispose() {
+    widget.appState.setActiveStorefrontId('');
+    super.dispose();
+  }
+
   OnlineStoreEntry _resolveLatestStore() {
-    return appState.findLiveStore(
-          storeId: store.storeId,
-          sellerId: store.sellerId,
+    return widget.appState.findLiveStore(
+          storeId: widget.store.storeId,
+          sellerId: widget.store.sellerId,
         ) ??
-        store;
+        widget.store;
+  }
+
+  List<PackItem> _resolveStorePacks(OnlineStoreEntry currentStore) {
+    final out = <PackItem>[];
+    final seen = <String>{};
+    for (final p in currentStore.packs) {
+      if (!p.isTrailer && p.packId.isNotEmpty && seen.add(p.packId)) {
+        out.add(p);
+      }
+    }
+    final stLow = currentStore.storeId.toLowerCase();
+    final slLow = currentStore.sellerId.toLowerCase();
+    for (final p in widget.appState.discoverPacks) {
+      if (p.isTrailer || p.packId.isEmpty) continue;
+      final pSt = p.storeId.toLowerCase();
+      final pSl = p.sellerId.toLowerCase();
+      final matches = (slLow.isNotEmpty && (pSl == slLow || pSt == slLow)) ||
+          (stLow.isNotEmpty && (pSt == stLow || pSl == stLow));
+      if (matches && seen.add(p.packId)) {
+        out.add(p);
+      }
+    }
+    return out;
   }
 
   Future<void> _openCheckout(BuildContext context, PackItem pack) async {
-    final uri = Uri.parse(appState.api.storeCheckoutUrl(pack.packId));
+    final uri = Uri.parse(widget.appState.api.storeCheckoutUrl(pack.packId));
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
@@ -45,7 +90,7 @@ class StorefrontScreen extends StatelessWidget {
     Navigator.of(context).push(
       KaarbitPageRoute<void>(
         builder: (_) => PackDetailScreen(
-          appState: appState,
+          appState: widget.appState,
           pack: pack,
           heroTag: heroTag,
         ),
@@ -55,17 +100,20 @@ class StorefrontScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final appState = widget.appState;
     return ListenableBuilder(
       listenable: appState,
       builder: (context, _) {
         final l10n = AppLocalizations.of(context);
         final currentStore = _resolveLatestStore();
         final creatorSeries = appState.seriesList
-            .where((s) => s.creatorId == currentStore.sellerId)
+            .where(
+              (s) =>
+                  s.creatorId.toLowerCase() ==
+                  currentStore.sellerId.toLowerCase(),
+            )
             .toList(growable: false);
-        final packs = currentStore.packs
-            .where((p) => !p.isTrailer)
-            .toList(growable: false);
+        final packs = _resolveStorePacks(currentStore);
 
         return Scaffold(
           backgroundColor: KaarbitTheme.canvas,
@@ -94,7 +142,10 @@ class StorefrontScreen extends StatelessWidget {
               IconButton(
                 tooltip: l10n.refresh,
                 icon: const Icon(Icons.refresh_rounded),
-                onPressed: () => appState.refreshLiveStores(),
+                onPressed: () {
+                  appState.fetchStorefront(_targetId);
+                  appState.refreshLiveStores(silent: true);
+                },
               ),
             ],
           ),
@@ -133,7 +184,8 @@ class StorefrontScreen extends StatelessWidget {
                               avatarUrl: currentStore.avatarUrl,
                               size: 76,
                               showLiveDot: true,
-                              heroTag: avatarHeroTag,
+                              heroTag: widget.avatarHeroTag ??
+                                  'store-avatar-${currentStore.sellerId}',
                             ),
                             ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 720),
@@ -331,21 +383,23 @@ class StorefrontScreen extends StatelessWidget {
                         delegate: SliverChildBuilderDelegate(
                           (context, index) {
                             final pack = packs[index];
-                            final heroTag =
-                                'storefront_pack_${currentStore.storeId}_${pack.packId}';
-                            return PackCard(
-                              pack: pack,
-                              heroTag: heroTag,
-                              checkoutUrl:
-                                  appState.api.packShareUrl(pack.packId),
-                              onTap: () =>
-                                  _openPackDetail(context, pack, heroTag),
-                              onPlayFull: () =>
-                                  appState.playPack(pack, preview: false),
-                              onPlayPreview: () =>
-                                  appState.playPack(pack, preview: true),
-                              onOpenCheckout: () =>
-                                  _openCheckout(context, pack),
+                            final heroTag = 'pack-cover-${pack.packId}';
+                            return StaggeredEntrance(
+                              index: index,
+                              child: PackCard(
+                                pack: pack,
+                                heroTag: heroTag,
+                                checkoutUrl:
+                                    appState.api.packShareUrl(pack.packId),
+                                onTap: () =>
+                                    _openPackDetail(context, pack, heroTag),
+                                onPlayFull: () =>
+                                    appState.playPack(pack, preview: false),
+                                onPlayPreview: () =>
+                                    appState.playPack(pack, preview: true),
+                                onOpenCheckout: () =>
+                                    _openCheckout(context, pack),
+                              ),
                             );
                           },
                           childCount: packs.length,

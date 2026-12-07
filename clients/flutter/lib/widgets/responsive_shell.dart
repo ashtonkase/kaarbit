@@ -275,42 +275,20 @@ class _KaarbitSidebar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Brand Header
-          Row(
-            children: <Widget>[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.asset(
-                  'assets/kaarbit-icon.png',
-                  width: 48,
-                  height: 48,
-                  fit: BoxFit.cover,
-                ),
+          // Brand Header: Icon-Only Enlarged Bunny Mark (92x92, NO KAARBIT text)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Image.asset(
+                'assets/kaarbit-icon.png',
+                width: 92,
+                height: 92,
+                fit: BoxFit.contain,
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    const Text(
-                      'KAARBIT',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: KaarbitTheme.textPrimary,
-                        fontSize: 21,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.0,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    _OnlinePill(isOnline: appState.isOnline),
-                  ],
-                ),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           const Divider(height: 1),
           const SizedBox(height: 10),
 
@@ -437,8 +415,8 @@ class _KaarbitSidebar extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: KaarbitTheme.tabularMetric(
-                    fontSize: 19,
-                    color: KaarbitTheme.ownedGreen,
+                    fontSize: 20,
+                    color: KaarbitTheme.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -509,12 +487,11 @@ class _SidebarSectionLabel extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: Text(
-        title,
-        style: const TextStyle(
+        title.toUpperCase(),
+        style: KaarbitTheme.editorialKicker(
+          fontSize: 10,
+          letterSpacing: 1.8,
           color: KaarbitTheme.textMuted,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.8,
         ),
       ),
     );
@@ -541,42 +518,57 @@ class _SidebarNavTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected ? KaarbitTheme.chipSelected : Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: selected
-            ? const BorderSide(color: KaarbitTheme.activeBorder)
-            : BorderSide.none,
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        hoverColor: KaarbitTheme.elevatedHover.withValues(alpha: 0.45),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          child: Row(
-            children: <Widget>[
-              Icon(
-                icon,
-                size: 18,
+    final isSettings = label == AppLocalizations.of(context).navSettingsWallet;
+    return SidebarNavMotionItem(
+      selected: selected,
+      onTap: onTap,
+      builder: (context, hovered) {
+        final fgColor = selected || hovered
+            ? KaarbitTheme.textPrimary
+            : KaarbitTheme.textPrimary.withValues(alpha: 0.60);
+
+        return AnimatedContainer(
+          duration: KaarbitMotion.hoverDuration,
+          curve: KaarbitMotion.hoverCurve,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? KaarbitTheme.elevated.withValues(alpha: 0.65)
+                : (hovered
+                    ? KaarbitTheme.elevated.withValues(alpha: 0.35)
+                    : Colors.transparent),
+            borderRadius: BorderRadius.circular(8),
+            border: Border(
+              left: BorderSide(
                 color: selected
                     ? KaarbitTheme.textPrimary
-                    : KaarbitTheme.textMuted,
+                    : Colors.transparent,
+                width: 3,
               ),
-              const SizedBox(width: 10),
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              if (isSettings) ...<Widget>[
+                Icon(icon, size: 16, color: fgColor),
+                const SizedBox(width: 8),
+              ],
               Expanded(
                 child: Text(
-                  label,
+                  isSettings ? label : label.toUpperCase(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: selected
-                        ? KaarbitTheme.textPrimary
-                        : KaarbitTheme.textMuted,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    fontSize: 13.5,
-                  ),
+                  style: isSettings
+                      ? TextStyle(
+                          color: fgColor,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                          fontSize: 13.5,
+                        )
+                      : KaarbitTheme.editorialNav(
+                          fontSize: 19,
+                          color: fgColor,
+                        ),
                 ),
               ),
               if (statusDotColor != null) ...<Widget>[
@@ -592,25 +584,25 @@ class _SidebarNavTile extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: selected
-                        ? KaarbitTheme.elevatedHover
+                        ? KaarbitTheme.textPrimary
                         : KaarbitTheme.card,
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
                     rightBadge!,
-                    style: TextStyle(
+                    style: KaarbitTheme.tabularMetric(
                       color: selected
-                          ? KaarbitTheme.textPrimary
+                          ? KaarbitTheme.textOnAccent
                           : KaarbitTheme.textMuted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                 ),
             ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

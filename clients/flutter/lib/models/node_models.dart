@@ -1,3 +1,5 @@
+import 'mounted_pack.dart';
+
 class PullProgress {
   const PullProgress({
     this.active = false,
@@ -103,6 +105,7 @@ class NodeStatus {
     this.relayCachedBlobs = 0,
     this.relayCachedBytes = 0,
     this.mountedPacksCount = 0,
+    this.mountedPacks = const <MountedPack>[],
     this.pullProgress = const PullProgress(),
   });
 
@@ -121,10 +124,19 @@ class NodeStatus {
   final int relayCachedBlobs;
   final int relayCachedBytes;
   final int mountedPacksCount;
+  final List<MountedPack> mountedPacks;
   final PullProgress pullProgress;
 
   factory NodeStatus.fromJson(Map<String, dynamic> json) {
     final rawPull = json['pull_progress'];
+    final rawMounted = json['mounted_packs'];
+    final parsedMounted = rawMounted is List
+        ? rawMounted
+            .whereType<Map<String, dynamic>>()
+            .map(MountedPack.fromJson)
+            .where((m) => m.packId.isNotEmpty)
+            .toList(growable: false)
+        : const <MountedPack>[];
     return NodeStatus(
       configured: json['configured'] == true,
       peerId: (json['peer_id'] as String?) ?? '',
@@ -141,7 +153,9 @@ class NodeStatus {
       relayMaxCacheGb: (json['relay_max_cache_gb'] as num?)?.toInt() ?? 5,
       relayCachedBlobs: (json['relay_cached_blobs'] as num?)?.toInt() ?? 0,
       relayCachedBytes: (json['relay_cached_bytes'] as num?)?.toInt() ?? 0,
-      mountedPacksCount: (json['mounted_packs_count'] as num?)?.toInt() ?? 0,
+      mountedPacksCount: (json['mounted_packs_count'] as num?)?.toInt() ??
+          parsedMounted.length,
+      mountedPacks: parsedMounted,
       pullProgress: rawPull is Map<String, dynamic>
           ? PullProgress.fromJson(rawPull)
           : const PullProgress(),

@@ -102,6 +102,23 @@ struct LiveStoresResponse {
     std::vector<LiveStoreSummary> stores;
 };
 
+struct StoreDetailResponse {
+    bool online{false};
+    std::string store_id;
+    std::string seller_id;
+    std::string store_name;
+    std::string avatar_url;
+    std::string store_icon_b64;
+    std::size_t online_pack_count{0};
+    std::string peer_status{"offline"};
+    std::string reputation_tag{"New Seller"};
+    double avg_rating{0.0};
+    std::int32_t rating_count{0};
+    std::int32_t verified_sales_count{0};
+    std::optional<OnlinePackInfo> featured_pack;
+    std::vector<OnlinePackInfo> packs;
+};
+
 struct UnmountPackRequest {
     std::string seller_id;
     std::string user_id;
@@ -225,6 +242,9 @@ struct PublishPackRequest {
     std::vector<std::string> tags;
     std::string series_id;
     std::int32_t episode_number{0};
+    std::string file_name;
+    std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
 };
 
 struct PublishPackResponse {
@@ -472,6 +492,9 @@ private:
     boost::asio::awaitable<HttpResponse> handle_stores_online(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_live(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_stores_discovery(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_store_packs(
+        const HttpRequest& req,
+        std::string_view store_or_seller_id);
     boost::asio::awaitable<HttpResponse> handle_buyer_owned(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_list_packs(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_unmount_pack(

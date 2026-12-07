@@ -4,6 +4,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../models/relay_models.dart';
 import '../services/playback_controller.dart';
 import '../theme/kaarbit_theme.dart';
+import '../theme/motion.dart';
 import 'cover_artwork.dart';
 
 /// Fixed-height (`84px`) Bottom Transport Bar mirroring `render_now_playing_bar`
@@ -43,68 +44,73 @@ class DesktopPlayerBar extends StatelessWidget {
           ),
           child: Row(
             children: <Widget>[
-              // Left: Cover thumbnail + track/movie title
+              // Left: Cover thumbnail + track/movie title (smooth crossfade on track change)
               SizedBox(
-                width: 230,
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: CoverArtwork(
-                        coverArtB64: item?.coverArtB64 ?? '',
-                        coverUrl: item?.coverUrl ?? '',
-                        aspectRatio: 1.0,
-                        borderRadius: 6,
-                        isVideo: item?.isVideo ?? false,
+                width: 240,
+                child: AnimatedSwitcher(
+                  duration: KaarbitMotion.playerCrossfadeDuration,
+                  switchInCurve: KaarbitMotion.pageCurve,
+                  child: Row(
+                    key: ValueKey<String>(item?.mediaUrl ?? 'idle'),
+                    children: <Widget>[
+                      SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: CoverArtwork(
+                          coverArtB64: item?.coverArtB64 ?? '',
+                          coverUrl: item?.coverUrl ?? '',
+                          aspectRatio: 1.0,
+                          borderRadius: 6,
+                          isVideo: item?.isVideo ?? false,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  item?.title ?? 'Nothing playing',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: KaarbitTheme.textPrimary,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    item?.title ?? 'Nothing playing',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: KaarbitTheme.textPrimary,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              if (cap != null) ...<Widget>[
-                                const SizedBox(width: 4),
-                                _PreviewPill(cap: cap),
+                                if (cap != null) ...<Widget>[
+                                  const SizedBox(width: 4),
+                                  _PreviewPill(cap: cap),
+                                ],
                               ],
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            controller.previewLimitReached
-                                ? 'Preview ended (${cap?.inSeconds ?? 30}s cap)'
-                                : (controller.lastError ??
-                                    item?.artist ??
-                                    'Select a track in My Library'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: controller.lastError != null
-                                  ? KaarbitTheme.dangerRed
-                                  : KaarbitTheme.textMuted,
-                              fontSize: 11,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              controller.previewLimitReached
+                                  ? 'Preview ended (${cap?.inSeconds ?? 30}s cap)'
+                                  : (controller.lastError ??
+                                      item?.artist ??
+                                      'Select a track in My Library'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: controller.lastError != null
+                                    ? KaarbitTheme.dangerRed
+                                    : KaarbitTheme.textMuted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -139,29 +145,26 @@ class DesktopPlayerBar extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           SizedBox(
-                            width: 36,
-                            height: 32,
+                            width: 34,
+                            height: 34,
                             child: FilledButton(
                               onPressed: item == null
                                   ? null
                                   : controller.togglePlayPause,
                               style: FilledButton.styleFrom(
                                 padding: EdgeInsets.zero,
-                                backgroundColor: KaarbitTheme.elevated,
-                                foregroundColor: KaarbitTheme.textPrimary,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                  side: const BorderSide(
-                                    color: KaarbitTheme.activeBorder,
-                                  ),
-                                ),
+                                backgroundColor: KaarbitTheme.textPrimary,
+                                foregroundColor: KaarbitTheme.textOnAccent,
+                                disabledBackgroundColor: KaarbitTheme.elevated,
+                                disabledForegroundColor:
+                                    KaarbitTheme.textMuted.withValues(alpha: 0.4),
+                                shape: const CircleBorder(),
                               ),
                               child: Icon(
                                 controller.isPlaying
                                     ? Icons.pause_rounded
                                     : Icons.play_arrow_rounded,
                                 size: 20,
-                                color: KaarbitTheme.textPrimary,
                               ),
                             ),
                           ),
@@ -649,56 +652,70 @@ class MobileMiniPlayer extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Row(
                         children: <Widget>[
-                          SizedBox(
-                            width: 40,
-                            height: 40,
-                            child: CoverArtwork(
-                              coverArtB64: item?.coverArtB64 ?? '',
-                              coverUrl: item?.coverUrl ?? '',
-                              aspectRatio: 1.0,
-                              borderRadius: 6,
-                              isVideo: item?.isVideo ?? false,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
                           Expanded(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Row(
-                                  children: <Widget>[
-                                    Expanded(
-                                      child: Text(
-                                        item?.title ?? 'Nothing playing',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: KaarbitTheme.textPrimary,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
+                            child: AnimatedSwitcher(
+                              duration: KaarbitMotion.playerCrossfadeDuration,
+                              switchInCurve: KaarbitMotion.pageCurve,
+                              child: Row(
+                                key: ValueKey<String>(item?.mediaUrl ?? 'idle'),
+                                children: <Widget>[
+                                  SizedBox(
+                                    width: 40,
+                                    height: 40,
+                                    child: CoverArtwork(
+                                      coverArtB64: item?.coverArtB64 ?? '',
+                                      coverUrl: item?.coverUrl ?? '',
+                                      aspectRatio: 1.0,
+                                      borderRadius: 6,
+                                      isVideo: item?.isVideo ?? false,
                                     ),
-                                    if (cap != null) ...<Widget>[
-                                      const SizedBox(width: 6),
-                                      _PreviewPill(cap: cap),
-                                    ],
-                                  ],
-                                ),
-                                Text(
-                                  controller.previewLimitReached
-                                      ? 'Preview ended (${cap?.inSeconds ?? 30}s cap)'
-                                      : (item?.artist ??
-                                          'Select a track in My Library'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: KaarbitTheme.textMuted,
-                                    fontSize: 11,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Row(
+                                          children: <Widget>[
+                                            Expanded(
+                                              child: Text(
+                                                item?.title ?? 'Nothing playing',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color:
+                                                      KaarbitTheme.textPrimary,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                            if (cap != null) ...<Widget>[
+                                              const SizedBox(width: 6),
+                                              _PreviewPill(cap: cap),
+                                            ],
+                                          ],
+                                        ),
+                                        Text(
+                                          controller.previewLimitReached
+                                              ? 'Preview ended (${cap?.inSeconds ?? 30}s cap)'
+                                              : (item?.artist ??
+                                                  'Select a track in My Library'),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: KaarbitTheme.textMuted,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                           IconButton(

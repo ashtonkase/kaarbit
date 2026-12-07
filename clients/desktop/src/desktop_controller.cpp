@@ -1459,6 +1459,14 @@ bool DesktopController::seller_mount_pack_internal(
 
     if (publish_to_server) {
         report_stage("Publishing pack metadata...");
+        std::vector<std::string> track_names;
+        track_names.reserve(std::min<std::size_t>(media_files.size(), 200U));
+        for (std::size_t idx = 0; idx < media_files.size() && idx < 200U; ++idx) {
+            track_names.push_back(media_files[idx].relative_path);
+        }
+        const std::string primary_file_name = !media_files.empty()
+            ? media_files.front().relative_path
+            : std::string{};
         PublishPackApiResponse pub_res{};
         std::string pub_err;
         const bool pub_ok = client.publish_pack(
@@ -1479,6 +1487,9 @@ bool DesktopController::seller_mount_pack_internal(
                 .tags = clean_tags,
                 .series_id = req.series_id,
                 .episode_number = req.episode_number,
+                .file_name = primary_file_name,
+                .file_count = static_cast<std::uint32_t>(std::max<std::size_t>(media_files.size(), 1U)),
+                .track_names = std::move(track_names),
             },
             pub_res,
             pub_err);

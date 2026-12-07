@@ -59,6 +59,9 @@ struct WsOutboundStoreClose {
 struct WsOutboundAnnouncePack {
     std::string type{"announce_pack"};
     std::string pack_id;
+    std::string peer_id;
+    std::string seller_id;
+    std::string store_id;
     std::string role;
     std::string title;
     std::string artist;
@@ -100,6 +103,9 @@ struct PackManifestJson {
 struct WsOutboundUnannouncePack {
     std::string type{"unannounce_pack"};
     std::string pack_id;
+    std::string peer_id;
+    std::string seller_id;
+    std::string store_id;
     std::string role;
 };
 
@@ -1201,7 +1207,10 @@ void NodeEngine::close_ws_locked() {
     }
 }
 
-bool NodeEngine::ensure_ws_connected() {
+bool NodeEngine::ensure_ws_connected(bool* out_newly_connected) {
+    if (out_newly_connected) {
+        *out_newly_connected = false;
+    }
     if (stopping_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -1312,6 +1321,9 @@ bool NodeEngine::ensure_ws_connected() {
     if (!reg_ok || !ws_registered_) {
         close_ws_locked();
         return false;
+    }
+    if (out_newly_connected) {
+        *out_newly_connected = true;
     }
     return true;
 }
@@ -1776,6 +1788,9 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
         (void)send_ws_text(to_json(WsOutboundAnnouncePack{
             .type = "announce_pack",
             .pack_id = pack_id,
+            .peer_id = peer_id_,
+            .seller_id = peer_id_,
+            .store_id = peer_id_,
             .role = "seller",
             .title = title,
             .artist = artist,
@@ -1818,12 +1833,18 @@ int NodeEngine::seller_unmount_pack(const std::string& pack_id) {
         (void)send_ws_text(to_json(WsOutboundUnannouncePack{
             .type = "unannounce_pack",
             .pack_id = pack_id,
+            .peer_id = peer_id_,
+            .seller_id = peer_id_,
+            .store_id = peer_id_,
             .role = "seller",
         }));
         if (!trailer_id.empty()) {
             (void)send_ws_text(to_json(WsOutboundUnannouncePack{
                 .type = "unannounce_pack",
                 .pack_id = trailer_id,
+                .peer_id = peer_id_,
+                .seller_id = peer_id_,
+                .store_id = peer_id_,
                 .role = "seller",
             }));
         }
@@ -1888,6 +1909,9 @@ void NodeEngine::announce_all_seller_packs() {
         (void)send_ws_text(to_json(WsOutboundAnnouncePack{
             .type = "announce_pack",
             .pack_id = p.pack_id,
+            .peer_id = peer_id_,
+            .seller_id = peer_id_,
+            .store_id = peer_id_,
             .role = "seller",
             .title = p.title,
             .artist = p.artist,
@@ -1926,7 +1950,8 @@ void NodeEngine::heartbeat_loop() {
             break;
         }
 
-        if (ensure_ws_connected()) {
+        bool reconnected = false;
+        if (ensure_ws_connected(&reconnected)) {
             (void)send_ws_text(to_json(WsOutboundHeartbeat{
                 .type = "heartbeat",
                 .store_id = peer_id_,
@@ -1934,6 +1959,9 @@ void NodeEngine::heartbeat_loop() {
                 .store_name = s_name,
                 .store_icon_b64 = s_icon,
             }));
+            if (reconnected) {
+                announce_all_seller_packs();
+            }
         }
 
         std::unique_lock lock(hb_mutex_);

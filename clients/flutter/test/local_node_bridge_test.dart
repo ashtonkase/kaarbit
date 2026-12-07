@@ -417,6 +417,6 @@ void main() {
     // 3. Discover & Series remain functional
     state.setTab(NavTab.discover);
     await tester.pumpAndSettle();
-    expect(find.text('Discover'), findsWidgets);
+    expect(find.text('DISCOVER'), findsWidgets);
   });
 }

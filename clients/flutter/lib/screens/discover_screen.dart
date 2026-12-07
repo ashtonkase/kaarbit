@@ -9,8 +9,8 @@ import '../models/pack_item.dart';
 import '../models/series_item.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
+import '../theme/motion.dart';
 import '../widgets/cover_artwork.dart';
-import '../widgets/kaarbit_motion.dart';
 import '../widgets/pack_card.dart';
 import 'live_stores_screen.dart';
 import 'pack_detail_screen.dart';
@@ -130,8 +130,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final liveStores = state.liveStores;
     final discoverPacks = state.discoverPacks;
     final seriesList = state.seriesList;
-    final newestPacks = List<PackItem>.from(discoverPacks)
-      ..sort((a, b) => b.createdAtUnix.compareTo(a.createdAtUnix));
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -173,20 +171,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     onInspectPack: (pack) => _openPackDetail(
                       context,
                       pack,
-                      'hero_pack_${pack.packId}',
+                      'featured-pack-cover-${pack.packId}',
                     ),
                     onVisitStore: (store) => _openStorefront(
                       context,
                       store,
-                      'hero_store_${store.storeId}',
+                      'store-avatar-${store.sellerId}',
                     ),
                   ),
 
-                  // Netflix-Style Horizontal Rail 1: LIVE STORES RIGHT NOW
+                  // Horizontal Rail 1: LIVE STORES
                   if (liveStores.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 16),
                     _RailHeader(
-                      title: l10n.railLiveStoresTitle,
+                      title: l10n.liveStoresHeader,
                       trailingLabel: l10n.seeAll,
                       showLivePulse: true,
                       onTrailingTap: () => state.setTab(NavTab.liveStores),
@@ -200,16 +198,19 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         separatorBuilder: (_, _) => const SizedBox(width: 14),
                         itemBuilder: (context, idx) {
                           final st = liveStores[idx];
-                          final heroTag = 'discover_rail_store_${st.storeId}';
-                          return SizedBox(
-                            width: 310,
-                            child: LiveStoreCard(
-                              key: Key('discover_live_store_${st.storeId}'),
-                              store: st,
-                              compact: true,
-                              avatarHeroTag: heroTag,
-                              onTap: () =>
-                                  _openStorefront(context, st, heroTag),
+                          final heroTag = 'store-avatar-${st.sellerId}';
+                          return StaggeredEntrance(
+                            index: idx,
+                            child: SizedBox(
+                              width: 310,
+                              child: LiveStoreCard(
+                                key: Key('discover_live_store_${st.storeId}'),
+                                store: st,
+                                compact: true,
+                                avatarHeroTag: heroTag,
+                                onTap: () =>
+                                    _openStorefront(context, st, heroTag),
+                              ),
                             ),
                           );
                         },
@@ -217,79 +218,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ),
                   ],
 
-                  // Netflix-Style Horizontal Rail 2: FEATURED DROPS
-                  if (!isSeriesShelf && discoverPacks.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 22),
-                    _RailHeader(title: l10n.railFeaturedDropsTitle),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 368,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: math.min(discoverPacks.length, 10),
-                        separatorBuilder: (_, _) => const SizedBox(width: 14),
-                        itemBuilder: (context, idx) {
-                          final pack = discoverPacks[idx];
-                          final heroTag = 'featured_rail_pack_${pack.packId}';
-                          return SizedBox(
-                            width: 230,
-                            child: PackCard(
-                              pack: pack,
-                              heroTag: heroTag,
-                              checkoutUrl:
-                                  state.api.packShareUrl(pack.packId),
-                              onTap: () =>
-                                  _openPackDetail(context, pack, heroTag),
-                              onPlayFull: () =>
-                                  state.playPack(pack, preview: false),
-                              onPlayPreview: () =>
-                                  state.playPack(pack, preview: true),
-                              onOpenCheckout: () =>
-                                  _openWebCheckout(context, state, pack),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-
-                  // Netflix-Style Horizontal Rail 3: NEW RELEASES (when > 1 packs)
-                  if (!isSeriesShelf && newestPacks.length > 1) ...<Widget>[
-                    const SizedBox(height: 22),
-                    _RailHeader(title: l10n.railNewReleasesTitle),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 368,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: math.min(newestPacks.length, 10),
-                        separatorBuilder: (_, _) => const SizedBox(width: 14),
-                        itemBuilder: (context, idx) {
-                          final pack = newestPacks[idx];
-                          final heroTag = 'new_rail_pack_${pack.packId}';
-                          return SizedBox(
-                            width: 230,
-                            child: PackCard(
-                              pack: pack,
-                              heroTag: heroTag,
-                              checkoutUrl:
-                                  state.api.packShareUrl(pack.packId),
-                              onTap: () =>
-                                  _openPackDetail(context, pack, heroTag),
-                              onPlayFull: () =>
-                                  state.playPack(pack, preview: false),
-                              onPlayPreview: () =>
-                                  state.playPack(pack, preview: true),
-                              onOpenCheckout: () =>
-                                  _openWebCheckout(context, state, pack),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-
-                  // Netflix-Style Horizontal Rail 4: CREATOR SERIES
+                  // Horizontal Rail 2: CREATOR SERIES
                   if (!isSeriesShelf && seriesList.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 22),
                     _RailHeader(
@@ -529,19 +458,22 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
                         final pack = discoverPacks[index];
-                        final heroTag = 'grid_pack_${pack.packId}';
-                        return PackCard(
-                          pack: pack,
-                          heroTag: heroTag,
-                          checkoutUrl: state.api.packShareUrl(pack.packId),
-                          onTap: () =>
-                              _openPackDetail(context, pack, heroTag),
-                          onPlayFull: () =>
-                              state.playPack(pack, preview: false),
-                          onPlayPreview: () =>
-                              state.playPack(pack, preview: true),
-                          onOpenCheckout: () =>
-                              _openWebCheckout(context, state, pack),
+                        final heroTag = 'pack-cover-${pack.packId}';
+                        return StaggeredEntrance(
+                          index: index,
+                          child: PackCard(
+                            pack: pack,
+                            heroTag: heroTag,
+                            checkoutUrl: state.api.packShareUrl(pack.packId),
+                            onTap: () =>
+                                _openPackDetail(context, pack, heroTag),
+                            onPlayFull: () =>
+                                state.playPack(pack, preview: false),
+                            onPlayPreview: () =>
+                                state.playPack(pack, preview: true),
+                            onOpenCheckout: () =>
+                                _openWebCheckout(context, state, pack),
+                          ),
                         );
                       },
                       childCount: discoverPacks.length,
@@ -679,17 +611,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         label,
         style: TextStyle(
           fontSize: 12,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-          color: selected ? KaarbitTheme.textPrimary : KaarbitTheme.textMuted,
+          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+          color: selected ? KaarbitTheme.textOnAccent : KaarbitTheme.textMuted,
         ),
       ),
       selected: selected,
       showCheckmark: false,
       backgroundColor: KaarbitTheme.chipUnselected,
       selectedColor: KaarbitTheme.chipSelected,
-      side: selected
-          ? const BorderSide(color: KaarbitTheme.activeBorder)
-          : BorderSide.none,
+      side: BorderSide.none,
       shape: const StadiumBorder(),
       onSelected: onSelected,
     );
@@ -705,17 +635,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         label,
         style: TextStyle(
           fontSize: 12,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-          color: selected ? KaarbitTheme.textPrimary : KaarbitTheme.textMuted,
+          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+          color: selected ? KaarbitTheme.textOnAccent : KaarbitTheme.textMuted,
         ),
       ),
       selected: selected,
       showCheckmark: false,
       backgroundColor: KaarbitTheme.chipUnselected,
       selectedColor: KaarbitTheme.chipSelected,
-      side: selected
-          ? const BorderSide(color: KaarbitTheme.activeBorder)
-          : BorderSide.none,
+      side: BorderSide.none,
       shape: const StadiumBorder(),
       onSelected: onSelected,
     );
@@ -787,7 +715,8 @@ class _RailHeader extends StatelessWidget {
   }
 }
 
-/// Asymmetric, poster-inspired Paula Scher Hero Showcase at the top of Discover.
+/// Asymmetric, poster-inspired Paula Scher Featured Drop Banner at the top of Discover:
+/// Warm Mayonnaise (#F4EEDB) slanted editorial block on the left + full-bleed artwork on the right.
 class _EditorialHeroShowcase extends StatelessWidget {
   const _EditorialHeroShowcase({
     required this.appState,
@@ -814,240 +743,218 @@ class _EditorialHeroShowcase extends StatelessWidget {
         : (appState.liveStores.isNotEmpty ? appState.liveStores.first : null);
 
     final badge = featPack != null
-        ? l10n.heroFeaturedDrop
+        ? 'FEATURED RELEASE'
         : (featSeries != null
             ? l10n.heroFeaturedSeries
             : l10n.heroStorefrontBadge);
     final headline = featPack != null
-        ? featPack.title.toUpperCase()
+        ? 'FEATURED DROP /\n${featPack.title.toUpperCase()}'
         : (featSeries != null
             ? featSeries.title.toUpperCase()
             : l10n.heroDefaultHeadline);
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 720;
+        final isWide = constraints.maxWidth >= 680;
         final isCompactEmpty = featPack == null && featSeries == null;
+
         return Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: isWide ? 24 : 16,
-            vertical: isCompactEmpty ? 16 : (isWide ? 24 : 18),
-          ),
+          constraints: BoxConstraints(minHeight: isCompactEmpty ? 156 : 196),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: KaarbitTheme.hairline),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: <Color>[
-                KaarbitTheme.elevated,
-                KaarbitTheme.card,
-                KaarbitTheme.surface,
-              ],
+            color: KaarbitTheme.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: KaarbitTheme.editorialBorder,
+              width: 1.5,
             ),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.35),
-                blurRadius: 24,
-                offset: const Offset(0, 12),
-              ),
-            ],
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              Expanded(
-                flex: 3,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Container(
-                          width: 22,
-                          height: 2,
-                          color: KaarbitTheme.textPrimary,
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
+          clipBehavior: Clip.antiAlias,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Expanded(
+                  flex: isWide ? 6 : 10,
+                  child: ClipPath(
+                    clipper: isWide ? const _SlantedRightEdgeClipper() : null,
+                    child: Container(
+                      color: KaarbitTheme.textPrimary,
+                      padding: EdgeInsets.fromLTRB(
+                        24,
+                        20,
+                        isWide ? 44 : 24,
+                        20,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Text(
                             badge,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: KaarbitTheme.editorialKicker(
-                              color: KaarbitTheme.textPrimary,
+                              fontSize: 10.5,
+                              color: KaarbitTheme.textOnAccent,
+                              letterSpacing: 1.6,
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 6),
+                          Text(
+                            headline,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: KaarbitTheme.editorialDisplay(
+                              fontSize: isCompactEmpty
+                                  ? 28
+                                  : (isWide ? 36 : 26),
+                              letterSpacing: -1.4,
+                              height: 0.94,
+                              color: KaarbitTheme.textOnAccent,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          if (featPack != null)
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                ElevatedButton.icon(
+                                  onPressed: () => onInspectPack(featPack),
+                                  style: KaarbitTheme.darkOnCreamStyle(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text('PREVIEW & INSPECT'),
+                                ),
+                                if (featStore != null)
+                                  OutlinedButton.icon(
+                                    onPressed: () => onVisitStore(featStore),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor:
+                                          KaarbitTheme.textOnAccent,
+                                      side: const BorderSide(
+                                        color: KaarbitTheme.textOnAccent,
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.storefront_rounded,
+                                      size: 15,
+                                    ),
+                                    label: Text(l10n.heroVisitStore),
+                                  ),
+                              ],
+                            )
+                          else if (featSeries != null)
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                ElevatedButton(
+                                  onPressed: () =>
+                                      appState.toggleSeriesFollow(featSeries),
+                                  style: KaarbitTheme.darkOnCreamStyle(),
+                                  child: Text(
+                                    featSeries.isFollowing
+                                        ? l10n.followingSeries
+                                        : l10n.followSeries,
+                                  ),
+                                ),
+                              ],
+                            )
+                          else
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                if (featStore != null)
+                                  ElevatedButton.icon(
+                                    onPressed: () => onVisitStore(featStore),
+                                    style: KaarbitTheme.darkOnCreamStyle(),
+                                    icon: const Icon(
+                                      Icons.storefront_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(l10n.heroVisitStore),
+                                  ),
+                                ElevatedButton.icon(
+                                  onPressed: () =>
+                                      appState.setTab(NavTab.publishPack),
+                                  style: KaarbitTheme.darkOnCreamStyle(),
+                                  icon: const Icon(
+                                    Icons.cloud_upload_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(l10n.navPublishPack),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      headline,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: KaarbitTheme.editorialDisplay(
-                        fontSize: isCompactEmpty ? 28 : (isWide ? 40 : 28),
-                        letterSpacing: isCompactEmpty ? -1.6 : (isWide ? -2.2 : -1.5),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (featPack != null) ...<Widget>[
-                      Text(
-                        '${featPack.artist.isNotEmpty ? featPack.artist : featPack.storeName}  •  ${featPack.mediaType}  •  ${featPack.formattedPrice}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: KaarbitTheme.textMuted,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: <Widget>[
-                          ElevatedButton.icon(
-                            onPressed: () =>
-                                appState.playPack(featPack, preview: true),
-                            icon: const Icon(
-                              Icons.play_arrow_rounded,
-                              size: 18,
-                            ),
-                            label: Text(l10n.heroPreview),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () => onInspectPack(featPack),
-                            icon: const Icon(
-                              Icons.info_outline_rounded,
-                              size: 16,
-                            ),
-                            label: Text(l10n.heroInspect),
-                          ),
-                          if (featStore != null)
-                            OutlinedButton.icon(
-                              onPressed: () => onVisitStore(featStore),
-                              icon: const Icon(
-                                Icons.storefront_rounded,
-                                size: 16,
-                              ),
-                              label: Text(l10n.heroVisitStore),
-                            ),
-                        ],
-                      ),
-                    ] else if (featSeries != null) ...<Widget>[
-                      Text(
-                        '${featSeries.episodeCount} episodes  •  ${featSeries.followerCount} followers',
-                        style: const TextStyle(
-                          color: KaarbitTheme.textMuted,
-                          fontSize: 13.5,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          ElevatedButton(
-                            onPressed: () =>
-                                appState.toggleSeriesFollow(featSeries),
-                            child: Text(
-                              featSeries.isFollowing
-                                  ? l10n.followingSeries
-                                  : l10n.followSeries,
-                            ),
-                          ),
-                          if (featStore != null)
-                            OutlinedButton.icon(
-                              onPressed: () => onVisitStore(featStore),
-                              icon: const Icon(
-                                Icons.storefront_rounded,
-                                size: 16,
-                              ),
-                              label: Text(l10n.heroVisitStore),
-                            ),
-                        ],
-                      ),
-                    ] else ...<Widget>[
-                      Text(
-                        l10n.heroDefaultSubtitle,
-                        style: const TextStyle(
-                          color: KaarbitTheme.textMuted,
-                          fontSize: 14,
-                          height: 1.45,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          if (featStore != null)
-                            ElevatedButton.icon(
-                              onPressed: () => onVisitStore(featStore),
-                              icon: const Icon(
-                                Icons.storefront_rounded,
-                                size: 16,
-                              ),
-                              label: Text(l10n.heroVisitStore),
-                            ),
-                          OutlinedButton.icon(
-                            onPressed: () =>
-                                appState.setTab(NavTab.publishPack),
-                            icon: const Icon(
-                              Icons.cloud_upload_rounded,
-                              size: 16,
-                            ),
-                            label: Text(l10n.navPublishPack),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
-              if (isWide && (featPack != null || featSeries != null)) ...<Widget>[
-                const SizedBox(width: 24),
-                SizedBox(
-                  width: 176,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: KaarbitTheme.activeBorder),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.45),
-                          blurRadius: 20,
-                          offset: const Offset(0, 10),
-                        ),
-                      ],
-                    ),
-                    clipBehavior: Clip.antiAlias,
+                if (isWide)
+                  Expanded(
+                    flex: 4,
                     child: featPack != null
                         ? Hero(
-                            tag: 'hero_pack_${featPack.packId}',
+                            tag: 'featured-pack-cover-${featPack.packId}',
                             child: CoverArtwork(
                               coverArtB64: featPack.coverArtB64,
                               coverUrl: featPack.coverUrl,
-                              aspectRatio: 1.0,
-                              borderRadius: 12,
+                              aspectRatio: 16 / 9,
+                              borderRadius: 0,
                               isVideo: featPack.isVideo,
                             ),
                           )
-                        : CoverArtwork(
-                            coverUrl: featSeries!.coverUrl,
-                            aspectRatio: 1.0,
-                            borderRadius: 12,
-                            isVideo: featSeries.isVideo,
-                          ),
+                        : (featSeries != null
+                            ? CoverArtwork(
+                                coverUrl: featSeries.coverUrl,
+                                aspectRatio: 16 / 9,
+                                borderRadius: 0,
+                                isVideo: featSeries.isVideo,
+                              )
+                            : Container(
+                                color: KaarbitTheme.card,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.graphic_eq_rounded,
+                                    size: 56,
+                                    color: KaarbitTheme.textPrimary
+                                        .withValues(alpha: 0.14),
+                                  ),
+                                ),
+                              )),
                   ),
-                ),
               ],
-            ],
+            ),
           ),
         );
       },
     );
   }
+}
+
+class _SlantedRightEdgeClipper extends CustomClipper<Path> {
+  const _SlantedRightEdgeClipper();
+
+  @override
+  Path getClip(Size size) {
+    return Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width - 34, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

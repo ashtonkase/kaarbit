@@ -115,7 +115,7 @@ private:
         std::string canonical_key_hex;
     };
 
-    bool ensure_ws_connected();
+    bool ensure_ws_connected(bool* out_newly_connected = nullptr);
     void close_ws_locked();
     void handle_ws_message(const std::string& raw_text);
     void handle_incoming_sdp_offer(

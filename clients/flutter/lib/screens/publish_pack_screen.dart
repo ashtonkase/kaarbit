@@ -407,115 +407,162 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
-              // Store Status Banner
+              // Bold Editorial Store Status Banner (Paula Scher Warm Mayonnaise when OPEN)
               Container(
-                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: KaarbitTheme.surface,
-                  borderRadius: BorderRadius.circular(14),
+                  color: isOpen ? KaarbitTheme.textPrimary : KaarbitTheme.card,
+                  borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: isOpen
-                        ? KaarbitTheme.ownedGreen.withValues(alpha: 0.5)
-                        : KaarbitTheme.border,
+                    color: KaarbitTheme.editorialBorder,
+                    width: 1.5,
                   ),
                 ),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 10,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  alignment: WrapAlignment.spaceBetween,
-                  children: <Widget>[
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        if (state.storeIconB64.isNotEmpty)
-                          SizedBox(
-                            width: 42,
-                            height: 42,
-                            child: CoverArtwork(
-                              coverArtB64: state.storeIconB64,
-                              aspectRatio: 1.0,
-                              borderRadius: 8,
-                            ),
-                          )
-                        else
-                          Container(
-                            width: 16,
-                            height: 16,
-                            margin: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              color: isOpen
-                                  ? KaarbitTheme.ownedGreen
-                                  : KaarbitTheme.dangerRed,
-                              shape: BoxShape.circle,
-                            ),
+                clipBehavior: Clip.antiAlias,
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (isOpen)
+                        const SizedBox(
+                          width: 36,
+                          child: CustomPaint(painter: _DiagonalSlashPainter()),
+                        ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
                           ),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              isOpen
-                                  ? l10n.storeOpenLabel
-                                  : l10n.storeClosedLabel,
-                              style: TextStyle(
-                                color: isOpen
-                                    ? KaarbitTheme.ownedGreen
-                                    : KaarbitTheme.dangerRed,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 10,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            alignment: WrapAlignment.spaceBetween,
+                            children: <Widget>[
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  if (state.storeIconB64.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 12),
+                                      child: SizedBox(
+                                        width: 42,
+                                        height: 42,
+                                        child: CoverArtwork(
+                                          coverArtB64: state.storeIconB64,
+                                          aspectRatio: 1.0,
+                                          borderRadius: 8,
+                                        ),
+                                      ),
+                                    )
+                                  else if (!isOpen)
+                                    Container(
+                                      width: 14,
+                                      height: 14,
+                                      margin: const EdgeInsets.only(right: 10),
+                                      decoration: const BoxDecoration(
+                                        color: KaarbitTheme.dangerRed,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        isOpen
+                                            ? l10n.storeOpenLabel
+                                            : l10n.storeClosedLabel,
+                                        style: KaarbitTheme.editorialDisplay(
+                                          fontSize: 26,
+                                          letterSpacing: -0.8,
+                                          fontStyle: isOpen
+                                              ? FontStyle.italic
+                                              : FontStyle.normal,
+                                          color: isOpen
+                                              ? KaarbitTheme.textOnAccent
+                                              : KaarbitTheme.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Creator Payable: $payable'
+                                        '${state.isLocalNodeConnected && state.nodeStatus.peerId.isNotEmpty ? '  •  Node ${state.nodeStatus.peerId.substring(0, state.nodeStatus.peerId.length > 8 ? 8 : state.nodeStatus.peerId.length)} (${state.nodeStatus.activeConnections} P2P)' : ''}',
+                                        style: TextStyle(
+                                          color: isOpen
+                                              ? KaarbitTheme.textOnAccent
+                                                  .withValues(alpha: 0.78)
+                                              : KaarbitTheme.textMuted,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
-                            ),
-                            Text(
-                              'Creator Payable: $payable'
-                              '${state.isLocalNodeConnected && state.nodeStatus.peerId.isNotEmpty ? '  •  Node ${state.nodeStatus.peerId.substring(0, state.nodeStatus.peerId.length > 8 ? 8 : state.nodeStatus.peerId.length)} (${state.nodeStatus.activeConnections} P2P)' : ''}',
-                              style: const TextStyle(
-                                color: KaarbitTheme.textMuted,
-                                fontSize: 12,
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  OutlinedButton.icon(
+                                    onPressed: _pickStoreIcon,
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: isOpen
+                                          ? KaarbitTheme.textOnAccent
+                                          : KaarbitTheme.textPrimary,
+                                      side: BorderSide(
+                                        color: isOpen
+                                            ? KaarbitTheme.textOnAccent
+                                                .withValues(alpha: 0.45)
+                                            : KaarbitTheme.hairline,
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.image_outlined,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Store Icon...'),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  ElevatedButton(
+                                    key: const Key('toggle_store_open_btn'),
+                                    onPressed:
+                                        (!desktopSupported || _togglingStore)
+                                            ? null
+                                            : _toggleStoreOpen,
+                                    style: isOpen
+                                        ? KaarbitTheme.darkOnCreamStyle(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 22,
+                                              vertical: 14,
+                                            ),
+                                          )
+                                        : KaarbitTheme.primaryCtaStyle(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 22,
+                                              vertical: 14,
+                                            ),
+                                          ),
+                                    child: Text(
+                                      _togglingStore
+                                          ? l10n.updatingLabel
+                                          : (isOpen
+                                              ? l10n.closeStoreBtn
+                                              : l10n.openStoreBtn),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.6,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        OutlinedButton.icon(
-                          onPressed: _pickStoreIcon,
-                          icon: const Icon(Icons.image_outlined, size: 16),
-                          label: const Text('Store Icon...'),
-                        ),
-                        const SizedBox(width: 10),
-                        ElevatedButton(
-                          key: const Key('toggle_store_open_btn'),
-                          onPressed: (!desktopSupported || _togglingStore)
-                              ? null
-                              : _toggleStoreOpen,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: isOpen
-                                ? KaarbitTheme.dangerRed
-                                : KaarbitTheme.ownedGreen,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 14,
-                            ),
-                          ),
-                          child: Text(
-                            _togglingStore
-                                ? l10n.updatingLabel
-                                : (isOpen
-                                    ? l10n.closeStoreBtn
-                                    : l10n.openStoreBtn),
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
-                            ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 14),
@@ -587,13 +634,19 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            OutlinedButton(
+            ElevatedButton(
               onPressed: _pickFolder,
+              style: KaarbitTheme.primaryCtaStyle(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              ),
               child: const Text('Browse...'),
             ),
             const SizedBox(width: 6),
-            OutlinedButton(
+            ElevatedButton(
               onPressed: _pickFiles,
+              style: KaarbitTheme.primaryCtaStyle(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              ),
               child: const Text('Files...'),
             ),
           ],
@@ -649,9 +702,12 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            OutlinedButton(
+            ElevatedButton(
               onPressed: () =>
                   setState(() => _packIdCtrl.text = ApiClient.generateUuidV4()),
+              style: KaarbitTheme.primaryCtaStyle(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              ),
               child: const Text('Gen ID'),
             ),
           ],
@@ -760,8 +816,11 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            OutlinedButton(
+            ElevatedButton(
               onPressed: _pickCoverArt,
+              style: KaarbitTheme.primaryCtaStyle(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              ),
               child: const Text('Image...'),
             ),
           ],
@@ -786,8 +845,11 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton(
+              ElevatedButton(
                 onPressed: _pickTrailer,
+                style: KaarbitTheme.primaryCtaStyle(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                ),
                 child: const Text('Trailer...'),
               ),
             ],
@@ -1012,7 +1074,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
       decoration: BoxDecoration(
         color: KaarbitTheme.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: KaarbitTheme.border),
+        border: Border.all(color: KaarbitTheme.editorialBorder, width: 1.5),
       ),
       child: scrollable ? SingleChildScrollView(child: formBody) : formBody,
     );
@@ -1196,11 +1258,33 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
       decoration: BoxDecoration(
         color: KaarbitTheme.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: KaarbitTheme.border),
+        border: Border.all(color: KaarbitTheme.editorialBorder, width: 1.5),
       ),
       child: scrollable ? SingleChildScrollView(child: tableContent) : tableContent,
     );
   }
+}
+
+class _DiagonalSlashPainter extends CustomPainter {
+  const _DiagonalSlashPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = KaarbitTheme.canvas
+      ..strokeWidth = 3.5
+      ..style = PaintingStyle.stroke;
+    for (double x = -size.height; x < size.width + size.height; x += 10) {
+      canvas.drawLine(
+        Offset(x, size.height),
+        Offset(x + size.height * 0.45, 0),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _PostPublishShareCard extends StatelessWidget {

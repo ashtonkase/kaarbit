@@ -76,6 +76,7 @@ class AppState extends ChangeNotifier {
   })  : presence = presence ?? PresenceClient(),
         localNode = localNode ?? LocalNodeClient() {
     noticeStore.addListener(_onNoticesChanged);
+    playback.addListener(_onPlaybackChanged);
     _presenceSub = this.presence.events.listen(_onPresenceEvent);
     _loadLocalPrefs();
   }
@@ -194,6 +195,9 @@ class AppState extends ChangeNotifier {
   List<NetworkNotice> _rawNotices = const <NetworkNotice>[];
   WalletBalance? _walletBalance;
   String _devPaddleSecret = 'dev_paddle_webhook_secret';
+  String _activeStorefrontId = '';
+  final Map<String, double> _packPlaybackProgress = <String, double>{};
+  final List<String> _continuePlayingPackIds = <String>[];
 
   // Getters
   NavTab get currentTab => _currentTab;
@@ -267,6 +271,14 @@ class AppState extends ChangeNotifier {
       noticeStore.filterAndDeduplicate(_rawNotices);
   WalletBalance? get walletBalance => _walletBalance;
   String get devPaddleSecret => _devPaddleSecret;
+  List<String> get continuePlayingPackIds =>
+      List<String>.unmodifiable(_continuePlayingPackIds);
+  double progressForPack(String packId) =>
+      _packPlaybackProgress[packId] ?? 0.0;
+
+  void setActiveStorefrontId(String id) {
+    _activeStorefrontId = id.trim();
+  }
 
   void _loadLocalPrefs() {
     final p = prefs;
@@ -353,8 +365,64 @@ class AppState extends ChangeNotifier {
       try {
         _nodeStatus = await localNode.fetchStatus();
         _isStoreOpen = _nodeStatus.storeOpen;
+        await _reconcileMountedPacksWithNode();
       } catch (_) {}
       unawaited(_ensureNodeEventsSocket());
+    }
+  }
+
+  Future<void> _reconcileMountedPacksWithNode() async {
+    final nodePacks = _nodeStatus.mountedPacks;
+    final knownIds = _mountedPacks.map((m) => m.packId.toLowerCase()).toSet();
+    var added = false;
+    for (final np in nodePacks) {
+      if (np.packId.isNotEmpty && !knownIds.contains(np.packId.toLowerCase())) {
+        _mountedPacks = <MountedPack>[..._mountedPacks, np];
+        knownIds.add(np.packId.toLowerCase());
+        added = true;
+      }
+    }
+    if (added) {
+      await _saveMountedPacks();
+      notifyListeners();
+    }
+  }
+
+  Future<void> _ensureLocalMountedPacksSyncedToNode() async {
+    if (!localNode.isConnected) return;
+    try {
+      _nodeStatus = await localNode.fetchStatus();
+    } catch (_) {
+      return;
+    }
+    final nodeIds =
+        _nodeStatus.mountedPacks.map((m) => m.packId.toLowerCase()).toSet();
+    for (final mp in _mountedPacks) {
+      if (mp.packId.isEmpty || nodeIds.contains(mp.packId.toLowerCase())) {
+        continue;
+      }
+      if (mp.folderPath.trim().isEmpty) continue;
+      final exists = Directory(mp.folderPath).existsSync() ||
+          File(mp.folderPath).existsSync();
+      if (!exists) continue;
+      try {
+        await localNode.mountPack(
+          packId: mp.packId,
+          folderPath: mp.folderPath,
+          title: mp.title,
+          artist: mp.artist,
+          priceCents: mp.priceCents,
+          mediaType: mp.mediaType,
+          tags: mp.tags,
+          description: mp.description,
+          coverArtPath: mp.coverArtPath,
+          coverArtB64: mp.coverArtB64,
+          trailerFilePath: mp.trailerFilePath,
+          previewTrackRelPath: mp.previewTrackRelPath,
+          seriesId: mp.seriesId,
+          episodeNumber: mp.episodeNumber,
+        );
+      } catch (_) {}
     }
   }
 
@@ -579,31 +647,30 @@ class AppState extends ChangeNotifier {
     final onlineStoreIds = <String>{};
     final onlineSellerIds = <String>{};
     final onlinePackIds = <String>{};
-    var anyStoreHasPacks = false;
     for (final st in onlineStores) {
-      if (st.storeId.isNotEmpty) onlineStoreIds.add(st.storeId);
-      if (st.sellerId.isNotEmpty) onlineSellerIds.add(st.sellerId);
-      if (st.packs.isNotEmpty) {
-        anyStoreHasPacks = true;
-        for (final pk in st.packs) {
-          if (pk.packId.isNotEmpty) onlinePackIds.add(pk.packId);
-        }
+      if (st.storeId.isNotEmpty) onlineStoreIds.add(st.storeId.toLowerCase());
+      if (st.sellerId.isNotEmpty) {
+        onlineSellerIds.add(st.sellerId.toLowerCase());
+      }
+      for (final pk in st.packs) {
+        if (pk.packId.isNotEmpty) onlinePackIds.add(pk.packId.toLowerCase());
       }
     }
 
     return items.where((pk) {
       if (pk.isTrailer) return false;
-      if (anyStoreHasPacks) {
-        if (onlinePackIds.contains(pk.packId)) return true;
-        return onlineStores.any(
-          (st) =>
-              st.packs.isEmpty &&
-              ((pk.storeId.isNotEmpty && st.storeId == pk.storeId) ||
-                  (pk.sellerId.isNotEmpty && st.sellerId == pk.sellerId)),
-        );
+      if (pk.packId.isNotEmpty &&
+          onlinePackIds.contains(pk.packId.toLowerCase())) {
+        return true;
       }
-      return (pk.storeId.isNotEmpty && onlineStoreIds.contains(pk.storeId)) ||
-          (pk.sellerId.isNotEmpty && onlineSellerIds.contains(pk.sellerId));
+      final stLow = pk.storeId.toLowerCase();
+      final slLow = pk.sellerId.toLowerCase();
+      return (stLow.isNotEmpty &&
+              (onlineStoreIds.contains(stLow) ||
+                  onlineSellerIds.contains(stLow))) ||
+          (slLow.isNotEmpty &&
+              (onlineSellerIds.contains(slLow) ||
+                  onlineStoreIds.contains(slLow)));
     }).toList(growable: false);
   }
 
@@ -674,13 +741,56 @@ class AppState extends ChangeNotifier {
   }
 
   OnlineStoreEntry? findLiveStore({String storeId = '', String sellerId = ''}) {
+    final stLow = storeId.toLowerCase();
+    final slLow = sellerId.toLowerCase();
     for (final st in liveStores) {
-      if ((storeId.isNotEmpty && st.storeId == storeId) ||
-          (sellerId.isNotEmpty && st.sellerId == sellerId)) {
+      final curSt = st.storeId.toLowerCase();
+      final curSl = st.sellerId.toLowerCase();
+      if ((stLow.isNotEmpty && (curSt == stLow || curSl == stLow)) ||
+          (slLow.isNotEmpty && (curSl == slLow || curSt == slLow))) {
         return st;
       }
     }
     return null;
+  }
+
+  Future<OnlineStoreEntry?> fetchStorefront(String storeOrSellerId) async {
+    final id = storeOrSellerId.trim();
+    if (id.isEmpty) return null;
+    try {
+      final fetched = await api.fetchStorePacks(id);
+      if (fetched != null) {
+        final low = id.toLowerCase();
+        bool matches(OnlineStoreEntry s) =>
+            s.storeId.toLowerCase() == low ||
+            s.sellerId.toLowerCase() == low ||
+            s.storeId.toLowerCase() == fetched.storeId.toLowerCase() ||
+            s.sellerId.toLowerCase() == fetched.sellerId.toLowerCase();
+
+        final updatedLive = <OnlineStoreEntry>[];
+        var replaced = false;
+        for (final s in _liveStores) {
+          if (matches(s)) {
+            if (fetched.peerStatus == 'online') {
+              updatedLive.add(fetched);
+            }
+            replaced = true;
+          } else {
+            updatedLive.add(s);
+          }
+        }
+        if (!replaced && fetched.peerStatus == 'online') {
+          updatedLive.add(fetched);
+        }
+        _liveStores = updatedLive;
+        _onlineStores = updatedLive;
+        _isOnline = true;
+        notifyListeners();
+      }
+      return fetched;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Filters public series to those backed by a currently online creator store
@@ -791,6 +901,9 @@ class AppState extends ChangeNotifier {
       throw const ApiException('Sign in required to open or close your store.');
     }
     if (localNode.isConnected) {
+      if (open) {
+        await _ensureLocalMountedPacksSyncedToNode();
+      }
       _nodeStatus = open
           ? await localNode.openStore(storeIconB64: _storeIconB64)
           : await localNode.closeStore();
@@ -956,6 +1069,12 @@ class AppState extends ChangeNotifier {
             : '${title.trim()} (30s Preview)',
         seriesId: seriesId,
         episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
+        fileName: scannedFiles.isNotEmpty ? scannedFiles.first.relativePath : '',
+        fileCount: scannedFiles.isNotEmpty ? scannedFiles.length : 1,
+        trackNames: scannedFiles
+            .take(200)
+            .map((f) => f.relativePath)
+            .toList(growable: false),
       );
     }
 
@@ -1282,6 +1401,9 @@ class AppState extends ChangeNotifier {
             refreshDiscover(silent: true);
             refreshLiveStores(silent: true);
             refreshSeries(silent: true);
+            if (_activeStorefrontId.isNotEmpty) {
+              fetchStorefront(_activeStorefrontId);
+            }
             return;
           }
           final rawPull = decoded['pull_progress'];
@@ -1723,6 +1845,9 @@ class AppState extends ChangeNotifier {
       refreshDiscover(silent: true);
       refreshLiveStores(silent: true);
       refreshSeries(silent: true);
+      if (_activeStorefrontId.isNotEmpty) {
+        fetchStorefront(_activeStorefrontId);
+      }
     } else if (type == 'purchase_confirmed' ||
         type == 'download_completed' ||
         type == 'wallet_credited') {
@@ -1738,12 +1863,27 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _onPlaybackChanged() {
+    final cur = playback.currentItem;
+    if (cur == null || cur.packId.isEmpty) return;
+    _continuePlayingPackIds.remove(cur.packId);
+    _continuePlayingPackIds.insert(0, cur.packId);
+    final totalMs = playback.effectiveDuration.inMilliseconds;
+    if (totalMs > 0) {
+      _packPlaybackProgress[cur.packId] =
+          (playback.position.inMilliseconds / totalMs).clamp(0.05, 1.0);
+    } else {
+      _packPlaybackProgress.putIfAbsent(cur.packId, () => 0.12);
+    }
+  }
+
   @override
   void dispose() {
     _pullPollTimer?.cancel();
     _nodeEventsSub?.cancel();
     _nodeEventsSocket?.close();
     _presenceSub?.cancel();
+    playback.removeListener(_onPlaybackChanged);
     noticeStore.removeListener(_onNoticesChanged);
     presence.dispose();
     localNode.dispose();

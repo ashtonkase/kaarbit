@@ -29,6 +29,7 @@ namespace control_plane {
 
 struct OnlinePackInfo {
     std::string pack_id;
+    std::string seller_id;
     std::string title;
     std::string artist;
     std::string media_type{"MUSIC"};
@@ -107,6 +108,8 @@ struct OnlineStoresResult {
 
 struct PackSeederInfo {
     std::string peer_id;
+    std::string seller_id;
+    std::string store_id;
     std::string role;
     std::string title;
     std::string artist;
@@ -203,7 +206,9 @@ public:
         const std::string& pack_id,
         const std::string& peer_id,
         const std::string& role,
-        const OnlinePackInfo& metadata = {});
+        const OnlinePackInfo& metadata = {},
+        const std::string& seller_id = {},
+        const std::string& store_id = {});
     void unannounce_pack(const std::string& pack_id, const std::string& peer_id, const std::string& role);
     void remove_peer_announcements(const std::string& peer_id, const std::string& role_filter = {});
     std::optional<PackSeederInfo> find_seeder(const std::string& pack_id, const std::string& preferred_seller_id);
@@ -213,6 +218,7 @@ public:
     std::optional<std::string> lookup_pack_title(const std::string& pack_id);
     bool has_seller_trailer(const std::string& trailer_pack_id, const std::string& peer_id) const;
     bool is_store_online(const std::string& store_or_seller_id) const;
+    std::optional<OnlineStoreInfo> resolve_live_store_identity(const std::string& id) const;
     std::size_t broadcast_store_event(
         const std::string& event_type,
         const std::string& store_id,
