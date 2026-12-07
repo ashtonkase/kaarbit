@@ -1419,7 +1419,9 @@ void NodeEngine::handle_ws_message(const std::string& raw_text) {
     }
 
     if (msg.type == "purchase_confirmed" || msg.type == "download_completed" ||
-        msg.type == "admin_message" || msg.type == "wallet_credited") {
+        msg.type == "admin_message" || msg.type == "wallet_credited" ||
+        msg.type == "store_updated" || msg.type == "pack_mounted" ||
+        msg.type == "pack_unmounted") {
         CoreEventCb cb = nullptr;
         void* ud = nullptr;
         {
@@ -1725,6 +1727,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
     }
 
     bool should_announce = false;
+    std::string cur_store_name;
+    std::string cur_store_icon;
     {
         std::lock_guard lock(state_mutex_);
         if (!manifest_store_name.empty()) {
@@ -1733,6 +1737,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
         if (!manifest_store_icon_b64.empty()) {
             store_icon_b64_ = manifest_store_icon_b64;
         }
+        cur_store_name = store_name_;
+        cur_store_icon = store_icon_b64_;
         mounted_packs_[pack_id] = MountedPack{
             .pack_id = pack_id,
             .folder_path = folder_path,
@@ -1755,6 +1761,13 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
     }
 
     if (should_announce && ensure_ws_connected()) {
+        (void)send_ws_text(to_json(WsOutboundHeartbeat{
+            .type = "heartbeat",
+            .store_id = peer_id_,
+            .seller_id = peer_id_,
+            .store_name = cur_store_name,
+            .store_icon_b64 = cur_store_icon,
+        }));
         (void)send_ws_text(to_json(WsOutboundPublishRelayKey{
             .type = "publish_relay_key",
             .pack_id = pack_id,
@@ -1778,6 +1791,72 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
         }));
     }
 
+    return 0;
+}
+
+int NodeEngine::seller_unmount_pack(const std::string& pack_id) {
+    if (pack_id.empty()) {
+        return -1;
+    }
+
+    std::string trailer_id;
+    bool was_open = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        was_open = store_open_;
+        const auto it = mounted_packs_.find(pack_id);
+        if (it != mounted_packs_.end()) {
+            trailer_id = it->second.trailer_pack_id;
+            mounted_packs_.erase(it);
+        }
+        if (!trailer_id.empty()) {
+            mounted_packs_.erase(trailer_id);
+        }
+    }
+
+    if (was_open && ensure_ws_connected()) {
+        (void)send_ws_text(to_json(WsOutboundUnannouncePack{
+            .type = "unannounce_pack",
+            .pack_id = pack_id,
+            .role = "seller",
+        }));
+        if (!trailer_id.empty()) {
+            (void)send_ws_text(to_json(WsOutboundUnannouncePack{
+                .type = "unannounce_pack",
+                .pack_id = trailer_id,
+                .role = "seller",
+            }));
+        }
+    }
+
+    return 0;
+}
+
+int NodeEngine::seller_set_store_meta(std::string store_name, std::string store_icon_b64) {
+    bool is_open_now = false;
+    std::string final_name;
+    std::string final_icon;
+    {
+        std::lock_guard lock(state_mutex_);
+        if (!store_name.empty()) {
+            store_name_ = std::move(store_name);
+        }
+        if (!store_icon_b64.empty()) {
+            store_icon_b64_ = std::move(store_icon_b64);
+        }
+        is_open_now = store_open_;
+        final_name = store_name_;
+        final_icon = store_icon_b64_;
+    }
+    if (is_open_now && ensure_ws_connected()) {
+        (void)send_ws_text(to_json(WsOutboundHeartbeat{
+            .type = "heartbeat",
+            .store_id = peer_id_,
+            .seller_id = peer_id_,
+            .store_name = final_name,
+            .store_icon_b64 = final_icon,
+        }));
+    }
     return 0;
 }
 

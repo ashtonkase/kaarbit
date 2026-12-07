@@ -80,6 +80,7 @@ int main(int argc, char* argv[]) {
             parent_pid = static_cast<std::uint32_t>(std::strtoul(std::string(val).c_str(), nullptr, 10));
         } else if (arg == "--allow-ephemeral-fallback") {
             allow_ephemeral_fallback = true;
+            cfg.allow_ephemeral_fallback = true;
         }
     }
 

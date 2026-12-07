@@ -375,6 +375,39 @@ bool ControlPlaneClient::publish_pack(
     return true;
 }
 
+bool ControlPlaneClient::unmount_pack(
+    const std::string& seller_id,
+    const std::string& pack_id,
+    const std::string& trailer_pack_id,
+    std::string& out_error) const {
+    if (seller_id.empty() || pack_id.empty()) {
+        out_error = "Missing seller_id or pack_id";
+        return false;
+    }
+    std::string req_json = "{\"seller_id\":\"" + seller_id + "\"";
+    if (!trailer_pack_id.empty()) {
+        req_json += ",\"trailer_pack_id\":\"" + trailer_pack_id + "\"";
+    }
+    req_json += "}";
+
+    int status = 0;
+    std::string body;
+    const std::string target = "/packs/" + url_encode(pack_id) + "/unmount";
+    if (!send_http("POST", target, req_json, {}, status, body, out_error, seller_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from " + target;
+        }
+        return false;
+    }
+    return true;
+}
+
 bool ControlPlaneClient::pull_trailer(
     const TrailerPullApiRequest& req,
     TrailerPullApiResponse& out_response,

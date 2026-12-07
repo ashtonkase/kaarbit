@@ -26,6 +26,8 @@ int       core_connect_presence(CoreNode* node);
 
 // Seller Mode (PC Only)
 int core_seller_mount_folder(CoreNode* node, const char* pack_id, const char* folder_path);
+int core_seller_unmount_pack(CoreNode* node, const char* pack_id);
+int core_seller_set_store_meta(CoreNode* node, const char* store_name, const char* store_icon_b64);
 int core_seller_set_store_open(CoreNode* node, int is_open);
 
 // Buyer Mode (PC & Android)

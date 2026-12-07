@@ -16,8 +16,11 @@ class KaarbitTheme {
   // Warm Mayonnaise Accents & Typography (zero harsh pure white)
   static const Color textPrimary = Color(0xFFF4EEDB);
   static const Color textMuted = Color(0xFFB8B2A2);
+  static const Color hairlineSoft = Color(0x14F4EEDB); // #F4EEDB @ ~8% opacity
   static const Color border = Color(0x1AF4EEDB); // #F4EEDB @ ~10% opacity
+  static const Color hairline = Color(0x1FF4EEDB); // #F4EEDB @ ~12% opacity
   static const Color activeBorder = Color(0x4DF4EEDB); // #F4EEDB @ ~30% opacity
+  static const Color hoverGlow = Color(0x66F4EEDB); // #F4EEDB @ ~40% opacity
 
   // Semantic aliases (dark gray fills, warm mayonnaise foreground highlights)
   static const Color accent = elevated;
@@ -27,6 +30,64 @@ class KaarbitTheme {
   static const Color creatorCyan = textPrimary;
   static const Color warningAmber = Color(0xFFF59E0B);
   static const Color dangerRed = Color(0xFFEF4444);
+
+  /// Paula Scher editorial display headline: monumental, tightly-tracked Warm Mayonnaise.
+  static TextStyle editorialDisplay({
+    double fontSize = 38,
+    double letterSpacing = -2.0,
+    double height = 0.98,
+    Color color = textPrimary,
+  }) {
+    return TextStyle(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: FontWeight.w900,
+      letterSpacing: letterSpacing,
+      height: height,
+    );
+  }
+
+  /// Tightly-tracked bold editorial section header for Netflix-style rails & views.
+  static TextStyle editorialSection({
+    double fontSize = 20,
+    double letterSpacing = -1.2,
+    Color color = textPrimary,
+  }) {
+    return TextStyle(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: FontWeight.w900,
+      letterSpacing: letterSpacing,
+      height: 1.05,
+    );
+  }
+
+  /// Crisp editorial kicker / eyebrow label.
+  static TextStyle editorialKicker({
+    double fontSize = 10.5,
+    Color color = textMuted,
+  }) {
+    return TextStyle(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: FontWeight.w800,
+      letterSpacing: 1.4,
+    );
+  }
+
+  /// Clean tabular numerals for prices, balances, and counts.
+  static TextStyle tabularMetric({
+    double fontSize = 15,
+    FontWeight fontWeight = FontWeight.w800,
+    Color color = textPrimary,
+  }) {
+    return TextStyle(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+    );
+  }
 
   static String formatUsdCents(int cents) {
     final bool negative = cents < 0;

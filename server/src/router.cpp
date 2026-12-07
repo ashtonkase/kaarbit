@@ -462,7 +462,7 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 38> kRoutes = {{
+    static constexpr std::array<RouteEntry, 40> kRoutes = {{
         {http::verb::get, "/", &Router::handle_store_web_ui},
         {http::verb::get, "/store", &Router::handle_store_web_ui},
         {http::verb::get, "/store/", &Router::handle_store_web_ui},
@@ -472,7 +472,9 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
         {http::verb::post, "/webhook/paystack", &Router::handle_paystack_webhook},
         {http::verb::get, "/checkout/paystack", &Router::handle_paystack_checkout},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
+        {http::verb::get, "/stores/live", &Router::handle_stores_live},
         {http::verb::get, "/stores/discovery", &Router::handle_stores_discovery},
+        {http::verb::get, "/catalog", &Router::handle_stores_discovery},
         {http::verb::get, "/buyer/owned", &Router::handle_buyer_owned},
         {http::verb::get, "/library", &Router::handle_get_library},
         {http::verb::get, "/packs", &Router::handle_list_packs},
@@ -587,6 +589,25 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
             if (!pack_id.empty() && (action == "delete" || action == "restore")) {
                 if (method == http::verb::post) {
                     co_return co_await handle_library_archive_mutation(req, pack_id, action == "delete");
+                }
+                co_return make_error_response(
+                    http::status::method_not_allowed,
+                    req,
+                    "method_not_allowed",
+                    "HTTP method is not supported for this route");
+            }
+        }
+    }
+
+    if (path.starts_with("/packs/")) {
+        const std::string_view rest = path.substr(std::string_view("/packs/").size());
+        const std::size_t slash = rest.find('/');
+        if (slash != std::string_view::npos) {
+            const std::string_view pack_id = rest.substr(0, slash);
+            const std::string_view action = rest.substr(slash + 1U);
+            if (!pack_id.empty() && action == "unmount") {
+                if (method == http::verb::post) {
+                    co_return co_await handle_unmount_pack(req, pack_id);
                 }
                 co_return make_error_response(
                     http::status::method_not_allowed,
@@ -1281,6 +1302,48 @@ asio::awaitable<HttpResponse> Router::handle_stores_online(const HttpRequest& re
         });
 }
 
+asio::awaitable<HttpResponse> Router::handle_stores_live(const HttpRequest& req) {
+    auto res = co_await build_discovery_query(req, presence_.get(), ledger_db_, ban_cache_.get());
+    if (!res.ok) {
+        co_return std::move(res.error_response);
+    }
+
+    std::vector<LiveStoreSummary> live_stores;
+    live_stores.reserve(res.stores.size());
+    for (auto& st : res.stores) {
+        std::optional<OnlinePackInfo> featured;
+        if (!st.packs.empty()) {
+            featured = st.packs.front();
+        }
+        std::string avatar;
+        if (!st.store_icon_b64.empty()) {
+            avatar = "data:image/png;base64," + st.store_icon_b64;
+        }
+        live_stores.push_back(LiveStoreSummary{
+            .store_id = st.store_id,
+            .seller_id = st.seller_id,
+            .store_name = st.store_name.empty() ? std::string("Creator Store") : st.store_name,
+            .avatar_url = std::move(avatar),
+            .store_icon_b64 = st.store_icon_b64,
+            .online_pack_count = st.packs.size(),
+            .peer_status = "online",
+            .reputation_tag = st.reputation_tag,
+            .avg_rating = st.avg_rating,
+            .rating_count = st.rating_count,
+            .verified_sales_count = st.verified_sales_count,
+            .featured_pack = std::move(featured),
+            .packs = std::move(st.packs),
+        });
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        LiveStoresResponse{
+            .stores = std::move(live_stores),
+        });
+}
+
 asio::awaitable<HttpResponse> Router::handle_stores_discovery(const HttpRequest& req) {
     auto res = co_await build_discovery_query(req, presence_.get(), ledger_db_, ban_cache_.get());
     if (!res.ok) {
@@ -1889,6 +1952,12 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
         }
     }
 
+    const std::string seller_id_copy = payload.seller_id;
+    const std::string title_copy = payload.title;
+    const std::string artist_copy = payload.artist;
+    const std::string cover_art_copy = payload.cover_art_b64;
+    const std::int64_t price_cents_copy = payload.price_cents;
+
     const auto result = co_await ledger_db_.publish_pack_listing(PublishPackInput{
         .pack_id = std::move(payload.pack_id),
         .seller_id = std::move(payload.seller_id),
@@ -1921,6 +1990,31 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             http::status::internal_server_error, req, "ledger_error", result.error_message);
     }
 
+    // If the seller's store is already LIVE in the active store registry, immediately mark the
+    // newly published pack online and broadcast pack_mounted / store_updated to all clients.
+    if (presence_ && !seller_id_copy.empty() && presence_->is_store_online(seller_id_copy)) {
+        const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        presence_->announce_pack(
+            result.pack_id,
+            seller_id_copy,
+            "seller",
+            OnlinePackInfo{
+                .pack_id = result.pack_id,
+                .title = title_copy,
+                .artist = artist_copy,
+                .media_type = result.media_type,
+                .is_trailer = result.is_trailer,
+                .trailer_pack_id = result.trailer_pack_id,
+                .cover_art_b64 = cover_art_copy,
+                .price_cents = price_cents_copy,
+                .tags = result.tags,
+                .announced_at_unix = now_unix,
+                .series_id = result.series_id,
+                .episode_number = result.episode_number,
+            });
+    }
+
     co_return make_json_response(
         http::status::ok,
         req,
@@ -1934,6 +2028,68 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             .series_id = result.series_id,
             .episode_number = result.episode_number,
             .notifications_sent = result.notifications_sent,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_unmount_pack(
+    const HttpRequest& req,
+    std::string_view pack_id) {
+    UnmountPackRequest payload{};
+    if (!req.body().empty()) {
+        if (glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body())) {
+            co_return make_error_response(
+                http::status::bad_request,
+                req,
+                "invalid_json",
+                "Malformed /packs/:id/unmount JSON body");
+        }
+    }
+
+    const std::string body_uid = !payload.seller_id.empty() ? payload.seller_id : payload.user_id;
+    const std::string seller_id = extract_request_user_id(req, body_uid);
+    if (seller_id.empty()) {
+        co_return make_error_response(
+            http::status::unauthorized,
+            req,
+            "unauthorized",
+            "Authentication required (provide seller_id, X-User-Id, or Authorization Bearer)");
+    }
+    if (!is_valid_uuid(seller_id) || !is_valid_uuid(pack_id)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "seller_id and pack_id must be valid UUIDs");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "user_banned",
+                reason.empty() ? "Seller account is banned" : reason);
+        }
+    }
+
+    bool store_still_open = false;
+    if (presence_) {
+        presence_->unannounce_pack(std::string(pack_id), seller_id, "seller");
+        if (!payload.trailer_pack_id.empty() && is_valid_uuid(payload.trailer_pack_id)) {
+            presence_->unannounce_pack(payload.trailer_pack_id, seller_id, "seller");
+        }
+        store_still_open = presence_->is_store_online(seller_id);
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        UnmountPackResponse{
+            .status = "unmounted",
+            .pack_id = std::string(pack_id),
+            .seller_id = seller_id,
+            .store_open = store_still_open,
         });
 }
 

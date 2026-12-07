@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/app_localizations.dart';
 import '../models/mounted_pack.dart';
 import '../services/api_client.dart';
 import '../services/local_media_scanner.dart';
@@ -59,6 +60,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
 
   bool _togglingStore = false;
   bool _mounting = false;
+  final Set<String> _unmountingIds = <String>{};
   String? _feedback;
   bool _feedbackIsError = false;
 
@@ -330,9 +332,38 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
     }
   }
 
+  Future<void> _unmountPack(MountedPack pack) async {
+    setState(() {
+      _unmountingIds.add(pack.packId);
+      _feedback = null;
+    });
+    try {
+      await widget.appState.unmountPack(pack.packId);
+      if (mounted) {
+        final l10n = AppLocalizations.of(context);
+        setState(() {
+          _feedbackIsError = false;
+          _feedback = l10n.packUnmountedNotice;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _feedbackIsError = true;
+          _feedback = e.toString();
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _unmountingIds.remove(pack.packId));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
+    final l10n = AppLocalizations.of(context);
     final desktopSupported = state.isDesktopNodeSupported;
     final isOpen = state.isStoreOpen;
     final payable =
@@ -425,8 +456,8 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                           children: <Widget>[
                             Text(
                               isOpen
-                                  ? 'STORE OPEN  (Live Presence)'
-                                  : 'STORE CLOSED',
+                                  ? l10n.storeOpenLabel
+                                  : l10n.storeClosedLabel,
                               style: TextStyle(
                                 color: isOpen
                                     ? KaarbitTheme.ownedGreen
@@ -472,8 +503,10 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                           ),
                           child: Text(
                             _togglingStore
-                                ? 'Updating...'
-                                : (isOpen ? 'CLOSE STORE' : 'OPEN STORE'),
+                                ? l10n.updatingLabel
+                                : (isOpen
+                                    ? l10n.closeStoreBtn
+                                    : l10n.openStoreBtn),
                             style: const TextStyle(
                               fontWeight: FontWeight.w800,
                               letterSpacing: 0.4,
@@ -949,7 +982,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
               ? null
               : _mountPack,
           icon: const Icon(Icons.publish_rounded, size: 18),
-          label: Text(_mounting ? 'Processing...' : 'Mount Pack'),
+          label: Text(_mounting ? 'Processing...' : AppLocalizations.of(context).mountPackBtn),
         ),
 
         if (_feedback != null) ...<Widget>[
@@ -991,22 +1024,23 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
     bool scrollable = true,
   }) {
     final packs = state.mountedPacks;
+    final l10n = AppLocalizations.of(context);
 
     final tableContent = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
-          'Mounted Packs (${packs.length})',
+          l10n.mountedPacksHeading(packs.length),
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
         ),
         const Divider(height: 20),
         if (packs.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 32),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 32),
             child: Text(
-              'No packs mounted yet.',
+              l10n.noPacksMountedYet,
               textAlign: TextAlign.center,
-              style: TextStyle(color: KaarbitTheme.textMuted),
+              style: const TextStyle(color: KaarbitTheme.textMuted),
             ),
           )
         else
@@ -1017,15 +1051,16 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
               dataRowMinHeight: 52,
               dataRowMaxHeight: 58,
               columnSpacing: 16,
-              columns: const <DataColumn>[
-                DataColumn(label: Text('Title')),
-                DataColumn(label: Text('Price')),
-                DataColumn(label: Text('Files')),
-                DataColumn(label: Text('Folder / UID')),
-                DataColumn(label: Text('Share')),
+              columns: <DataColumn>[
+                const DataColumn(label: Text('Title')),
+                const DataColumn(label: Text('Price')),
+                const DataColumn(label: Text('Files')),
+                const DataColumn(label: Text('Folder / UID')),
+                DataColumn(label: Text(l10n.share)),
               ],
               rows: packs.map((p) {
                 final shareUrl = state.api.packShareUrl(p.packId);
+                final isUnmounting = _unmountingIds.contains(p.packId);
                 return DataRow(
                   cells: <DataCell>[
                     DataCell(
@@ -1096,27 +1131,56 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                       ),
                     ),
                     DataCell(
-                      Tooltip(
-                        message: shareUrl,
-                        child: OutlinedButton(
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: shareUrl));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Share URL copied: $shareUrl'),
-                                duration: const Duration(seconds: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Tooltip(
+                            message: shareUrl,
+                            child: OutlinedButton(
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: shareUrl),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content:
+                                        Text('Share URL copied: $shareUrl'),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                              style: OutlinedButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                minimumSize: const Size(0, 30),
                               ),
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            minimumSize: const Size(0, 30),
+                              child: Text(
+                                l10n.share,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
                           ),
-                          child: const Text(
-                            'Share',
-                            style: TextStyle(fontSize: 12),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            key: Key('unmount_pack_${p.packId}'),
+                            onPressed:
+                                isUnmounting ? null : () => _unmountPack(p),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: KaarbitTheme.dangerRed,
+                              side: BorderSide(
+                                color: KaarbitTheme.dangerRed
+                                    .withValues(alpha: 0.55),
+                              ),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(0, 30),
+                            ),
+                            child: Text(
+                              isUnmounting ? l10n.unmounting : l10n.unmount,
+                              style: const TextStyle(fontSize: 12),
+                            ),
                           ),
-                        ),
+                        ],
                       ),
                     ),
                   ],

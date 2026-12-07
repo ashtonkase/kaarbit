@@ -1,10 +1,13 @@
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../l10n/app_localizations.dart';
+import '../l10n/app_localizations_en.dart';
 import '../models/pack_item.dart';
 import '../theme/kaarbit_theme.dart';
 import 'cover_artwork.dart';
+import 'kaarbit_motion.dart';
 
 class PackCard extends StatelessWidget {
   const PackCard({
@@ -15,6 +18,7 @@ class PackCard extends StatelessWidget {
     required this.onOpenCheckout,
     required this.checkoutUrl,
     this.onTap,
+    this.heroTag,
   });
 
   final PackItem pack;
@@ -23,42 +27,45 @@ class PackCard extends StatelessWidget {
   final VoidCallback onOpenCheckout;
   final String checkoutUrl;
   final VoidCallback? onTap;
+  final String? heroTag;
 
   @override
   Widget build(BuildContext context) {
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations) ??
+        AppLocalizationsEn();
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
+    Widget artwork = CoverArtwork(
+      coverArtB64: pack.coverArtB64,
+      coverUrl: pack.coverUrl,
+      aspectRatio: 1.0,
+      borderRadius: 10,
+      isVideo: pack.isVideo,
+    );
+    if (heroTag != null && heroTag!.isNotEmpty) {
+      artwork = Hero(tag: heroTag!, child: artwork);
+    }
+
+    return HoverLiftCard(
       onTap: onTap,
-      child: Container(
-        decoration: BoxDecoration(
-          color: KaarbitTheme.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: KaarbitTheme.border),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
+      borderRadius: 14,
+      backgroundColor: KaarbitTheme.card,
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
             child: Stack(
               children: <Widget>[
-                CoverArtwork(
-                  coverArtB64: pack.coverArtB64,
-                  coverUrl: pack.coverUrl,
-                  aspectRatio: 1.0,
-                  borderRadius: 10,
-                  isVideo: pack.isVideo,
-                ),
+                artwork,
                 Positioned(
                   top: 8,
                   left: 8,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: KaarbitTheme.canvas.withValues(alpha: 0.82),
+                      color: KaarbitTheme.canvas.withValues(alpha: 0.84),
                       borderRadius: BorderRadius.circular(999),
                       border: Border.all(color: KaarbitTheme.border),
                     ),
@@ -67,8 +74,8 @@ class PackCard extends StatelessWidget {
                       style: const TextStyle(
                         color: KaarbitTheme.textPrimary,
                         fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
                       ),
                     ),
                   ),
@@ -77,7 +84,12 @@ class PackCard extends StatelessWidget {
                   Positioned(
                     top: 8,
                     right: 8,
-                    child: _OwnershipBadge(isCreator: pack.isCreator),
+                    child: _OwnershipBadge(
+                      isCreator: pack.isCreator,
+                      label: pack.isCreator
+                          ? l10n.packYourUpload
+                          : l10n.packOwned,
+                    ),
                   ),
               ],
             ),
@@ -98,8 +110,9 @@ class PackCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: KaarbitTheme.textPrimary,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -122,17 +135,15 @@ class PackCard extends StatelessWidget {
                             pack.formattedPrice,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: KaarbitTheme.textPrimary,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                            ),
+                            style: KaarbitTheme.tabularMetric(fontSize: 14.5),
                           ),
                         )
                       else
                         Expanded(
                           child: Text(
-                            pack.isCreator ? 'Creator Access' : 'In Library',
+                            pack.isCreator
+                                ? l10n.packCreatorAccess
+                                : l10n.packInLibrary,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -140,30 +151,22 @@ class PackCard extends StatelessWidget {
                                   ? KaarbitTheme.creatorCyan
                                   : KaarbitTheme.ownedGreen,
                               fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ),
-                      if (pack.seederOnline)
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: const BoxDecoration(
-                            color: KaarbitTheme.ownedGreen,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
+                      if (pack.seederOnline) const LivePulseDot(size: 6),
                     ],
                   ),
                   if (pack.hasAccess)
                     SizedBox(
                       width: double.infinity,
-                      height: 36,
+                      height: 34,
                       child: ElevatedButton.icon(
                         onPressed: onPlayFull,
-                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                        label: const Text(
-                          'Play',
+                        icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                        label: Text(
+                          l10n.packPlay,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -177,37 +180,42 @@ class PackCard extends StatelessWidget {
                       children: <Widget>[
                         Expanded(
                           child: SizedBox(
-                            height: 36,
+                            height: 34,
                             child: OutlinedButton.icon(
                               onPressed: onPlayPreview,
-                              icon: const Icon(Icons.play_circle_outline_rounded, size: 16),
+                              icon: const Icon(
+                                Icons.play_circle_outline_rounded,
+                                size: 15,
+                              ),
                               label: Text(
                                 pack.isVideo ? '60s' : '30s',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                               style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 6),
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: SizedBox(
-                            height: 36,
+                            height: 34,
                             child: ElevatedButton(
                               onPressed: onOpenCheckout,
                               style: ElevatedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
                               ),
                               child: Text(
-                                isAndroid ? 'Store' : 'Buy',
+                                isAndroid ? l10n.packStore : l10n.packBuy,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
@@ -216,13 +224,15 @@ class PackCard extends StatelessWidget {
                         if (!isAndroid) ...<Widget>[
                           const SizedBox(width: 4),
                           SizedBox(
-                            width: 34,
-                            height: 36,
+                            width: 32,
+                            height: 34,
                             child: IconButton(
-                              tooltip: 'Copy checkout link',
+                              tooltip: l10n.packCopyShareUrl,
                               padding: EdgeInsets.zero,
                               onPressed: () {
-                                Clipboard.setData(ClipboardData(text: checkoutUrl));
+                                Clipboard.setData(
+                                  ClipboardData(text: checkoutUrl),
+                                );
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
                                     content: Text('Store checkout link copied.'),
@@ -230,7 +240,7 @@ class PackCard extends StatelessWidget {
                                   ),
                                 );
                               },
-                              icon: const Icon(Icons.link_rounded, size: 16),
+                              icon: const Icon(Icons.link_rounded, size: 15),
                             ),
                           ),
                         ],
@@ -242,24 +252,23 @@ class PackCard extends StatelessWidget {
           ),
         ],
       ),
-      ),
     );
   }
 }
 
 class _OwnershipBadge extends StatelessWidget {
-  const _OwnershipBadge({required this.isCreator});
+  const _OwnershipBadge({required this.isCreator, required this.label});
 
   final bool isCreator;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
     final color = isCreator ? KaarbitTheme.creatorCyan : KaarbitTheme.ownedGreen;
-    final label = isCreator ? 'Your Upload' : 'Owned';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.2),
+        color: KaarbitTheme.canvas.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: color),
       ),

@@ -287,6 +287,23 @@ if(WIN32)
     )
 
     add_test(NAME e2e_pass9_node_bridge COMMAND e2e_pass9_node_bridge)
+
+    add_executable(e2e_pass12_multiclient_sync
+        e2e_pass12_multiclient_sync.cpp
+    )
+
+    target_link_libraries(e2e_pass12_multiclient_sync
+        PRIVATE
+            kaarbit_node_core
+            server_core
+            desktop_core
+            libcore
+            PostgreSQL::PostgreSQL
+            glaze::glaze
+            project_options
+    )
+
+    add_test(NAME e2e_pass12_multiclient_sync COMMAND e2e_pass12_multiclient_sync)
 endif()
 
 if(MSVC AND KAARBIT_ENABLE_ASAN)
@@ -315,6 +332,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             e2e_pass4b_pro_media
             e2e_pass7a_media_stability
             e2e_pass9_node_bridge
+            e2e_pass12_multiclient_sync
             PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

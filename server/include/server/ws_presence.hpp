@@ -212,6 +212,14 @@ public:
     std::optional<std::string> get_relay_key(const std::string& pack_id);
     std::optional<std::string> lookup_pack_title(const std::string& pack_id);
     bool has_seller_trailer(const std::string& trailer_pack_id, const std::string& peer_id) const;
+    bool is_store_online(const std::string& store_or_seller_id) const;
+    std::size_t broadcast_store_event(
+        const std::string& event_type,
+        const std::string& store_id,
+        const std::string& seller_id,
+        const std::string& pack_id = {},
+        const std::string& action = {},
+        const std::string& exclude_peer_id = {});
 
     void notify_purchase_confirmed(
         const std::string& event_kind,

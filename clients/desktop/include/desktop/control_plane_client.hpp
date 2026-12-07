@@ -71,6 +71,12 @@ public:
         PublishPackApiResponse& out_response,
         std::string& out_error) const;
 
+    bool unmount_pack(
+        const std::string& seller_id,
+        const std::string& pack_id,
+        const std::string& trailer_pack_id,
+        std::string& out_error) const;
+
     bool pull_trailer(
         const TrailerPullApiRequest& req,
         TrailerPullApiResponse& out_response,

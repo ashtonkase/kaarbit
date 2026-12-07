@@ -143,62 +143,93 @@ class OnlineStoreEntry {
     required this.storeId,
     required this.sellerId,
     required this.storeName,
+    this.avatarUrl = '',
     this.storeIconB64 = '',
+    this.onlinePackCount = 0,
+    this.peerStatus = 'online',
     this.reputationTag = 'New Seller',
     this.avgRating = 0.0,
     this.ratingCount = 0,
     this.verifiedSalesCount = 0,
+    this.featuredPack,
     this.packs = const <PackItem>[],
   });
 
   final String storeId;
   final String sellerId;
   final String storeName;
+  final String avatarUrl;
   final String storeIconB64;
+  final int onlinePackCount;
+  final String peerStatus;
   final String reputationTag;
   final double avgRating;
   final int ratingCount;
   final int verifiedSalesCount;
+  final PackItem? featuredPack;
   final List<PackItem> packs;
+
+  int get effectivePackCount =>
+      onlinePackCount > 0 ? onlinePackCount : packs.length;
+
+  String get displayName =>
+      storeName.trim().isNotEmpty ? storeName.trim() : 'Creator Store';
 
   factory OnlineStoreEntry.fromJson(Map<String, dynamic> json) {
     final storeId = (json['store_id'] as String?) ?? '';
     final sellerId = (json['seller_id'] as String?) ?? '';
     final storeName = (json['store_name'] as String?) ?? '';
+    final avatarUrl = (json['avatar_url'] as String?) ?? '';
+    final storeIconB64 = (json['store_icon_b64'] as String?) ?? '';
+    final peerStatus = (json['peer_status'] as String?) ?? 'online';
     final repTag = (json['reputation_tag'] as String?) ?? 'New Seller';
     final avgRating = (json['avg_rating'] as num?)?.toDouble() ?? 0.0;
     final ratingCount = (json['rating_count'] as num?)?.toInt() ?? 0;
     final salesCount = (json['verified_sales_count'] as num?)?.toInt() ?? 0;
+
+    Map<String, dynamic> wrapPack(Map<String, dynamic> raw) => <String, dynamic>{
+          'store_id': storeId,
+          'seller_id': sellerId,
+          'store_name': storeName,
+          'reputation_tag': repTag,
+          'seller_avg_rating': avgRating,
+          'seller_rating_count': ratingCount,
+          'seller_verified_sales_count': salesCount,
+          'pack': raw,
+        };
 
     final rawPacks = json['packs'];
     final packs = <PackItem>[];
     if (rawPacks is List) {
       for (final raw in rawPacks) {
         if (raw is Map<String, dynamic>) {
-          packs.add(
-            PackItem.fromDiscoveryJson(<String, dynamic>{
-              'store_id': storeId,
-              'seller_id': sellerId,
-              'store_name': storeName,
-              'reputation_tag': repTag,
-              'seller_avg_rating': avgRating,
-              'seller_rating_count': ratingCount,
-              'seller_verified_sales_count': salesCount,
-              'pack': raw,
-            }),
-          );
+          packs.add(PackItem.fromDiscoveryJson(wrapPack(raw)));
         }
       }
     }
+
+    PackItem? featured;
+    final rawFeatured = json['featured_pack'];
+    if (rawFeatured is Map<String, dynamic>) {
+      featured = PackItem.fromDiscoveryJson(wrapPack(rawFeatured));
+    } else if (packs.isNotEmpty) {
+      featured = packs.first;
+    }
+
+    final rawCount = (json['online_pack_count'] as num?)?.toInt();
     return OnlineStoreEntry(
-      storeId: storeId,
-      sellerId: sellerId,
+      storeId: storeId.isNotEmpty ? storeId : sellerId,
+      sellerId: sellerId.isNotEmpty ? sellerId : storeId,
       storeName: storeName,
-      storeIconB64: (json['store_icon_b64'] as String?) ?? '',
+      avatarUrl: avatarUrl,
+      storeIconB64: storeIconB64,
+      onlinePackCount: rawCount ?? packs.length,
+      peerStatus: peerStatus,
       reputationTag: repTag,
       avgRating: avgRating,
       ratingCount: ratingCount,
       verifiedSalesCount: salesCount,
+      featuredPack: featured,
       packs: packs,
     );
   }

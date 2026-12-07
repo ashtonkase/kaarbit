@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show Locale;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/auth_session.dart';
@@ -25,9 +26,11 @@ import '../services/playback_controller.dart';
 import '../services/presence_client.dart';
 import '../services/watermark_verifier.dart';
 
-/// 1-to-1 mirror of `ActiveTab` + Settings in `clients/desktop/src/ui_shell.cpp`.
+/// 1-to-1 mirror of `ActiveTab` + Settings in `clients/desktop/src/ui_shell.cpp`,
+/// plus Live Stores directory added in Pass 12.
 enum NavTab {
   discover,
+  liveStores,
   series,
   library,
   publishPack,
@@ -84,6 +87,37 @@ class AppState extends ChangeNotifier {
   static const String relayMaxKbpsKey = 'kaarbit_relay_max_kbps_v1';
   static const String relayMaxCacheGbKey = 'kaarbit_relay_max_cache_gb_v1';
   static const String devPaddleSecretKey = 'kaarbit_dev_paddle_secret_v1';
+  static const String localeCodeKey = 'kaarbit_locale_v1';
+
+  static const List<Locale> supportedLocales = <Locale>[
+    Locale('en'),
+    Locale('fr'),
+    Locale('es'),
+    Locale('pt'),
+    Locale('de'),
+    Locale('ja'),
+    Locale('ko'),
+  ];
+
+  static String localeNativeName(Locale locale) {
+    switch (locale.languageCode) {
+      case 'fr':
+        return 'Français';
+      case 'es':
+        return 'Español';
+      case 'pt':
+        return 'Português';
+      case 'de':
+        return 'Deutsch';
+      case 'ja':
+        return '日本語';
+      case 'ko':
+        return '한국어';
+      case 'en':
+      default:
+        return 'English';
+    }
+  }
 
   final ApiClient api;
   final NoticeStore noticeStore;
@@ -97,6 +131,7 @@ class AppState extends ChangeNotifier {
   Timer? _pullPollTimer;
 
   NavTab _currentTab = NavTab.discover;
+  Locale _locale = const Locale('en');
   bool _isOnline = false;
   bool _isBusy = false;
   String? _errorMessage;
@@ -113,6 +148,7 @@ class AppState extends ChangeNotifier {
   // Catalog, Series, Online Stores
   List<PackItem> _discoverPacks = const <PackItem>[];
   List<OnlineStoreEntry> _onlineStores = const <OnlineStoreEntry>[];
+  List<OnlineStoreEntry> _liveStores = const <OnlineStoreEntry>[];
   List<SeriesItem> _seriesList = const <SeriesItem>[];
   int _seriesFilterIdx = 0; // 0=All Series, 1=Following, 2=Music, 3=Movies
 
@@ -161,6 +197,7 @@ class AppState extends ChangeNotifier {
 
   // Getters
   NavTab get currentTab => _currentTab;
+  Locale get locale => _locale;
   bool get isOnline => _isOnline;
   bool get isBusy => _isBusy;
   String? get errorMessage => _errorMessage;
@@ -177,6 +214,8 @@ class AppState extends ChangeNotifier {
 
   List<PackItem> get discoverPacks => _discoverPacks;
   List<OnlineStoreEntry> get onlineStores => _onlineStores;
+  List<OnlineStoreEntry> get liveStores =>
+      _liveStores.isNotEmpty ? _liveStores : _onlineStores;
   List<SeriesItem> get seriesList =>
       filterOnlineSeries(_seriesList, _onlineStores);
   List<SeriesItem> get allSeriesList => _seriesList;
@@ -232,6 +271,10 @@ class AppState extends ChangeNotifier {
   void _loadLocalPrefs() {
     final p = prefs;
     if (p == null) return;
+    final savedLocale = (p.getString(localeCodeKey) ?? 'en').trim().toLowerCase();
+    if (supportedLocales.any((l) => l.languageCode == savedLocale)) {
+      _locale = Locale(savedLocale);
+    }
     _storeIconB64 = p.getString(storeIconB64Key) ?? '';
     _downloadsDir = p.getString(downloadsDirKey) ?? '';
     _devPaddleSecret =
@@ -265,6 +308,18 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  Future<void> setLocale(Locale next) async {
+    final code = next.languageCode.trim().toLowerCase();
+    final matched = supportedLocales.firstWhere(
+      (l) => l.languageCode == code,
+      orElse: () => const Locale('en'),
+    );
+    if (_locale == matched) return;
+    _locale = matched;
+    await prefs?.setString(localeCodeKey, matched.languageCode);
+    notifyListeners();
+  }
+
   Future<void> initialize({bool resolvePlatformDirs = true}) async {
     if (resolvePlatformDirs) {
       if (_downloadsDir.isEmpty) {
@@ -274,6 +329,15 @@ class AppState extends ChangeNotifier {
       rescanRelayCache();
     }
     await refreshAll(syncLocalNode: resolvePlatformDirs || localNode.isConnected);
+    if (api.isAuthenticated && !localNode.isConnected && resolvePlatformDirs) {
+      unawaited(
+        presence.ensureConnected(
+          wsUrl: PresenceClient.deriveWsUrl(api.baseUrl),
+          peerId: api.currentUserId,
+          role: _isStoreOpen ? 'seller' : 'buyer',
+        ),
+      );
+    }
   }
 
   Future<void> _syncLocalNode() async {
@@ -290,6 +354,7 @@ class AppState extends ChangeNotifier {
         _nodeStatus = await localNode.fetchStatus();
         _isStoreOpen = _nodeStatus.storeOpen;
       } catch (_) {}
+      unawaited(_ensureNodeEventsSocket());
     }
   }
 
@@ -312,6 +377,10 @@ class AppState extends ChangeNotifier {
     switch (tab) {
       case NavTab.discover:
         refreshDiscover(silent: true);
+        break;
+      case NavTab.liveStores:
+        refreshLiveStores(silent: true);
+        refreshSeries(silent: true);
         break;
       case NavTab.series:
       case NavTab.manageSeries:
@@ -545,8 +614,9 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      final onlineStores = await api.fetchOnlineStores();
+      final onlineStores = await api.fetchLiveStores();
       _onlineStores = onlineStores;
+      _liveStores = onlineStores;
       final result = await api.fetchDiscovery(
         shelf: _discoveryShelf.apiValue,
         mediaType: _mediaFilter.apiValue,
@@ -572,10 +642,45 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshOnlineStores({bool silent = false}) async {
     try {
-      _onlineStores = await api.fetchOnlineStores();
+      final stores = await api.fetchLiveStores();
+      _onlineStores = stores;
+      _liveStores = stores;
       _isOnline = true;
       if (!silent) notifyListeners();
     } catch (_) {}
+  }
+
+  Future<void> refreshLiveStores({bool silent = false}) async {
+    if (!silent) {
+      _isBusy = true;
+      _errorMessage = null;
+      notifyListeners();
+    }
+    try {
+      final stores = await api.fetchLiveStores();
+      _liveStores = stores;
+      _onlineStores = stores;
+      _isOnline = true;
+    } catch (e) {
+      if (!silent) {
+        _errorMessage = e.toString();
+      }
+    } finally {
+      if (!silent) {
+        _isBusy = false;
+      }
+      notifyListeners();
+    }
+  }
+
+  OnlineStoreEntry? findLiveStore({String storeId = '', String sellerId = ''}) {
+    for (final st in liveStores) {
+      if ((storeId.isNotEmpty && st.storeId == storeId) ||
+          (sellerId.isNotEmpty && st.sellerId == sellerId)) {
+        return st;
+      }
+    }
+    return null;
   }
 
   /// Filters public series to those backed by a currently online creator store
@@ -891,6 +996,43 @@ class AppState extends ChangeNotifier {
     return mounted;
   }
 
+  /// Unmounts a mounted pack from active P2P seeding and hides it from other
+  /// clients' Discover/Storefront while keeping the creator's store OPEN.
+  Future<void> unmountPack(String packId) async {
+    final idx = _mountedPacks.indexWhere((m) => m.packId == packId);
+    final existing = idx >= 0 ? _mountedPacks[idx] : null;
+
+    if (localNode.isConnected) {
+      await localNode.unmountPack(packId);
+      try {
+        _nodeStatus = await localNode.fetchStatus();
+        _isStoreOpen = _nodeStatus.storeOpen;
+      } catch (_) {}
+    } else {
+      if (existing != null) {
+        presence.unannounceMountedPack(existing);
+      }
+      try {
+        await api.unmountPack(
+          packId: packId,
+          trailerPackId: existing?.trailerPackId ?? '',
+        );
+      } catch (_) {}
+    }
+
+    _mountedPacks =
+        _mountedPacks.where((m) => m.packId != packId).toList(growable: true);
+    if (_lastPublishedPackId == packId) {
+      _lastPublishedPackId = '';
+    }
+    await _saveMountedPacks();
+    rescanLocalLibrary(notify: false);
+    _statusMessage = 'Pack unmounted while keeping your store open.';
+    notifyListeners();
+    await refreshDiscover(silent: true);
+    await refreshLiveStores(silent: true);
+  }
+
   Future<void> refreshLibrary({bool silent = false}) async {
     if (!api.isAuthenticated) return;
     if (!silent) {
@@ -1123,36 +1265,47 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _ensureNodeEventsSocket() async {
+    if (_nodeEventsSocket != null || !localNode.isConnected) return;
+    final sock = await localNode.connectEventsSocket();
+    if (sock == null) return;
+    _nodeEventsSocket = sock;
+    _nodeEventsSub = sock.listen(
+      (raw) {
+        if (raw is! String || raw.isEmpty) return;
+        try {
+          final decoded = jsonDecode(raw) as Map<String, dynamic>;
+          final evType = (decoded['type'] as String?) ?? '';
+          if (evType == 'store_updated' ||
+              evType == 'pack_mounted' ||
+              evType == 'pack_unmounted') {
+            refreshDiscover(silent: true);
+            refreshLiveStores(silent: true);
+            refreshSeries(silent: true);
+            return;
+          }
+          final rawPull = decoded['pull_progress'];
+          if (rawPull is Map<String, dynamic>) {
+            final next = PullProgress.fromJson(rawPull);
+            final wasActive = _pullProgress.active;
+            _applyPullProgress(next);
+            if (wasActive && next.succeeded && !next.active) {
+              _onPullSucceeded();
+            }
+          }
+        } catch (_) {}
+      },
+      onDone: () {
+        _nodeEventsSocket = null;
+      },
+      onError: (_) {
+        _nodeEventsSocket = null;
+      },
+    );
+  }
+
   Future<void> _attachNodeEventsAndPoll() async {
-    if (_nodeEventsSocket == null && localNode.isConnected) {
-      final sock = await localNode.connectEventsSocket();
-      if (sock != null) {
-        _nodeEventsSocket = sock;
-        _nodeEventsSub = sock.listen(
-          (raw) {
-            if (raw is! String || raw.isEmpty) return;
-            try {
-              final decoded = jsonDecode(raw) as Map<String, dynamic>;
-              final rawPull = decoded['pull_progress'];
-              if (rawPull is Map<String, dynamic>) {
-                final next = PullProgress.fromJson(rawPull);
-                final wasActive = _pullProgress.active;
-                _applyPullProgress(next);
-                if (wasActive && next.succeeded && !next.active) {
-                  _onPullSucceeded();
-                }
-              }
-            } catch (_) {}
-          },
-          onDone: () {
-            _nodeEventsSocket = null;
-          },
-          onError: (_) {
-            _nodeEventsSocket = null;
-          },
-        );
-      }
-    }
+    await _ensureNodeEventsSocket();
 
     _pullPollTimer?.cancel();
     _pullPollTimer = Timer.periodic(const Duration(milliseconds: 250), (t) async {
@@ -1564,7 +1717,13 @@ class AppState extends ChangeNotifier {
 
   void _onPresenceEvent(Map<String, dynamic> ev) {
     final type = ev['type'] as String? ?? '';
-    if (type == 'purchase_confirmed' ||
+    if (type == 'store_updated' ||
+        type == 'pack_mounted' ||
+        type == 'pack_unmounted') {
+      refreshDiscover(silent: true);
+      refreshLiveStores(silent: true);
+      refreshSeries(silent: true);
+    } else if (type == 'purchase_confirmed' ||
         type == 'download_completed' ||
         type == 'wallet_credited') {
       refreshAccount(silent: true);

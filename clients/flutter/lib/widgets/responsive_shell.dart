@@ -1,9 +1,11 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/app_localizations.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import 'detail_drawer.dart';
+import 'kaarbit_motion.dart';
 import 'notice_banner.dart';
 import 'notifications_panel.dart';
 import 'player_bar.dart';
@@ -95,8 +97,10 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
 
   Widget _buildMobileShell(BuildContext context) {
     final state = widget.appState;
+    final l10n = AppLocalizations.of(context);
     final mobileNavTabs = <NavTab>[
       NavTab.discover,
+      NavTab.liveStores,
       NavTab.series,
       NavTab.library,
       NavTab.settings,
@@ -175,26 +179,31 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIdx >= 0 ? selectedIdx : 0,
         onDestinationSelected: (idx) => state.setTab(mobileNavTabs[idx]),
-        destinations: const <NavigationDestination>[
+        destinations: <NavigationDestination>[
           NavigationDestination(
-            icon: Icon(Icons.explore_outlined),
-            selectedIcon: Icon(Icons.explore_rounded),
-            label: 'Discover',
+            icon: const Icon(Icons.explore_outlined),
+            selectedIcon: const Icon(Icons.explore_rounded),
+            label: l10n.navDiscover,
           ),
           NavigationDestination(
-            icon: Icon(Icons.video_library_outlined),
-            selectedIcon: Icon(Icons.video_library_rounded),
-            label: 'Series',
+            icon: const Icon(Icons.storefront_outlined),
+            selectedIcon: const Icon(Icons.storefront_rounded),
+            label: l10n.navLiveStores,
           ),
           NavigationDestination(
-            icon: Icon(Icons.library_music_outlined),
-            selectedIcon: Icon(Icons.library_music_rounded),
-            label: 'My Library',
+            icon: const Icon(Icons.video_library_outlined),
+            selectedIcon: const Icon(Icons.video_library_rounded),
+            label: l10n.navSeries,
           ),
           NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded),
-            label: 'Settings',
+            icon: const Icon(Icons.library_music_outlined),
+            selectedIcon: const Icon(Icons.library_music_rounded),
+            label: l10n.navLibrary,
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.settings_outlined),
+            selectedIcon: const Icon(Icons.settings_rounded),
+            label: l10n.navSettingsShort,
           ),
         ],
       ),
@@ -247,6 +256,8 @@ class _KaarbitSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final liveStoresCount = appState.liveStores.length;
     final seriesCount = appState.seriesList.length;
     final libCount = appState.liveLibraryCount;
     final wallet = appState.walletBalance;
@@ -309,18 +320,29 @@ class _KaarbitSidebar extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  const _SidebarSectionLabel('MAIN'),
+                  _SidebarSectionLabel(l10n.navSectionMain),
                   const SizedBox(height: 4),
                   _SidebarNavTile(
-                    icon: Icons.storefront_rounded,
-                    label: 'Discover',
+                    icon: Icons.explore_rounded,
+                    label: l10n.navDiscover,
                     selected: appState.currentTab == NavTab.discover,
                     onTap: () => _select(NavTab.discover),
                   ),
                   const SizedBox(height: 4),
                   _SidebarNavTile(
+                    key: const Key('sidebar_live_stores_tile'),
+                    icon: Icons.storefront_rounded,
+                    label: l10n.navLiveStores,
+                    rightBadge: liveStoresCount > 0 ? '$liveStoresCount' : null,
+                    statusDotColor:
+                        liveStoresCount > 0 ? KaarbitTheme.ownedGreen : null,
+                    selected: appState.currentTab == NavTab.liveStores,
+                    onTap: () => _select(NavTab.liveStores),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarNavTile(
                     icon: Icons.video_library_rounded,
-                    label: 'Series',
+                    label: l10n.navSeries,
                     rightBadge: seriesCount > 0 ? '$seriesCount' : null,
                     selected: appState.currentTab == NavTab.series,
                     onTap: () => _select(NavTab.series),
@@ -328,7 +350,7 @@ class _KaarbitSidebar extends StatelessWidget {
                   const SizedBox(height: 4),
                   _SidebarNavTile(
                     icon: Icons.library_music_rounded,
-                    label: 'My Library',
+                    label: l10n.navLibrary,
                     rightBadge: libCount > 0 ? '$libCount' : null,
                     selected: appState.currentTab == NavTab.library,
                     onTap: () => _select(NavTab.library),
@@ -337,11 +359,11 @@ class _KaarbitSidebar extends StatelessWidget {
                   const Divider(height: 1),
                   const SizedBox(height: 10),
 
-                  const _SidebarSectionLabel('CREATOR'),
+                  _SidebarSectionLabel(l10n.navSectionCreator),
                   const SizedBox(height: 4),
                   _SidebarNavTile(
                     icon: Icons.cloud_upload_rounded,
-                    label: 'Publish Pack',
+                    label: l10n.navPublishPack,
                     statusDotColor:
                         appState.isStoreOpen ? KaarbitTheme.ownedGreen : null,
                     selected: appState.currentTab == NavTab.publishPack,
@@ -350,14 +372,14 @@ class _KaarbitSidebar extends StatelessWidget {
                   const SizedBox(height: 4),
                   _SidebarNavTile(
                     icon: Icons.subscriptions_rounded,
-                    label: 'Manage Series',
+                    label: l10n.navManageSeries,
                     selected: appState.currentTab == NavTab.manageSeries,
                     onTap: () => _select(NavTab.manageSeries),
                   ),
                   const SizedBox(height: 4),
                   _SidebarNavTile(
                     icon: Icons.receipt_long_rounded,
-                    label: 'Payouts',
+                    label: l10n.navPayouts,
                     selected: appState.currentTab == NavTab.payouts,
                     onTap: () => _select(NavTab.payouts),
                   ),
@@ -365,11 +387,11 @@ class _KaarbitSidebar extends StatelessWidget {
                   const Divider(height: 1),
                   const SizedBox(height: 10),
 
-                  const _SidebarSectionLabel('NODE'),
+                  _SidebarSectionLabel(l10n.navSectionNode),
                   const SizedBox(height: 4),
                   _SidebarNavTile(
                     icon: Icons.hub_rounded,
-                    label: 'Relay Mode',
+                    label: l10n.navRelayMode,
                     statusDotColor: appState.relayStats.enabled
                         ? KaarbitTheme.warningAmber
                         : null,
@@ -379,7 +401,7 @@ class _KaarbitSidebar extends StatelessWidget {
                   const SizedBox(height: 4),
                   _SidebarNavTile(
                     icon: Icons.verified_user_rounded,
-                    label: 'Watermark Check',
+                    label: l10n.navWatermarkCheck,
                     selected: appState.currentTab == NavTab.watermarkCheck,
                     onTap: () => _select(NavTab.watermarkCheck),
                   ),
@@ -400,9 +422,9 @@ class _KaarbitSidebar extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Text(
-                  'WALLET BALANCE',
-                  style: TextStyle(
+                Text(
+                  l10n.walletBalanceLabel,
+                  style: const TextStyle(
                     color: KaarbitTheme.textMuted,
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
@@ -414,10 +436,9 @@ class _KaarbitSidebar extends StatelessWidget {
                   balanceText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: KaarbitTheme.ownedGreen,
+                  style: KaarbitTheme.tabularMetric(
                     fontSize: 19,
-                    fontWeight: FontWeight.w800,
+                    color: KaarbitTheme.ownedGreen,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -454,9 +475,9 @@ class _KaarbitSidebar extends StatelessWidget {
                           minimumSize: const Size(0, 24),
                           side: const BorderSide(color: KaarbitTheme.border),
                         ),
-                        child: const Text(
-                          'Copy ID',
-                          style: TextStyle(fontSize: 11),
+                        child: Text(
+                          l10n.copyId,
+                          style: const TextStyle(fontSize: 11),
                         ),
                       ),
                     ),
@@ -468,7 +489,7 @@ class _KaarbitSidebar extends StatelessWidget {
           const SizedBox(height: 8),
           _SidebarNavTile(
             icon: Icons.settings_rounded,
-            label: 'Settings & Wallet',
+            label: l10n.navSettingsWallet,
             selected: appState.currentTab == NavTab.settings,
             onTap: () => _select(NavTab.settings),
           ),
@@ -502,6 +523,7 @@ class _SidebarSectionLabel extends StatelessWidget {
 
 class _SidebarNavTile extends StatelessWidget {
   const _SidebarNavTile({
+    super.key,
     required this.icon,
     required this.label,
     required this.selected,
@@ -557,16 +579,12 @@ class _SidebarNavTile extends StatelessWidget {
                   ),
                 ),
               ),
-              if (statusDotColor != null)
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: statusDotColor,
-                    shape: BoxShape.circle,
-                  ),
-                )
-              else if (rightBadge != null && rightBadge!.isNotEmpty)
+              if (statusDotColor != null) ...<Widget>[
+                LivePulseDot(size: 6, color: statusDotColor!),
+                if (rightBadge != null && rightBadge!.isNotEmpty)
+                  const SizedBox(width: 6),
+              ],
+              if (rightBadge != null && rightBadge!.isNotEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
@@ -622,6 +640,7 @@ class _DesktopTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final username = appState.session?.displayName ?? 'Account';
     final accountLabel =
         appState.isStoreOpen ? '$username [LIVE]' : username;
@@ -648,7 +667,7 @@ class _DesktopTopBar extends StatelessWidget {
                   }
                 },
                 decoration: InputDecoration(
-                  hintText: 'Search packs, series, creators, or tags...',
+                  hintText: l10n.searchHint,
                   prefixIcon: const Icon(Icons.search_rounded, size: 18),
                   suffixIcon: searchController.text.isNotEmpty
                       ? IconButton(
@@ -726,7 +745,7 @@ class _DesktopTopBar extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         minimumSize: const Size(0, 26),
                       ),
-                      child: const Text('Copy', style: TextStyle(fontSize: 11)),
+                      child: Text(l10n.copy, style: const TextStyle(fontSize: 11)),
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -738,7 +757,7 @@ class _DesktopTopBar extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         minimumSize: const Size(0, 26),
                       ),
-                      child: const Text('Edit', style: TextStyle(fontSize: 11)),
+                      child: Text(l10n.edit, style: const TextStyle(fontSize: 11)),
                     ),
                   ),
                 ],

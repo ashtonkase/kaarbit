@@ -44,6 +44,8 @@ public:
     int connect_presence();
 
     int seller_mount_folder(const std::string& pack_id, const std::filesystem::path& folder_path);
+    int seller_unmount_pack(const std::string& pack_id);
+    int seller_set_store_meta(std::string store_name, std::string store_icon_b64);
     int seller_set_store_open(bool is_open);
 
     int buyer_pull_pack(

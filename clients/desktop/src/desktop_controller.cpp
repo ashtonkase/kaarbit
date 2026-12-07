@@ -519,6 +519,9 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
     if (dl_dir_writable) {
         (void)core_set_download_dir(node, normalized.download_dir.string().c_str());
     }
+    const std::string initial_store_name = normalized.user_handle;
+    const std::string initial_store_icon = has_loaded_state ? loaded_state.store_icon_b64 : std::string{};
+    (void)core_seller_set_store_meta(node, initial_store_name.c_str(), initial_store_icon.c_str());
 
     {
         std::lock_guard lock(state_mu_);
@@ -1057,6 +1060,23 @@ bool DesktopController::start_seller_mount_pack_async(
             on_stage);
         const bool was_cancelled = mount_cancel_.load(std::memory_order_acquire);
 
+        const std::string label = req.title.empty() ? req.pack_id : req.title;
+        if (ok) {
+            push_toast(
+                "pack_mounted",
+                "Pack Mounted",
+                label + " (" + normalize_media_type_str(req.media_type) + ") is ready.",
+                5.0F);
+        } else if (was_cancelled) {
+            push_toast("info", "Pack Mount Cancelled", "Cancelled mounting " + label + ".", 5.0F);
+        } else {
+            push_toast(
+                "error",
+                "Pack Upload / Preview Failed",
+                err.empty() ? ("Failed to mount " + label) : err,
+                8.0F);
+        }
+
         {
             std::lock_guard lock(mount_mu_);
             mount_progress_.active = false;
@@ -1082,23 +1102,6 @@ bool DesktopController::start_seller_mount_pack_async(
             }
         }
         mount_cv_.notify_all();
-
-        const std::string label = req.title.empty() ? req.pack_id : req.title;
-        if (ok) {
-            push_toast(
-                "pack_mounted",
-                "Pack Mounted",
-                label + " (" + normalize_media_type_str(req.media_type) + ") is ready.",
-                5.0F);
-        } else if (was_cancelled) {
-            push_toast("info", "Pack Mount Cancelled", "Cancelled mounting " + label + ".", 5.0F);
-        } else {
-            push_toast(
-                "error",
-                "Pack Upload / Preview Failed",
-                err.empty() ? ("Failed to mount " + label) : err,
-                8.0F);
-        }
     });
 
     return true;
@@ -1197,9 +1200,16 @@ bool DesktopController::set_store_icon(const std::filesystem::path& image_path, 
 }
 
 void DesktopController::set_store_icon_b64(std::string b64) {
+    CoreNode* node = nullptr;
+    std::string handle;
     {
         std::lock_guard lock(state_mu_);
         store_icon_b64_ = std::move(b64);
+        node = core_node_;
+        handle = config_.user_handle;
+    }
+    if (node) {
+        (void)core_seller_set_store_meta(node, handle.c_str(), store_icon_b64().c_str());
     }
     save_profile_state_best_effort();
 }
@@ -1606,6 +1616,71 @@ bool DesktopController::seller_mount_pack_internal(
     }
 
     set_status_banner("Mounted " + media_type + " pack: " + manifest.title);
+    return true;
+}
+
+bool DesktopController::seller_unmount_pack(const std::string& pack_id, std::string& out_error) {
+    if (pack_id.empty()) {
+        out_error = "Pack ID cannot be empty";
+        return false;
+    }
+
+    CoreNode* node = nullptr;
+    ControlPlaneClient client;
+    std::string seller_id;
+    std::filesystem::path storage_dir;
+    std::string trailer_pack_id;
+    std::string removed_title;
+    bool found = false;
+    {
+        std::lock_guard lock(state_mu_);
+        node = core_node_;
+        client = api_client_;
+        seller_id = config_.user_id;
+        storage_dir = config_.storage_dir;
+        for (auto it = mounted_packs_.begin(); it != mounted_packs_.end(); ++it) {
+            if (it->pack_id == pack_id) {
+                trailer_pack_id = it->trailer_pack_id;
+                removed_title = it->title;
+                mounted_packs_.erase(it);
+                found = true;
+                break;
+            }
+        }
+    }
+
+    if (!node) {
+        out_error = "CoreNode is not connected";
+        return false;
+    }
+
+    (void)core_seller_unmount_pack(node, pack_id.c_str());
+    if (!trailer_pack_id.empty()) {
+        (void)core_seller_unmount_pack(node, trailer_pack_id.c_str());
+    }
+
+    std::string cp_err;
+    (void)client.unmount_pack(seller_id, pack_id, trailer_pack_id, cp_err);
+
+    std::error_code ec;
+    if (!storage_dir.empty()) {
+        std::filesystem::remove(storage_dir / "seller_manifests" / (pack_id + ".json"), ec);
+        if (!trailer_pack_id.empty()) {
+            std::filesystem::remove(storage_dir / "seller_manifests" / (trailer_pack_id + ".json"), ec);
+        }
+    }
+
+    save_profile_state_best_effort();
+    rescan_library();
+
+    std::string refresh_err;
+    (void)refresh_online_stores_now(refresh_err);
+
+    if (found) {
+        set_status_banner("Unmounted pack: " + (removed_title.empty() ? pack_id : removed_title));
+    } else {
+        set_status_banner("Unmounted pack: " + pack_id);
+    }
     return true;
 }
 
@@ -2851,6 +2926,16 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
         my_user_id = self->config_.user_id;
     }
 
+    if (type_sv == "store_updated" || type_sv == "pack_mounted" || type_sv == "pack_unmounted") {
+        {
+            std::lock_guard lock(self->state_mu_);
+            self->last_store_event_json_ = std::string(json_sv);
+        }
+        self->store_event_seq_.fetch_add(1ULL, std::memory_order_acq_rel);
+        self->poller_cv_.notify_all();
+        return;
+    }
+
     if (type_sv == "purchase_confirmed") {
         ws_event_detail::WsPurchaseConfirmedPayload ev{};
         if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, json_sv)) {
@@ -3614,6 +3699,11 @@ WatermarkCheckResult DesktopController::verify_watermark(const std::filesystem::
 std::string DesktopController::last_status_banner() const {
     std::lock_guard lock(state_mu_);
     return last_status_banner_;
+}
+
+std::string DesktopController::last_store_event_json() const {
+    std::lock_guard lock(state_mu_);
+    return last_store_event_json_;
 }
 
 void DesktopController::set_status_banner(std::string msg) {

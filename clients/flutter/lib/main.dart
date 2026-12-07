@@ -4,10 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'l10n/app_localizations.dart';
 import 'screens/account_screen.dart';
 import 'screens/auth_screen.dart';
 import 'screens/discover_screen.dart';
 import 'screens/library_screen.dart';
+import 'screens/live_stores_screen.dart';
 import 'screens/manage_series_screen.dart';
 import 'screens/payouts_screen.dart';
 import 'screens/publish_pack_screen.dart';
@@ -72,33 +74,62 @@ class _KaarbitAppState extends State<KaarbitApp> {
   @override
   Widget build(BuildContext context) {
     final appState = widget.appState;
-    return MaterialApp(
-      title: 'KAARBIT',
-      debugShowCheckedModeBanner: false,
-      theme: KaarbitTheme.dark(),
-      home: ListenableBuilder(
-        listenable: appState,
-        builder: (context, _) {
-          if (!appState.isAuthenticated) {
-            return AuthScreen(appState: appState);
-          }
-
-          return ResponsiveShell(
-            appState: appState,
-            body: switch (appState.currentTab) {
-              NavTab.discover => DiscoverScreen(appState: appState),
-              NavTab.series => SeriesScreen(appState: appState),
-              NavTab.library => LibraryScreen(appState: appState),
-              NavTab.publishPack => PublishPackScreen(appState: appState),
-              NavTab.manageSeries => ManageSeriesScreen(appState: appState),
-              NavTab.payouts => PayoutsScreen(appState: appState),
-              NavTab.relay => RelayScreen(appState: appState),
-              NavTab.watermarkCheck => WatermarkScreen(appState: appState),
-              NavTab.settings => AccountScreen(appState: appState),
-            },
-          );
-        },
-      ),
+    return ListenableBuilder(
+      listenable: appState,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'KAARBIT',
+          debugShowCheckedModeBanner: false,
+          theme: KaarbitTheme.dark(),
+          locale: appState.locale,
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: !appState.isAuthenticated
+              ? AuthScreen(appState: appState)
+              : ResponsiveShell(
+                  appState: appState,
+                  body: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) {
+                      return FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.015),
+                            end: Offset.zero,
+                          ).animate(animation),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: KeyedSubtree(
+                      key: ValueKey<NavTab>(appState.currentTab),
+                      child: switch (appState.currentTab) {
+                        NavTab.discover => DiscoverScreen(appState: appState),
+                        NavTab.liveStores =>
+                          LiveStoresScreen(appState: appState),
+                        NavTab.series => SeriesScreen(appState: appState),
+                        NavTab.library => LibraryScreen(appState: appState),
+                        NavTab.publishPack =>
+                          PublishPackScreen(appState: appState),
+                        NavTab.manageSeries =>
+                          ManageSeriesScreen(appState: appState),
+                        NavTab.payouts => PayoutsScreen(appState: appState),
+                        NavTab.relay => RelayScreen(appState: appState),
+                        NavTab.watermarkCheck =>
+                          WatermarkScreen(appState: appState),
+                        NavTab.settings => AccountScreen(appState: appState),
+                      },
+                    ),
+                  ),
+                ),
+        );
+      },
     );
   }
 }

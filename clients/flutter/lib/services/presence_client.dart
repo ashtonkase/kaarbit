@@ -235,6 +235,22 @@ class PresenceClient {
     });
   }
 
+  void unannounceMountedPack(MountedPack pack) {
+    if (!isConnected) return;
+    _sendJson(<String, dynamic>{
+      'type': 'unannounce_pack',
+      'pack_id': pack.packId,
+      'role': 'seller',
+    });
+    if (pack.trailerPackId.isNotEmpty) {
+      _sendJson(<String, dynamic>{
+        'type': 'unannounce_pack',
+        'pack_id': pack.trailerPackId,
+        'role': 'seller',
+      });
+    }
+  }
+
   /// Mirrors `NodeEngine::relay_configure` in `libcore/src/p2p_session.cpp`.
   Future<void> configureRelay({
     required bool enabled,

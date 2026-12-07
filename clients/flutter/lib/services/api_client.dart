@@ -752,6 +752,54 @@ class ApiClient {
     return PublishPackResult.fromJson(data);
   }
 
+  /// `POST /packs/:id/unmount` — removes a pack from active P2P seeding/storefront
+  /// while keeping the creator's store open.
+  Future<void> unmountPack({
+    required String packId,
+    String trailerPackId = '',
+  }) async {
+    final uid = _requireUserId();
+    await _postJson(
+      '/packs/${Uri.encodeComponent(packId)}/unmount',
+      <String, dynamic>{
+        'seller_id': uid,
+        if (trailerPackId.isNotEmpty) 'trailer_pack_id': trailerPackId,
+      },
+    );
+  }
+
+  /// `GET /stores/live` — returns all currently online creator stores with
+  /// avatar, pack count, peer status, featured pack, and full catalog.
+  Future<List<OnlineStoreEntry>> fetchLiveStores({
+    String? mediaType,
+    String? query,
+  }) async {
+    final params = <String, dynamic>{};
+    if (mediaType != null && mediaType.isNotEmpty && mediaType != 'ALL') {
+      params['media_type'] = mediaType;
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      params['q'] = query.trim();
+    }
+    if (currentUserId.isNotEmpty) {
+      params['buyer_id'] = currentUserId;
+    }
+    try {
+      final uri = _buildUri('/stores/live', params);
+      final data = await _getJson(uri);
+      final rawStores = data['stores'];
+      if (rawStores is List) {
+        return rawStores
+            .whereType<Map<String, dynamic>>()
+            .map(OnlineStoreEntry.fromJson)
+            .toList(growable: false);
+      }
+    } catch (_) {
+      // Fallback to /stores/online if talking to an older server build.
+    }
+    return fetchOnlineStores(mediaType: mediaType, query: query);
+  }
+
   /// `POST /series` — mirrors `ControlPlaneClient::create_series`
   Future<SeriesItem> createSeries({
     required String title,

@@ -1,0 +1,478 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../l10n/app_localizations.dart';
+import '../models/ledger_models.dart';
+import '../models/pack_item.dart';
+import '../state/app_state.dart';
+import '../theme/kaarbit_theme.dart';
+import '../widgets/cover_artwork.dart';
+import '../widgets/kaarbit_motion.dart';
+import '../widgets/pack_card.dart';
+import 'pack_detail_screen.dart';
+
+/// Dedicated Clickable Creator Storefront Page featuring a Paula Scher
+/// monumental banner, live status badge, P2P ownership tagline, and the
+/// creator's full catalog of mounted packs & series.
+class StorefrontScreen extends StatelessWidget {
+  const StorefrontScreen({
+    super.key,
+    required this.appState,
+    required this.store,
+    this.avatarHeroTag,
+  });
+
+  final AppState appState;
+  final OnlineStoreEntry store;
+  final String? avatarHeroTag;
+
+  OnlineStoreEntry _resolveLatestStore() {
+    return appState.findLiveStore(
+          storeId: store.storeId,
+          sellerId: store.sellerId,
+        ) ??
+        store;
+  }
+
+  Future<void> _openCheckout(BuildContext context, PackItem pack) async {
+    final uri = Uri.parse(appState.api.storeCheckoutUrl(pack.packId));
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  void _openPackDetail(BuildContext context, PackItem pack, String heroTag) {
+    Navigator.of(context).push(
+      KaarbitPageRoute<void>(
+        builder: (_) => PackDetailScreen(
+          appState: appState,
+          pack: pack,
+          heroTag: heroTag,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appState,
+      builder: (context, _) {
+        final l10n = AppLocalizations.of(context);
+        final currentStore = _resolveLatestStore();
+        final creatorSeries = appState.seriesList
+            .where((s) => s.creatorId == currentStore.sellerId)
+            .toList(growable: false);
+        final packs = currentStore.packs
+            .where((p) => !p.isTrailer)
+            .toList(growable: false);
+
+        return Scaffold(
+          backgroundColor: KaarbitTheme.canvas,
+          appBar: AppBar(
+            backgroundColor: KaarbitTheme.surface,
+            leading: IconButton(
+              tooltip: l10n.back,
+              icon: const Icon(Icons.arrow_back_rounded),
+              onPressed: () => Navigator.of(context).maybePop(),
+            ),
+            title: Row(
+              children: <Widget>[
+                const LivePulseDot(size: 7),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    currentStore.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: KaarbitTheme.editorialSection(fontSize: 17),
+                  ),
+                ),
+              ],
+            ),
+            actions: <Widget>[
+              IconButton(
+                tooltip: l10n.refresh,
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: () => appState.refreshLiveStores(),
+              ),
+            ],
+          ),
+          body: CustomScrollView(
+            slivers: <Widget>[
+              // Monumental Paula Scher Creator Banner
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                  child: Container(
+                    padding: const EdgeInsets.all(28),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: KaarbitTheme.hairline),
+                      gradient: const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: <Color>[
+                          KaarbitTheme.elevated,
+                          KaarbitTheme.card,
+                          KaarbitTheme.surface,
+                        ],
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Wrap(
+                          spacing: 20,
+                          runSpacing: 16,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            StoreAvatar(
+                              storeName: currentStore.displayName,
+                              storeIconB64: currentStore.storeIconB64,
+                              avatarUrl: currentStore.avatarUrl,
+                              size: 76,
+                              showLiveDot: true,
+                              heroTag: avatarHeroTag,
+                            ),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 720),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 6,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: KaarbitTheme.ownedGreen
+                                              .withValues(alpha: 0.16),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: KaarbitTheme.ownedGreen
+                                                .withValues(alpha: 0.7),
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: <Widget>[
+                                            const LivePulseDot(size: 6),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              l10n.storeLiveBadge,
+                                              style: const TextStyle(
+                                                color: KaarbitTheme.ownedGreen,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: 0.8,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: KaarbitTheme.canvas
+                                              .withValues(alpha: 0.6),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: KaarbitTheme.hairline,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          currentStore.reputationTag,
+                                          style: const TextStyle(
+                                            color: KaarbitTheme.textPrimary,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    currentStore.displayName.toUpperCase(),
+                                    style: KaarbitTheme.editorialDisplay(
+                                      fontSize: 42,
+                                      letterSpacing: -2.2,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: KaarbitTheme.canvas
+                                          .withValues(alpha: 0.55),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: KaarbitTheme.hairlineSoft,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      l10n.storefrontOwnershipTagline,
+                                      style: const TextStyle(
+                                        color: KaarbitTheme.textPrimary,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+                        const Divider(height: 1, color: KaarbitTheme.hairline),
+                        const SizedBox(height: 14),
+                        Wrap(
+                          spacing: 28,
+                          runSpacing: 10,
+                          children: <Widget>[
+                            _StoreMetric(
+                              label: l10n.storefrontCatalogHeading,
+                              value: l10n.storePacksCount(packs.length),
+                            ),
+                            if (currentStore.ratingCount > 0)
+                              _StoreMetric(
+                                label: 'RATING',
+                                value:
+                                    '★ ${currentStore.avgRating.toStringAsFixed(1)} (${currentStore.ratingCount})',
+                              ),
+                            _StoreMetric(
+                              label: 'VERIFIED SALES',
+                              value: '${currentStore.verifiedSalesCount}',
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              // Section Title: Mounted Packs
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                  child: Text(
+                    l10n.storefrontCatalogHeading,
+                    style: KaarbitTheme.editorialSection(fontSize: 22),
+                  ),
+                ),
+              ),
+
+              if (packs.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Container(
+                      padding: const EdgeInsets.all(28),
+                      decoration: BoxDecoration(
+                        color: KaarbitTheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: KaarbitTheme.border),
+                      ),
+                      child: Text(
+                        l10n.storefrontEmptyCatalog,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: KaarbitTheme.textMuted,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                  sliver: SliverLayoutBuilder(
+                    builder: (context, constraints) {
+                      const maxExtent = 260.0;
+                      const spacing = 16.0;
+                      final cols = math.max(
+                        1,
+                        ((constraints.crossAxisExtent + spacing) /
+                                (maxExtent + spacing))
+                            .ceil(),
+                      );
+                      final tileWidth = math.min(
+                        maxExtent,
+                        (constraints.crossAxisExtent - spacing * (cols - 1)) /
+                            cols,
+                      );
+                      final tileHeight = tileWidth + 154;
+
+                      return SliverGrid(
+                        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: maxExtent,
+                          crossAxisSpacing: spacing,
+                          mainAxisSpacing: spacing,
+                          mainAxisExtent: tileHeight,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final pack = packs[index];
+                            final heroTag =
+                                'storefront_pack_${currentStore.storeId}_${pack.packId}';
+                            return PackCard(
+                              pack: pack,
+                              heroTag: heroTag,
+                              checkoutUrl:
+                                  appState.api.packShareUrl(pack.packId),
+                              onTap: () =>
+                                  _openPackDetail(context, pack, heroTag),
+                              onPlayFull: () =>
+                                  appState.playPack(pack, preview: false),
+                              onPlayPreview: () =>
+                                  appState.playPack(pack, preview: true),
+                              onOpenCheckout: () =>
+                                  _openCheckout(context, pack),
+                            );
+                          },
+                          childCount: packs.length,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+
+              // Creator Series section
+              if (creatorSeries.isNotEmpty) ...<Widget>[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+                    child: Text(
+                      l10n.storefrontSeriesHeading,
+                      style: KaarbitTheme.editorialSection(fontSize: 22),
+                    ),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: 220,
+                    child: ListView.separated(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      scrollDirection: Axis.horizontal,
+                      itemCount: creatorSeries.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 14),
+                      itemBuilder: (context, idx) {
+                        final s = creatorSeries[idx];
+                        return SizedBox(
+                          width: 280,
+                          child: HoverLiftCard(
+                            onTap: () => appState.inspectSeries(s),
+                            padding: const EdgeInsets.all(14),
+                            child: Row(
+                              children: <Widget>[
+                                SizedBox(
+                                  width: 110,
+                                  child: CoverArtwork(
+                                    coverUrl: s.coverUrl,
+                                    aspectRatio: 1.0,
+                                    borderRadius: 10,
+                                    isVideo: s.isVideo,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: <Widget>[
+                                      Text(
+                                        s.mediaType,
+                                        style: KaarbitTheme.editorialKicker(),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        s.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textPrimary,
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${s.episodeCount} ep • ${s.followerCount} followers',
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textMuted,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      SizedBox(
+                                        height: 30,
+                                        child: OutlinedButton(
+                                          onPressed: () =>
+                                              appState.toggleSeriesFollow(s),
+                                          child: Text(
+                                            s.isFollowing
+                                                ? l10n.followingSeries
+                                                : l10n.followSeries,
+                                            style:
+                                                const TextStyle(fontSize: 11.5),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 28)),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _StoreMetric extends StatelessWidget {
+  const _StoreMetric({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(label, style: KaarbitTheme.editorialKicker()),
+        const SizedBox(height: 2),
+        Text(value, style: KaarbitTheme.tabularMetric(fontSize: 16)),
+      ],
+    );
+  }
+}

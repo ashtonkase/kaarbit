@@ -30,6 +30,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
+
 namespace node_bridge {
 
 namespace asio = boost::asio;
@@ -117,6 +121,18 @@ struct MountPackResponseDto {
     bool ok{true};
     MountedPackDto mounted_pack{};
     std::size_t mounted_packs_count{0};
+};
+
+struct UnmountPackRequestDto {
+    std::string pack_id;
+};
+
+struct UnmountPackResponseDto {
+    bool ok{true};
+    std::string pack_id;
+    bool store_open{false};
+    std::size_t mounted_packs_count{0};
+    std::vector<MountedPackDto> mounted_packs;
 };
 
 struct DownloadRequestDto {
@@ -328,20 +344,49 @@ bool NodeBridgeServer::start(std::string& out_error) {
         configured_.store(true, std::memory_order_release);
     }
 
-    try {
-        const auto addr = asio::ip::make_address("127.0.0.1");
-        const tcp::endpoint ep{addr, config_.port};
+    auto try_bind_port = [&](std::uint16_t target_port, std::string& bind_err) -> bool {
+        try {
+            const auto addr = asio::ip::make_address("127.0.0.1");
+            const tcp::endpoint ep{addr, target_port};
 
-        impl_->acceptor.open(ep.protocol());
-        impl_->acceptor.set_option(asio::socket_base::reuse_address(true));
-        impl_->acceptor.bind(ep);
-        impl_->acceptor.listen(asio::socket_base::max_listen_connections);
-        impl_->bound_port = impl_->acceptor.local_endpoint().port();
-    } catch (const std::exception& ex) {
-        boost::system::error_code ec;
-        impl_->acceptor.close(ec);
-        out_error = std::string("Failed to bind 127.0.0.1:") + std::to_string(config_.port) + ": " + ex.what();
-        return false;
+            impl_->acceptor.open(ep.protocol());
+#ifdef _WIN32
+            // On Windows, SO_REUSEADDR allows two processes to bind the same port simultaneously!
+            // Enforce SO_EXCLUSIVEADDRUSE so a second local kaarbit-node instance gets WSAEADDRINUSE
+            // and cleanly falls back to an ephemeral loopback port.
+            const BOOL exclusive = TRUE;
+            ::setsockopt(
+                impl_->acceptor.native_handle(),
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                reinterpret_cast<const char*>(&exclusive),
+                sizeof(exclusive));
+#else
+            impl_->acceptor.set_option(asio::socket_base::reuse_address(true));
+#endif
+            impl_->acceptor.bind(ep);
+            impl_->acceptor.listen(asio::socket_base::max_listen_connections);
+            impl_->bound_port = impl_->acceptor.local_endpoint().port();
+            return true;
+        } catch (const std::exception& ex) {
+            boost::system::error_code ec;
+            impl_->acceptor.close(ec);
+            bind_err = std::string("Failed to bind 127.0.0.1:") + std::to_string(target_port) + ": " + ex.what();
+            return false;
+        }
+    };
+
+    std::string bind_err;
+    if (!try_bind_port(config_.port, bind_err)) {
+        if (config_.allow_ephemeral_fallback && config_.port != 0) {
+            if (!try_bind_port(0, bind_err)) {
+                out_error = bind_err;
+                return false;
+            }
+        } else {
+            out_error = bind_err;
+            return false;
+        }
     }
 
     running_.store(true, std::memory_order_release);
@@ -392,8 +437,21 @@ bool NodeBridgeServer::start(std::string& out_error) {
                         ws.text(true);
 
                         std::string last_payload;
+                        std::uint64_t last_store_seq = controller_.store_event_seq();
                         auto last_hb = std::chrono::steady_clock::now();
                         while (running_.load(std::memory_order_acquire)) {
+                            const std::uint64_t cur_seq = controller_.store_event_seq();
+                            if (cur_seq != last_store_seq) {
+                                last_store_seq = cur_seq;
+                                const std::string store_ev = controller_.last_store_event_json();
+                                if (!store_ev.empty()) {
+                                    boost::system::error_code ws_ec;
+                                    ws.write(asio::buffer(store_ev), ws_ec);
+                                    if (ws_ec) {
+                                        break;
+                                    }
+                                }
+                            }
                             PullEventDto ev{
                                 .type = "pull_progress",
                                 .pull_progress = controller_.pull_progress(),
@@ -516,6 +574,9 @@ bool NodeBridgeServer::start(std::string& out_error) {
                             } else if (dcfg.download_dir.empty()) {
                                 dcfg.download_dir = dcfg.storage_dir / "downloads";
                             }
+                            if (dcfg.state_file_path.empty()) {
+                                dcfg.state_file_path = dcfg.storage_dir / "state.json";
+                            }
                             ok = controller_.connect(dcfg, err);
                             if (ok) {
                                 configured_.store(true, std::memory_order_release);
@@ -631,6 +692,43 @@ bool NodeBridgeServer::start(std::string& out_error) {
                                     .ok = true,
                                     .mounted_pack = std::move(mounted_dto),
                                     .mounted_packs_count = mounted.size(),
+                                }),
+                                req.version(),
+                                false);
+                        }
+                    }
+                } else if (req.method() == http::verb::post && path == "/node/packs/unmount") {
+                    UnmountPackRequestDto body{};
+                    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(body, req.body())) {
+                        res = make_json_response(
+                            http::status::bad_request,
+                            to_json(ErrorDto{.ok = false, .error = "invalid_json"}),
+                            req.version(),
+                            false);
+                    } else if (body.pack_id.empty()) {
+                        res = make_json_response(
+                            http::status::bad_request,
+                            to_json(ErrorDto{.ok = false, .error = "pack_id is required"}),
+                            req.version(),
+                            false);
+                    } else {
+                        std::string err;
+                        if (!controller_.seller_unmount_pack(body.pack_id, err)) {
+                            res = make_json_response(
+                                http::status::bad_request,
+                                to_json(ErrorDto{.ok = false, .error = err}),
+                                req.version(),
+                                false);
+                        } else {
+                            const auto status_dto = build_status_dto();
+                            res = make_json_response(
+                                http::status::ok,
+                                to_json(UnmountPackResponseDto{
+                                    .ok = true,
+                                    .pack_id = body.pack_id,
+                                    .store_open = status_dto.store_open,
+                                    .mounted_packs_count = status_dto.mounted_packs_count,
+                                    .mounted_packs = status_dto.mounted_packs,
                                 }),
                                 req.version(),
                                 false);

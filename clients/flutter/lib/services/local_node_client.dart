@@ -301,6 +301,13 @@ class LocalNodeClient {
     );
   }
 
+  Future<Map<String, dynamic>> unmountPack(String packId) async {
+    return _postJson(
+      '/node/packs/unmount',
+      <String, dynamic>{'pack_id': packId},
+    );
+  }
+
   Future<PullProgress> startDownload({
     required String packId,
     String mode = 'receipt',

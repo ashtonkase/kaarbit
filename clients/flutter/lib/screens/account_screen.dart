@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../l10n/app_localizations.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/server_url_dialog.dart';
@@ -135,6 +136,7 @@ class _AccountScreenState extends State<AccountScreen> {
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
+    final l10n = AppLocalizations.of(context);
     final session = state.session;
     final wallet = state.walletBalance;
 
@@ -174,9 +176,9 @@ class _AccountScreenState extends State<AccountScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                const Text(
-                                  'Profile & Node Configuration',
-                                  style: TextStyle(
+                                Text(
+                                  l10n.settingsProfileHeading,
+                                  style: const TextStyle(
                                     fontSize: 18,
                                     fontWeight: FontWeight.w800,
                                   ),
@@ -225,7 +227,7 @@ class _AccountScreenState extends State<AccountScreen> {
                           OutlinedButton.icon(
                             onPressed: state.signOut,
                             icon: const Icon(Icons.logout_rounded, size: 16),
-                            label: const Text('Sign Out'),
+                            label: Text(l10n.signOut),
                           ),
                         ],
                       ),
@@ -251,9 +253,74 @@ class _AccountScreenState extends State<AccountScreen> {
                                 _feedback = 'Display handle saved.';
                               });
                             },
-                            child: const Text('Save Handle'),
+                            child: Text(l10n.settingsSaveHandle),
                           ),
                         ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Global Localization Selector Card (7 Languages, live switch)
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: KaarbitTheme.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: KaarbitTheme.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          const Icon(
+                            Icons.translate_rounded,
+                            size: 20,
+                            color: KaarbitTheme.textPrimary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            l10n.settingsLanguageHeading,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        l10n.settingsLanguageSubtitle,
+                        style: const TextStyle(
+                          color: KaarbitTheme.textMuted,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        key: const Key('language_selector_dropdown'),
+                        isExpanded: true,
+                        initialValue: state.locale.languageCode,
+                        decoration: InputDecoration(
+                          labelText: l10n.settingsLanguageLabel,
+                        ),
+                        items: AppState.supportedLocales
+                            .map(
+                              (loc) => DropdownMenuItem<String>(
+                                value: loc.languageCode,
+                                child: Text(
+                                  '${AppState.localeNativeName(loc)} (${loc.languageCode.toUpperCase()})',
+                                ),
+                              ),
+                            )
+                            .toList(growable: false),
+                        onChanged: (code) {
+                          if (code != null && code.isNotEmpty) {
+                            state.setLocale(Locale(code));
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -271,9 +338,9 @@ class _AccountScreenState extends State<AccountScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      const Text(
-                        'Control Plane & Storage',
-                        style: TextStyle(
+                      Text(
+                        l10n.settingsControlPlaneHeading,
+                        style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w800,
                         ),
@@ -381,9 +448,9 @@ class _AccountScreenState extends State<AccountScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      const Text(
-                        'Wallet & Top-Up',
-                        style: TextStyle(
+                      Text(
+                        l10n.settingsWalletHeading,
+                        style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w800,
                         ),
@@ -438,7 +505,7 @@ class _AccountScreenState extends State<AccountScreen> {
                           const SizedBox(width: 10),
                           ElevatedButton(
                             onPressed: _payWithPaystack,
-                            child: const Text('Pay with Paystack'),
+                            child: Text(l10n.settingsPayWithPaystack),
                           ),
                         ],
                       ),

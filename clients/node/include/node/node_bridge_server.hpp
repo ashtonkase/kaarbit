@@ -13,6 +13,7 @@ namespace node_bridge {
 
 struct NodeBridgeConfig {
     std::uint16_t port{18080};
+    bool allow_ephemeral_fallback{false};
     std::string auth_token;
     desktop::DesktopConfig initial_config{};
 };

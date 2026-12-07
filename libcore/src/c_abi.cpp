@@ -89,6 +89,30 @@ int core_seller_mount_folder(CoreNode* node, const char* pack_id, const char* fo
     }
 }
 
+int core_seller_unmount_pack(CoreNode* node, const char* pack_id) {
+    if (!node || !node->engine || !pack_id) {
+        return -1;
+    }
+    try {
+        return node->engine->seller_unmount_pack(std::string(pack_id));
+    } catch (...) {
+        return -99;
+    }
+}
+
+int core_seller_set_store_meta(CoreNode* node, const char* store_name, const char* store_icon_b64) {
+    if (!node || !node->engine) {
+        return -1;
+    }
+    try {
+        return node->engine->seller_set_store_meta(
+            store_name ? std::string(store_name) : std::string(),
+            store_icon_b64 ? std::string(store_icon_b64) : std::string());
+    } catch (...) {
+        return -99;
+    }
+}
+
 int core_seller_set_store_open(CoreNode* node, int is_open) {
     if (!node || !node->engine) {
         return -1;

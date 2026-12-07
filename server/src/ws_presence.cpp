@@ -152,6 +152,15 @@ struct WsWalletCreditedEvent {
     std::int64_t original_amount_minor{0};
 };
 
+struct WsStoreSyncEvent {
+    std::string type;
+    std::string action;
+    std::string store_id;
+    std::string seller_id;
+    std::string pack_id;
+    std::int64_t timestamp_unix{0};
+};
+
 } // namespace detail
 
 namespace {
@@ -167,6 +176,7 @@ using detail::WsPurchaseConfirmedEvent;
 using detail::WsRelayEnvelope;
 using detail::WsRelayKeyRespMessage;
 using detail::WsSeederInfoMessage;
+using detail::WsStoreSyncEvent;
 using detail::WsWalletCreditedEvent;
 
 std::int64_t unix_now_seconds() noexcept {
@@ -466,8 +476,18 @@ private:
         }
 
         if (msg.type == "heartbeat") {
-            const std::string target_store = msg.store_id.empty() ? store_id_ : msg.store_id;
-            const std::string target_seller = msg.seller_id.empty() ? seller_id_ : msg.seller_id;
+            std::string target_store;
+            std::string target_seller;
+            std::string active_peer;
+            {
+                std::lock_guard lock(meta_mu_);
+                target_store = msg.store_id.empty() ? store_id_ : msg.store_id;
+                target_seller = msg.seller_id.empty() ? seller_id_ : msg.seller_id;
+                active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
+                if (active_peer.empty()) {
+                    active_peer = !target_seller.empty() ? target_seller : target_store;
+                }
+            }
             if (target_store.empty()) {
                 enqueue_text(to_json_string(WsAckMessage{
                     .type = "error",
@@ -476,30 +496,53 @@ private:
                 }));
                 co_return;
             }
-            store_id_ = target_store;
-            seller_id_ = target_seller.empty() ? peer_id_ : target_seller;
+            bool need_register_peer = false;
+            {
+                std::lock_guard lock(meta_mu_);
+                if (peer_id_.empty() && !active_peer.empty()) {
+                    peer_id_ = active_peer;
+                    need_register_peer = true;
+                }
+                store_id_ = target_store;
+                seller_id_ = target_seller.empty() ? peer_id_ : target_seller;
+                role_ = "seller";
+                target_seller = seller_id_;
+                active_peer = peer_id_;
+            }
+            if (need_register_peer) {
+                presence_->register_peer_session(active_peer, shared_from_this());
+            }
 
             const bool refreshed = co_await presence_->refresh_store_heartbeat(
-                store_id_, seller_id_, peer_id_, msg.store_name, msg.store_icon_b64);
+                target_store, target_seller, active_peer, msg.store_name, msg.store_icon_b64);
             enqueue_text(to_json_string(WsAckMessage{
                 .type = "heartbeat_ack",
                 .status = refreshed ? "ok" : "redis_unavailable",
-                .detail = store_id_,
+                .detail = target_store,
                 .ttl_seconds = refreshed ? PresenceService::kStoreOnlineTtlSeconds : 0,
             }));
             co_return;
         }
 
         if (msg.type == "store_close") {
-            const std::string target_store = msg.store_id.empty() ? store_id_ : msg.store_id;
-            if (!target_store.empty()) {
-                (void)co_await presence_->remove_store_online(target_store);
-                if (target_store == store_id_) {
+            std::string target_store;
+            std::string active_peer;
+            {
+                std::lock_guard lock(meta_mu_);
+                target_store = msg.store_id.empty() ? store_id_ : msg.store_id;
+                active_peer = peer_id_;
+                if (!target_store.empty() && target_store == store_id_) {
                     store_id_.clear();
                 }
+                if (role_ == "seller") {
+                    role_ = "buyer";
+                }
             }
-            if (!peer_id_.empty()) {
-                presence_->remove_peer_announcements(peer_id_, "seller");
+            if (!target_store.empty()) {
+                (void)co_await presence_->remove_store_online(target_store);
+            }
+            if (!active_peer.empty()) {
+                presence_->remove_peer_announcements(active_peer, "seller");
             }
             enqueue_text(to_json_string(WsAckMessage{
                 .type = "store_closed",
@@ -510,11 +553,18 @@ private:
         }
 
         if (msg.type == "announce_pack") {
-            const std::string active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
+            std::string active_peer;
+            std::string active_store;
+            std::string active_seller;
             const std::string role = msg.role.empty() ? "seller" : msg.role;
-            if (role == "relay" || role == "seller") {
+            {
                 std::lock_guard lock(meta_mu_);
-                role_ = role;
+                active_peer = peer_id_.empty() ? msg.peer_id : peer_id_;
+                if (role == "relay" || role == "seller") {
+                    role_ = role;
+                }
+                active_store = store_id_;
+                active_seller = seller_id_.empty() ? active_peer : seller_id_;
             }
             if (active_peer.empty() || msg.pack_id.empty()) {
                 enqueue_text(to_json_string(WsAckMessage{
@@ -555,6 +605,10 @@ private:
                     }));
                     co_return;
                 }
+            }
+            if (role == "seller" && !active_store.empty()) {
+                (void)co_await presence_->refresh_store_heartbeat(
+                    active_store, active_seller, active_peer, msg.store_name, msg.store_icon_b64);
             }
             const std::int64_t effective_price = msg.is_trailer
                 ? (msg.price_cents >= 0 ? msg.price_cents : 0)
@@ -858,21 +912,36 @@ asio::awaitable<bool> PresenceService::refresh_store_heartbeat(
         .last_heartbeat_unix = unix_now_seconds(),
     };
 
+    bool newly_opened = false;
     {
         std::lock_guard lock(sessions_mutex_);
+        const auto now = std::chrono::steady_clock::now();
         const auto existing_it = online_stores_.find(store_id);
         if (existing_it != online_stores_.end()) {
+            newly_opened = (existing_it->second.expires_at <= now);
             if (info.store_name.empty()) {
                 info.store_name = existing_it->second.info.store_name;
             }
             if (info.store_icon_b64.empty()) {
                 info.store_icon_b64 = existing_it->second.info.store_icon_b64;
             }
+        } else {
+            newly_opened = true;
         }
         online_stores_[store_id] = OnlineStoreEntry{
             .info = info,
-            .expires_at = std::chrono::steady_clock::now() + std::chrono::seconds{kStoreOnlineTtlSeconds},
+            .expires_at = now + std::chrono::seconds{kStoreOnlineTtlSeconds},
         };
+    }
+
+    if (newly_opened) {
+        (void)broadcast_store_event(
+            "store_updated",
+            info.store_id,
+            info.seller_id,
+            {},
+            "store_opened",
+            info.peer_id);
     }
 
     if (!enable_redis_ || !redis_conn_) {
@@ -887,7 +956,9 @@ asio::awaitable<bool> PresenceService::refresh_store_heartbeat(
         redis::ignore,
         asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
     (void)consumed;
-    co_return !ec;
+    (void)ec;
+    // In-memory registry is always authoritative fallback when Redis is unavailable.
+    co_return true;
 }
 
 asio::awaitable<bool> PresenceService::remove_store_online(std::string store_id) {
@@ -895,9 +966,28 @@ asio::awaitable<bool> PresenceService::remove_store_online(std::string store_id)
         co_return false;
     }
 
+    std::string removed_seller_id;
+    std::string removed_peer_id;
+    bool was_online = false;
     {
         std::lock_guard lock(sessions_mutex_);
-        online_stores_.erase(store_id);
+        const auto it = online_stores_.find(store_id);
+        if (it != online_stores_.end()) {
+            removed_seller_id = it->second.info.seller_id;
+            removed_peer_id = it->second.info.peer_id;
+            was_online = true;
+            online_stores_.erase(it);
+        }
+    }
+
+    if (was_online) {
+        (void)broadcast_store_event(
+            "store_updated",
+            store_id,
+            removed_seller_id.empty() ? store_id : removed_seller_id,
+            {},
+            "store_closed",
+            removed_peer_id);
     }
 
     if (!enable_redis_ || !redis_conn_) {
@@ -912,7 +1002,8 @@ asio::awaitable<bool> PresenceService::remove_store_online(std::string store_id)
         redis::ignore,
         asio::cancel_after(redis_timeout_, asio::as_tuple(asio::use_awaitable)));
     (void)consumed;
-    co_return !ec;
+    (void)ec;
+    co_return true;
 }
 
 void PresenceService::populate_store_packs_locked(
@@ -1026,6 +1117,22 @@ asio::awaitable<OnlineStoresResult> PresenceService::list_online_stores(
         }
 
         if (redis_ok && keys.empty()) {
+            // Fall through to in-memory registry in case Redis restarted or was temporarily down
+            // when a store opened, so /stores/live and /catalog never diverge from live presence.
+            const auto now = std::chrono::steady_clock::now();
+            std::lock_guard lock(sessions_mutex_);
+            for (auto it = online_stores_.begin(); it != online_stores_.end();) {
+                if (it->second.expires_at <= now) {
+                    it = online_stores_.erase(it);
+                } else {
+                    OnlineStoreInfo info = it->second.info;
+                    populate_store_packs_locked(info, media_type_filter, search_query);
+                    if (!has_filter || !info.packs.empty()) {
+                        out.stores.push_back(std::move(info));
+                    }
+                    ++it;
+                }
+            }
             out.ok = true;
             co_return out;
         }
@@ -1383,68 +1490,150 @@ void PresenceService::announce_pack(
     const std::string& peer_id,
     const std::string& role,
     const OnlinePackInfo& metadata) {
-    std::lock_guard lock(sessions_mutex_);
-    auto& entries = pack_seeders_[pack_id];
-    const std::string norm_media = metadata.media_type.empty()
-        ? std::string("MUSIC")
-        : to_upper_ascii(metadata.media_type);
-    for (auto& entry : entries) {
-        if (entry.peer_id == peer_id && entry.role == role) {
-            if (!metadata.title.empty()) {
-                entry.title = metadata.title;
+    bool should_broadcast = false;
+    std::string store_id_for_event;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        auto& entries = pack_seeders_[pack_id];
+        const std::string norm_media = metadata.media_type.empty()
+            ? std::string("MUSIC")
+            : to_upper_ascii(metadata.media_type);
+        bool updated_existing = false;
+        for (auto& entry : entries) {
+            if (entry.peer_id == peer_id && entry.role == role) {
+                if (!metadata.title.empty()) {
+                    entry.title = metadata.title;
+                }
+                if (!metadata.artist.empty()) {
+                    entry.artist = metadata.artist;
+                }
+                entry.media_type = norm_media;
+                entry.is_trailer = metadata.is_trailer;
+                if (!metadata.trailer_pack_id.empty()) {
+                    entry.trailer_pack_id = metadata.trailer_pack_id;
+                }
+                if (!metadata.cover_art_b64.empty()) {
+                    entry.cover_art_b64 = metadata.cover_art_b64;
+                }
+                if (metadata.is_trailer) {
+                    entry.price_cents = metadata.price_cents >= 0 ? metadata.price_cents : 0;
+                } else if (metadata.price_cents > 0) {
+                    entry.price_cents = metadata.price_cents;
+                }
+                if (!metadata.file_name.empty()) {
+                    entry.file_name = metadata.file_name;
+                }
+                if (metadata.file_count > 0U) {
+                    entry.file_count = metadata.file_count;
+                }
+                if (!metadata.track_names.empty()) {
+                    entry.track_names = metadata.track_names;
+                }
+                if (!metadata.tags.empty()) {
+                    entry.tags = metadata.tags;
+                }
+                if (metadata.announced_at_unix > 0) {
+                    entry.announced_at_unix = metadata.announced_at_unix;
+                }
+                updated_existing = true;
+                break;
             }
-            if (!metadata.artist.empty()) {
-                entry.artist = metadata.artist;
+        }
+        if (!updated_existing) {
+            entries.push_back(PackSeederInfo{
+                .peer_id = peer_id,
+                .role = role,
+                .title = metadata.title,
+                .artist = metadata.artist,
+                .media_type = norm_media,
+                .is_trailer = metadata.is_trailer,
+                .trailer_pack_id = metadata.trailer_pack_id,
+                .cover_art_b64 = metadata.cover_art_b64,
+                .price_cents = metadata.is_trailer
+                    ? (metadata.price_cents >= 0 ? metadata.price_cents : 0)
+                    : (metadata.price_cents > 0 ? metadata.price_cents : 1000),
+                .file_name = metadata.file_name,
+                .file_count = metadata.file_count > 0U ? metadata.file_count : 1U,
+                .track_names = metadata.track_names,
+                .tags = metadata.tags,
+                .announced_at_unix = metadata.announced_at_unix > 0 ? metadata.announced_at_unix : unix_now_seconds(),
+            });
+        }
+        if (role == "seller" && !metadata.is_trailer) {
+            should_broadcast = true;
+            store_id_for_event = peer_id;
+            for (const auto& [sid, entry] : online_stores_) {
+                if (entry.info.peer_id == peer_id || entry.info.seller_id == peer_id) {
+                    store_id_for_event = sid;
+                    break;
+                }
             }
-            entry.media_type = norm_media;
-            entry.is_trailer = metadata.is_trailer;
-            if (!metadata.trailer_pack_id.empty()) {
-                entry.trailer_pack_id = metadata.trailer_pack_id;
-            }
-            if (!metadata.cover_art_b64.empty()) {
-                entry.cover_art_b64 = metadata.cover_art_b64;
-            }
-            if (metadata.is_trailer) {
-                entry.price_cents = metadata.price_cents >= 0 ? metadata.price_cents : 0;
-            } else if (metadata.price_cents > 0) {
-                entry.price_cents = metadata.price_cents;
-            }
-            if (!metadata.file_name.empty()) {
-                entry.file_name = metadata.file_name;
-            }
-            if (metadata.file_count > 0U) {
-                entry.file_count = metadata.file_count;
-            }
-            if (!metadata.track_names.empty()) {
-                entry.track_names = metadata.track_names;
-            }
-            if (!metadata.tags.empty()) {
-                entry.tags = metadata.tags;
-            }
-            if (metadata.announced_at_unix > 0) {
-                entry.announced_at_unix = metadata.announced_at_unix;
-            }
-            return;
         }
     }
-    entries.push_back(PackSeederInfo{
-        .peer_id = peer_id,
-        .role = role,
-        .title = metadata.title,
-        .artist = metadata.artist,
-        .media_type = norm_media,
-        .is_trailer = metadata.is_trailer,
-        .trailer_pack_id = metadata.trailer_pack_id,
-        .cover_art_b64 = metadata.cover_art_b64,
-        .price_cents = metadata.is_trailer
-            ? (metadata.price_cents >= 0 ? metadata.price_cents : 0)
-            : (metadata.price_cents > 0 ? metadata.price_cents : 1000),
-        .file_name = metadata.file_name,
-        .file_count = metadata.file_count > 0U ? metadata.file_count : 1U,
-        .track_names = metadata.track_names,
-        .tags = metadata.tags,
-        .announced_at_unix = metadata.announced_at_unix > 0 ? metadata.announced_at_unix : unix_now_seconds(),
+    if (should_broadcast) {
+        (void)broadcast_store_event("pack_mounted", store_id_for_event, peer_id, pack_id, "pack_mounted", peer_id);
+        (void)broadcast_store_event("store_updated", store_id_for_event, peer_id, pack_id, "pack_mounted", peer_id);
+    }
+}
+
+bool PresenceService::is_store_online(const std::string& store_or_seller_id) const {
+    if (store_or_seller_id.empty()) {
+        return false;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(sessions_mutex_);
+    if (const auto it = online_stores_.find(store_or_seller_id);
+        it != online_stores_.end() && it->second.expires_at > now) {
+        return true;
+    }
+    for (const auto& [sid, entry] : online_stores_) {
+        (void)sid;
+        if (entry.expires_at > now &&
+            (entry.info.seller_id == store_or_seller_id || entry.info.peer_id == store_or_seller_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t PresenceService::broadcast_store_event(
+    const std::string& event_type,
+    const std::string& store_id,
+    const std::string& seller_id,
+    const std::string& pack_id,
+    const std::string& action,
+    const std::string& exclude_peer_id) {
+    const std::string json_payload = to_json_string(WsStoreSyncEvent{
+        .type = event_type,
+        .action = action.empty() ? event_type : action,
+        .store_id = store_id,
+        .seller_id = seller_id,
+        .pack_id = pack_id,
+        .timestamp_unix = unix_now_seconds(),
     });
+
+    std::vector<std::shared_ptr<WsSession>> targets;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        targets.reserve(active_sessions_.size());
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (!exclude_peer_id.empty() && locked->peer_id_copy() == exclude_peer_id) {
+                ++it;
+                continue;
+            }
+            targets.push_back(std::move(locked));
+            ++it;
+        }
+    }
+    for (const auto& s : targets) {
+        s->enqueue_text(json_payload);
+    }
+    return targets.size();
 }
 
 bool PresenceService::has_seller_trailer(
@@ -1467,19 +1656,42 @@ void PresenceService::unannounce_pack(
     const std::string& pack_id,
     const std::string& peer_id,
     const std::string& role) {
-    std::lock_guard lock(sessions_mutex_);
-    const auto it = pack_seeders_.find(pack_id);
-    if (it == pack_seeders_.end()) {
-        return;
+    bool removed_seller_pack = false;
+    std::string store_id_for_event = peer_id;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        const auto it = pack_seeders_.find(pack_id);
+        if (it == pack_seeders_.end()) {
+            return;
+        }
+        auto& entries = it->second;
+        const auto old_size = entries.size();
+        for (const auto& e : entries) {
+            if (e.peer_id == peer_id && (role.empty() || e.role == role) &&
+                e.role == "seller" && !e.is_trailer) {
+                removed_seller_pack = true;
+            }
+        }
+        entries.erase(
+            std::remove_if(entries.begin(), entries.end(), [&](const PackSeederInfo& e) {
+                return e.peer_id == peer_id && (role.empty() || e.role == role);
+            }),
+            entries.end());
+        if (entries.empty()) {
+            pack_seeders_.erase(it);
+        }
+        if (entries.size() != old_size && removed_seller_pack) {
+            for (const auto& [sid, entry] : online_stores_) {
+                if (entry.info.peer_id == peer_id || entry.info.seller_id == peer_id) {
+                    store_id_for_event = sid;
+                    break;
+                }
+            }
+        }
     }
-    auto& entries = it->second;
-    entries.erase(
-        std::remove_if(entries.begin(), entries.end(), [&](const PackSeederInfo& e) {
-            return e.peer_id == peer_id && (role.empty() || e.role == role);
-        }),
-        entries.end());
-    if (entries.empty()) {
-        pack_seeders_.erase(it);
+    if (removed_seller_pack) {
+        (void)broadcast_store_event("pack_unmounted", store_id_for_event, peer_id, pack_id, "pack_unmounted", peer_id);
+        (void)broadcast_store_event("store_updated", store_id_for_event, peer_id, pack_id, "pack_unmounted", peer_id);
     }
 }
 
