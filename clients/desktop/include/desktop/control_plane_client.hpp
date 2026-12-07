@@ -71,6 +71,11 @@ public:
         PublishPackApiResponse& out_response,
         std::string& out_error) const;
 
+    bool update_pack(
+        const UpdatePackApiRequest& req,
+        UpdatePackApiResponse& out_response,
+        std::string& out_error) const;
+
     bool unmount_pack(
         const std::string& seller_id,
         const std::string& pack_id,

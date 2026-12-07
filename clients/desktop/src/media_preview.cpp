@@ -645,7 +645,12 @@ bool generate_music_preview_30s(
         return false;
     }
 
-    // Fallback to miniaudio PCM slice if stream copy is unsupported for this audio container.
+    if (dst_ext != ".wav") {
+        out_error = remux_err;
+        return false;
+    }
+
+    // Fallback to miniaudio PCM slice when target is .wav and stream copy failed.
     return slice_pcm_wav_with_miniaudio(
         source_audio_path, output_preview_path, max_seconds, out_error, cancel_flag);
 }

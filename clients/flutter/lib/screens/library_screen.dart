@@ -146,7 +146,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: KaarbitTheme.surface,
+      backgroundColor: const Color(0xFF15181C),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
         side: BorderSide(color: KaarbitTheme.activeBorder),
@@ -155,208 +155,241 @@ class _LibraryScreenState extends State<LibraryScreen> {
         return ListenableBuilder(
           listenable: state,
           builder: (context, _) {
+            final allGroups = _buildAlbumGroups(state, state.localTracks);
+            final liveGroup = allGroups.firstWhere(
+              (g) => g.packId == group.packId,
+              orElse: () => group,
+            );
             BuyerInvoiceEntry? matchedInvoice;
             for (final inv in state.buyerInvoices.invoices) {
-              if (inv.packId == group.packId &&
+              if (inv.packId == liveGroup.packId &&
                   inv.eventType == 'PACK_PURCHASE') {
                 matchedInvoice = inv;
                 break;
               }
             }
-            final tracks = group.tracks;
+            final tracks = liveGroup.tracks;
             return DraggableScrollableSheet(
               expand: false,
               initialChildSize: 0.65,
               minChildSize: 0.4,
               maxChildSize: 0.9,
               builder: (_, scrollCtrl) {
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Center(
-                        child: Container(
-                          width: 42,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: KaarbitTheme.textMuted.withValues(alpha: 0.4),
-                            borderRadius: BorderRadius.circular(999),
+                return Material(
+                  key: const Key('library_tracklist_sheet'),
+                  color: const Color(0xFF15181C),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Center(
+                          child: Container(
+                            width: 42,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color:
+                                  KaarbitTheme.textMuted.withValues(alpha: 0.4),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            group.title.toUpperCase(),
-                            style: KaarbitTheme.editorialSection(fontSize: 24),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
+                        const SizedBox(height: 14),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                liveGroup.title.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: KaarbitTheme.editorialSection(
+                                  fontSize: 22,
+                                  color: KaarbitTheme.textPrimary,
+                                ),
+                              ),
                             ),
-                            decoration: BoxDecoration(
-                              color: (group.isCreator
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (liveGroup.isCreator
+                                        ? KaarbitTheme.textPrimary
+                                        : KaarbitTheme.ownedGreen)
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: liveGroup.isCreator
                                       ? KaarbitTheme.textPrimary
-                                      : KaarbitTheme.ownedGreen)
-                                  .withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: group.isCreator
-                                    ? KaarbitTheme.textPrimary
-                                    : KaarbitTheme.ownedGreen,
+                                      : KaarbitTheme.ownedGreen,
+                                ),
+                              ),
+                              child: Text(
+                                liveGroup.isCreator ? 'Your Upload' : 'Owned',
+                                style: TextStyle(
+                                  color: liveGroup.isCreator
+                                      ? KaarbitTheme.textPrimary
+                                      : KaarbitTheme.ownedGreen,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
-                            child: Text(
-                              group.isCreator ? 'Your Upload' : 'Owned',
-                              style: TextStyle(
-                                color: group.isCreator
-                                    ? KaarbitTheme.textPrimary
-                                    : KaarbitTheme.ownedGreen,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const Spacer(),
-                          if (tracks.isNotEmpty)
-                            ElevatedButton.icon(
-                              onPressed: () {
-                                state.playLocalTracks(tracks);
-                                Navigator.of(ctx).pop();
-                              },
-                              icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                              label: const Text('PLAY ALL'),
-                            )
-                          else if (group.cloudItem != null)
-                            ElevatedButton.icon(
-                              key: const Key('library_redownload_btn'),
-                              onPressed: state.pullProgress.active
-                                  ? null
-                                  : () => _playGroup(state, group),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: 'Close',
+                              onPressed: () => Navigator.of(ctx).pop(),
                               icon: const Icon(
-                                Icons.cloud_download_rounded,
-                                size: 17,
+                                Icons.close_rounded,
+                                color: KaarbitTheme.textMuted,
                               ),
-                              label: const Text('RE-DOWNLOAD'),
-                            ),
-                          OutlinedButton(
-                            onPressed: () {
-                              Navigator.of(ctx).pop();
-                              showLibraryDeleteModal(
-                                context: context,
-                                appState: state,
-                                packId: group.packId,
-                                packTitle: group.title,
-                                isCreator: group.isCreator,
-                              );
-                            },
-                            child: const Text('Delete'),
-                          ),
-                          if (matchedInvoice != null) ...<Widget>[
-                            OutlinedButton(
-                              onPressed: () => showRateSellerModal(
-                                context: context,
-                                appState: state,
-                                receiptId: matchedInvoice!.receiptId,
-                                packTitle: group.title,
-                              ),
-                              child: const Text('Rate Seller'),
-                            ),
-                            OutlinedButton(
-                              onPressed: () => showReportAbuseModal(
-                                context: context,
-                                appState: state,
-                                targetUserId: matchedInvoice!.sellerId,
-                                packId: matchedInvoice.packId,
-                                receiptId: matchedInvoice.receiptId,
-                                packTitle: group.title,
-                              ),
-                              child: const Text('Report'),
                             ),
                           ],
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      const Divider(height: 1),
-                      Expanded(
-                        child: tracks.isEmpty
-                            ? const Center(
-                                child: Text(
-                                  'Cloud ownership verified. Download files from an online seeder to play locally.',
-                                  textAlign: TextAlign.center,
-                                  style:
-                                      TextStyle(color: KaarbitTheme.textMuted),
-                                ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            if (tracks.isNotEmpty)
+                              ElevatedButton.icon(
+                                onPressed: () {
+                                  state.playLocalTracks(tracks);
+                                  Navigator.of(ctx).pop();
+                                },
+                                icon:
+                                    const Icon(Icons.play_arrow_rounded, size: 17),
+                                label: const Text('PLAY ALL'),
                               )
-                            : ListView.separated(
-                                controller: scrollCtrl,
-                                itemCount: tracks.length,
-                                separatorBuilder: (_, _) =>
-                                    const Divider(height: 1),
-                                itemBuilder: (context, idx) {
-                                  final tr = tracks[idx];
-                                  final isActive =
-                                      state.playback.currentItem?.mediaUrl ==
-                                          tr.fullPath;
-                                  return ListTile(
-                                    dense: true,
-                                    selected: isActive,
-                                    leading: Text(
-                                      '${idx + 1}'.padLeft(2, '0'),
-                                      style: KaarbitTheme.tabularMetric(
-                                        fontSize: 12.5,
-                                        color: isActive
-                                            ? KaarbitTheme.ownedGreen
-                                            : KaarbitTheme.textMuted,
+                            else if (liveGroup.cloudItem != null)
+                              ElevatedButton.icon(
+                                key: const Key('library_redownload_btn'),
+                                onPressed: state.pullProgress.active
+                                    ? null
+                                    : () => _playGroup(state, liveGroup),
+                                icon: const Icon(
+                                  Icons.cloud_download_rounded,
+                                  size: 17,
+                                ),
+                                label: const Text('RE-DOWNLOAD'),
+                              ),
+                            OutlinedButton(
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                showLibraryDeleteModal(
+                                  context: context,
+                                  appState: state,
+                                  packId: liveGroup.packId,
+                                  packTitle: liveGroup.title,
+                                  isCreator: liveGroup.isCreator,
+                                );
+                              },
+                              child: const Text('Delete'),
+                            ),
+                            if (matchedInvoice != null) ...<Widget>[
+                              OutlinedButton(
+                                onPressed: () => showRateSellerModal(
+                                  context: context,
+                                  appState: state,
+                                  receiptId: matchedInvoice!.receiptId,
+                                  packTitle: liveGroup.title,
+                                ),
+                                child: const Text('Rate Seller'),
+                              ),
+                              OutlinedButton(
+                                onPressed: () => showReportAbuseModal(
+                                  context: context,
+                                  appState: state,
+                                  targetUserId: matchedInvoice!.sellerId,
+                                  packId: matchedInvoice.packId,
+                                  receiptId: matchedInvoice.receiptId,
+                                  packTitle: liveGroup.title,
+                                ),
+                                child: const Text('Report'),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        const Divider(height: 1),
+                        Expanded(
+                          child: tracks.isEmpty
+                              ? const Center(
+                                  child: Text(
+                                    'Cloud ownership verified. Download files from an online seeder to play locally.',
+                                    textAlign: TextAlign.center,
+                                    style:
+                                        TextStyle(color: KaarbitTheme.textMuted),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  controller: scrollCtrl,
+                                  itemCount: tracks.length,
+                                  separatorBuilder: (_, _) =>
+                                      const Divider(height: 1),
+                                  itemBuilder: (context, idx) {
+                                    final tr = tracks[idx];
+                                    final isActive =
+                                        state.playback.currentItem?.mediaUrl ==
+                                            tr.fullPath;
+                                    return ListTile(
+                                      dense: true,
+                                      selected: isActive,
+                                      leading: Text(
+                                        '${idx + 1}'.padLeft(2, '0'),
+                                        style: KaarbitTheme.tabularMetric(
+                                          fontSize: 12.5,
+                                          color: isActive
+                                              ? KaarbitTheme.ownedGreen
+                                              : KaarbitTheme.textMuted,
+                                        ),
                                       ),
-                                    ),
-                                    title: Text(
-                                      tr.displayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: isActive
-                                            ? KaarbitTheme.ownedGreen
-                                            : KaarbitTheme.textPrimary,
-                                        fontWeight: isActive
-                                            ? FontWeight.w700
-                                            : FontWeight.w500,
+                                      title: Text(
+                                        tr.displayName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: isActive
+                                              ? KaarbitTheme.ownedGreen
+                                              : KaarbitTheme.textPrimary,
+                                          fontWeight: isActive
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
                                       ),
-                                    ),
-                                    subtitle: Text(
-                                      '${tr.artist.isNotEmpty ? '${tr.artist} • ' : ''}${LocalMediaScanner.formatBytesHuman(tr.sizeBytes)}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: KaarbitTheme.textMuted,
-                                        fontSize: 11,
+                                      subtitle: Text(
+                                        '${tr.artist.isNotEmpty ? '${tr.artist} • ' : ''}${LocalMediaScanner.formatBytesHuman(tr.sizeBytes)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textMuted,
+                                          fontSize: 11,
+                                        ),
                                       ),
-                                    ),
-                                    trailing: IconButton(
-                                      icon: const Icon(
-                                        Icons.play_arrow_rounded,
-                                        color: KaarbitTheme.textPrimary,
+                                      trailing: IconButton(
+                                        icon: const Icon(
+                                          Icons.play_arrow_rounded,
+                                          color: KaarbitTheme.textPrimary,
+                                        ),
+                                        onPressed: () => state.playLocalTracks(
+                                          tracks,
+                                          startIndex: idx,
+                                        ),
                                       ),
-                                      onPressed: () => state.playLocalTracks(
+                                      onTap: () => state.playLocalTracks(
                                         tracks,
                                         startIndex: idx,
                                       ),
-                                    ),
-                                    onTap: () => state.playLocalTracks(
-                                      tracks,
-                                      startIndex: idx,
-                                    ),
-                                  );
-                                },
-                              ),
-                      ),
-                    ],
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               },
@@ -649,7 +682,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
               selectedPackId: heroGroup?.packId ?? '',
               showProgressBar: true,
               progressLookup: state.progressForPack,
-              onSelect: (g) => state.setSelectedLibraryPackId(g.packId),
+              onSelect: (g) {
+                state.setSelectedLibraryPackId(g.packId);
+                _openTracklistSheet(context, state, g);
+              },
               onPlay: (g) => _playGroup(state, g),
             ),
             const SizedBox(height: 20),
@@ -660,7 +696,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
             selectedPackId: heroGroup?.packId ?? '',
             showProgressBar: false,
             progressLookup: state.progressForPack,
-            onSelect: (g) => state.setSelectedLibraryPackId(g.packId),
+            onSelect: (g) {
+              state.setSelectedLibraryPackId(g.packId);
+              _openTracklistSheet(context, state, g);
+            },
             onPlay: (g) => _playGroup(state, g),
           ),
           const SizedBox(height: 20),
@@ -670,7 +709,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
             selectedPackId: heroGroup?.packId ?? '',
             showProgressBar: false,
             progressLookup: state.progressForPack,
-            onSelect: (g) => state.setSelectedLibraryPackId(g.packId),
+            onSelect: (g) {
+              state.setSelectedLibraryPackId(g.packId);
+              _openTracklistSheet(context, state, g);
+            },
             onPlay: (g) => _playGroup(state, g),
           ),
           const SizedBox(height: 16),
@@ -1004,6 +1046,7 @@ class _CinemaRailSection extends StatelessWidget {
                 child: SizedBox(
                   width: 156,
                   child: HoverLiftCard(
+                    key: Key('library_card_${title}_${grp.packId}'),
                     selected: isSelected,
                     borderRadius: 10,
                     backgroundColor: KaarbitTheme.card,
@@ -1024,19 +1067,24 @@ class _CinemaRailSection extends StatelessWidget {
                               Positioned(
                                 right: 6,
                                 bottom: 6,
-                                child: InkWell(
-                                  onTap: () => onPlay(grp),
-                                  child: Container(
-                                    width: 30,
-                                    height: 30,
-                                    decoration: const BoxDecoration(
-                                      color: KaarbitTheme.textPrimary,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      size: 18,
-                                      color: KaarbitTheme.textOnAccent,
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: InkWell(
+                                    key: Key('library_play_btn_${grp.packId}'),
+                                    customBorder: const CircleBorder(),
+                                    onTap: () => onPlay(grp),
+                                    child: Container(
+                                      width: 30,
+                                      height: 30,
+                                      decoration: const BoxDecoration(
+                                        color: KaarbitTheme.textPrimary,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: const Icon(
+                                        Icons.play_arrow_rounded,
+                                        size: 18,
+                                        color: KaarbitTheme.textOnAccent,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1152,6 +1200,7 @@ class _P2pTransferBanner extends StatelessWidget {
               ),
               if (!progress.active)
                 TextButton(
+                  key: const Key('dismiss_download_banner_btn'),
                   onPressed: onDismiss,
                   child: const Text('Dismiss'),
                 ),

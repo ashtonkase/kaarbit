@@ -425,7 +425,7 @@ Router::Router(
 
 void Router::apply_cors_headers(HttpResponse& res) const {
     res.set(http::field::access_control_allow_origin, cors_origin_);
-    res.set(http::field::access_control_allow_methods, "GET, POST, OPTIONS");
+    res.set(http::field::access_control_allow_methods, "GET, POST, PUT, OPTIONS");
     res.set(http::field::access_control_allow_headers, "Content-Type, Authorization, X-Admin-Key, X-User-Id");
     if (cors_origin_ != "*") {
         res.set(http::field::vary, "Origin");
@@ -602,6 +602,16 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
     if (path.starts_with("/packs/")) {
         const std::string_view rest = path.substr(std::string_view("/packs/").size());
         const std::size_t slash = rest.find('/');
+        if (slash == std::string_view::npos && !rest.empty() && rest != "publish") {
+            if (method == http::verb::put) {
+                co_return co_await handle_update_pack(req, rest);
+            }
+            co_return make_error_response(
+                http::status::method_not_allowed,
+                req,
+                "method_not_allowed",
+                "HTTP method is not supported for this route");
+        }
         if (slash != std::string_view::npos) {
             const std::string_view pack_id = rest.substr(0, slash);
             const std::string_view action = rest.substr(slash + 1U);
@@ -2065,7 +2075,11 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
     const std::string seller_id_copy = payload.seller_id;
     const std::string title_copy = payload.title;
     const std::string artist_copy = payload.artist;
+    const std::string description_copy = payload.description;
+    const std::string preview_track_copy = payload.preview_track_rel_path;
     const std::string cover_art_copy = payload.cover_art_b64;
+    const std::string trailer_title_copy = payload.trailer_title;
+    const bool has_inline_trailer_copy = payload.has_inline_trailer;
     const std::int64_t price_cents_copy = payload.price_cents;
     const std::string file_name_copy = payload.file_name;
     const std::uint32_t file_count_copy = payload.file_count > 0U
@@ -2120,6 +2134,32 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             const std::string effective_store = !live_store->store_id.empty()
                 ? live_store->store_id
                 : effective_seller;
+            if (!result.is_trailer && has_inline_trailer_copy && !result.trailer_pack_id.empty()) {
+                const std::string tr_title = trailer_title_copy.empty()
+                    ? (title_copy + (result.media_type == "MOVIE" ? " (Trailer)" : " (30s Preview)"))
+                    : trailer_title_copy;
+                presence_->announce_pack(
+                    result.trailer_pack_id,
+                    effective_peer,
+                    "seller",
+                    OnlinePackInfo{
+                        .pack_id = result.trailer_pack_id,
+                        .seller_id = effective_seller,
+                        .title = tr_title,
+                        .artist = artist_copy,
+                        .media_type = result.media_type,
+                        .is_trailer = true,
+                        .cover_art_b64 = cover_art_copy,
+                        .price_cents = 0,
+                        .file_name = preview_track_copy.empty() ? file_name_copy : preview_track_copy,
+                        .file_count = 1U,
+                        .tags = result.tags,
+                        .announced_at_unix = now_unix,
+                        .seeder_online = true,
+                    },
+                    effective_seller,
+                    effective_store);
+            }
             presence_->announce_pack(
                 result.pack_id,
                 effective_peer,
@@ -2134,6 +2174,8 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
                     .trailer_pack_id = result.trailer_pack_id,
                     .cover_art_b64 = cover_art_copy,
                     .price_cents = price_cents_copy,
+                    .description = description_copy,
+                    .preview_track_rel_path = preview_track_copy,
                     .file_name = file_name_copy,
                     .file_count = file_count_copy,
                     .track_names = std::move(track_names_copy),
@@ -2161,6 +2203,199 @@ asio::awaitable<HttpResponse> Router::handle_publish_pack(const HttpRequest& req
             .series_id = result.series_id,
             .episode_number = result.episode_number,
             .notifications_sent = result.notifications_sent,
+        });
+}
+
+asio::awaitable<HttpResponse> Router::handle_update_pack(
+    const HttpRequest& req,
+    std::string_view pack_id_sv) {
+    UpdatePackRequest payload{};
+    const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(payload, req.body());
+    if (parse_err) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_json",
+            "Malformed PUT /packs/:id JSON body");
+    }
+
+    const std::string pack_id = url_decode(pack_id_sv);
+    const std::string body_uid = !payload.seller_id.empty() ? payload.seller_id : payload.user_id;
+    const std::string seller_id = extract_request_user_id(req, body_uid);
+    if (seller_id.empty()) {
+        co_return make_error_response(
+            http::status::unauthorized,
+            req,
+            "unauthorized",
+            "Authentication required (provide seller_id, X-User-Id, or Authorization Bearer)");
+    }
+    if (!is_valid_uuid(seller_id) || !is_valid_uuid(pack_id)) {
+        co_return make_error_response(
+            http::status::bad_request,
+            req,
+            "invalid_input",
+            "seller_id and pack_id must be valid UUIDs");
+    }
+
+    if (ban_cache_) {
+        std::string reason;
+        if (ban_cache_->is_user_banned(seller_id, &reason)) {
+            co_return make_error_response(
+                http::status::forbidden,
+                req,
+                "user_banned",
+                reason.empty() ? "Seller account is banned" : reason);
+        }
+    }
+
+    const auto existing_owner = co_await ledger_db_.get_pack_seller_id(pack_id);
+    if (existing_owner && !existing_owner->empty() && *existing_owner != seller_id) {
+        co_return make_error_response(
+            http::status::forbidden,
+            req,
+            "forbidden",
+            "Only the pack creator can update this pack");
+    }
+
+    const std::string title_copy = payload.title;
+    const std::string artist_copy = payload.artist;
+    const std::string description_copy = payload.description;
+    const std::string preview_track_copy = payload.preview_track_rel_path;
+    const std::string cover_art_copy = payload.cover_art_b64;
+    const std::string trailer_title_copy = payload.trailer_title;
+    const std::string old_trailer_copy = payload.old_trailer_pack_id;
+    const bool has_inline_trailer_copy = payload.has_inline_trailer;
+    const std::int64_t price_cents_copy = payload.price_cents;
+    const std::string file_name_copy = payload.file_name;
+    const std::uint32_t file_count_copy = payload.file_count > 0U
+        ? payload.file_count
+        : (!payload.track_names.empty() ? static_cast<std::uint32_t>(payload.track_names.size()) : 1U);
+    std::vector<std::string> track_names_copy = std::move(payload.track_names);
+
+    const auto result = co_await ledger_db_.publish_pack_listing(PublishPackInput{
+        .pack_id = pack_id,
+        .seller_id = seller_id,
+        .title = std::move(payload.title),
+        .artist = std::move(payload.artist),
+        .media_type = std::move(payload.media_type),
+        .is_trailer = false,
+        .trailer_pack_id = std::move(payload.trailer_pack_id),
+        .price_cents = payload.price_cents,
+        .cover_art_b64 = std::move(payload.cover_art_b64),
+        .has_inline_trailer = has_inline_trailer_copy,
+        .trailer_title = trailer_title_copy,
+        .tags = std::move(payload.tags),
+        .series_id = std::move(payload.series_id),
+        .episode_number = payload.episode_number,
+    });
+
+    if (result.status == LedgerStatus::InvalidInput) {
+        std::string_view code = "invalid_input";
+        if (result.error_message.find("require a trailer") != std::string::npos) {
+            code = "trailer_required";
+        } else if (result.error_message.find("tag") != std::string::npos) {
+            code = "tags_required";
+        }
+        co_return make_error_response(
+            http::status::bad_request, req, code, result.error_message);
+    }
+    if (result.status != LedgerStatus::Ok) {
+        co_return make_error_response(
+            http::status::internal_server_error, req, "ledger_error", result.error_message);
+    }
+
+    bool store_still_open = false;
+    if (presence_) {
+        if (const auto live_store = presence_->resolve_live_store_identity(seller_id)) {
+            store_still_open = true;
+            const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const std::string effective_peer = !live_store->peer_id.empty()
+                ? live_store->peer_id
+                : seller_id;
+            const std::string effective_seller = !live_store->seller_id.empty()
+                ? live_store->seller_id
+                : seller_id;
+            const std::string effective_store = !live_store->store_id.empty()
+                ? live_store->store_id
+                : effective_seller;
+
+            if (!old_trailer_copy.empty() && old_trailer_copy != result.trailer_pack_id) {
+                presence_->unannounce_pack(old_trailer_copy, effective_peer, "seller");
+            }
+            if (!result.trailer_pack_id.empty() && has_inline_trailer_copy) {
+                const std::string tr_title = trailer_title_copy.empty()
+                    ? (title_copy + (result.media_type == "MOVIE" ? " (Trailer)" : " (30s Preview)"))
+                    : trailer_title_copy;
+                presence_->announce_pack(
+                    result.trailer_pack_id,
+                    effective_peer,
+                    "seller",
+                    OnlinePackInfo{
+                        .pack_id = result.trailer_pack_id,
+                        .seller_id = effective_seller,
+                        .title = tr_title,
+                        .artist = artist_copy,
+                        .media_type = result.media_type,
+                        .is_trailer = true,
+                        .cover_art_b64 = cover_art_copy,
+                        .price_cents = 0,
+                        .file_name = preview_track_copy.empty() ? file_name_copy : preview_track_copy,
+                        .file_count = 1U,
+                        .tags = result.tags,
+                        .announced_at_unix = now_unix,
+                        .seeder_online = true,
+                    },
+                    effective_seller,
+                    effective_store,
+                    true);
+            }
+            presence_->announce_pack(
+                result.pack_id,
+                effective_peer,
+                "seller",
+                OnlinePackInfo{
+                    .pack_id = result.pack_id,
+                    .seller_id = effective_seller,
+                    .title = title_copy,
+                    .artist = artist_copy,
+                    .media_type = result.media_type,
+                    .is_trailer = false,
+                    .trailer_pack_id = result.trailer_pack_id,
+                    .cover_art_b64 = cover_art_copy,
+                    .price_cents = price_cents_copy,
+                    .description = description_copy,
+                    .preview_track_rel_path = preview_track_copy,
+                    .file_name = file_name_copy,
+                    .file_count = file_count_copy,
+                    .track_names = std::move(track_names_copy),
+                    .tags = result.tags,
+                    .announced_at_unix = now_unix,
+                    .seeder_online = true,
+                    .series_id = result.series_id,
+                    .episode_number = result.episode_number,
+                },
+                effective_seller,
+                effective_store,
+                true);
+        }
+    }
+
+    co_return make_json_response(
+        http::status::ok,
+        req,
+        UpdatePackResponse{
+            .status = "updated",
+            .pack_id = result.pack_id,
+            .title = title_copy,
+            .artist = artist_copy,
+            .media_type = result.media_type,
+            .price_cents = price_cents_copy,
+            .description = description_copy,
+            .trailer_pack_id = result.trailer_pack_id,
+            .preview_track_rel_path = preview_track_copy,
+            .tags = result.tags,
+            .store_open = store_still_open,
         });
 }
 

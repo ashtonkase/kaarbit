@@ -37,6 +37,8 @@ struct OnlinePackInfo {
     std::string trailer_pack_id;
     std::string cover_art_b64;
     std::int64_t price_cents{1000};
+    std::string description;
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
@@ -118,6 +120,8 @@ struct PackSeederInfo {
     std::string trailer_pack_id;
     std::string cover_art_b64;
     std::int64_t price_cents{1000};
+    std::string description;
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
@@ -208,7 +212,8 @@ public:
         const std::string& role,
         const OnlinePackInfo& metadata = {},
         const std::string& seller_id = {},
-        const std::string& store_id = {});
+        const std::string& store_id = {},
+        bool is_update = false);
     void unannounce_pack(const std::string& pack_id, const std::string& peer_id, const std::string& role);
     void remove_peer_announcements(const std::string& peer_id, const std::string& role_filter = {});
     std::optional<PackSeederInfo> find_seeder(const std::string& pack_id, const std::string& preferred_seller_id);

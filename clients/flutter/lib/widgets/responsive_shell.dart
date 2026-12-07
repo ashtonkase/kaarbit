@@ -126,10 +126,10 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: Image.asset(
-                'assets/kaarbit-icon.png',
+                'assets/kaarbit_icon_neon.png',
                 width: 28,
                 height: 28,
-                fit: BoxFit.cover,
+                fit: BoxFit.contain,
               ),
             ),
             const SizedBox(width: 6),
@@ -281,7 +281,7 @@ class _KaarbitSidebar extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Image.asset(
-                'assets/kaarbit-icon.png',
+                'assets/kaarbit_icon_neon.png',
                 width: 92,
                 height: 92,
                 fit: BoxFit.contain,

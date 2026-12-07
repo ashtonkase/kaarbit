@@ -14,6 +14,8 @@ class PackItem {
     this.sellerRatingCount = 0,
     this.sellerVerifiedSalesCount = 0,
     this.priceCents = 0,
+    this.description = '',
+    this.previewTrackRelPath = '',
     this.coverArtB64 = '',
     this.coverUrl = '',
     this.tags = const <String>[],
@@ -52,6 +54,8 @@ class PackItem {
   final int sellerRatingCount;
   final int sellerVerifiedSalesCount;
   final int priceCents;
+  final String description;
+  final String previewTrackRelPath;
   final String coverArtB64;
   final String coverUrl;
   final List<String> tags;
@@ -107,6 +111,8 @@ class PackItem {
       sellerRatingCount: _readInt(json['seller_rating_count']),
       sellerVerifiedSalesCount: _readInt(json['seller_verified_sales_count']),
       priceCents: _readInt(packMap['price_cents']),
+      description: _readString(packMap['description']),
+      previewTrackRelPath: _readString(packMap['preview_track_rel_path']),
       coverArtB64: _readString(packMap['cover_art_b64']),
       coverUrl: _readString(packMap['cover_url']),
       tags: _readStringList(packMap['tags']),
@@ -142,6 +148,8 @@ class PackItem {
       artist: _readString(json['artist'], fallback: 'Unknown Creator'),
       mediaType: _readString(json['media_type'], fallback: 'MUSIC'),
       priceCents: _readInt(json['price_cents']),
+      description: _readString(json['description']),
+      previewTrackRelPath: _readString(json['preview_track_rel_path']),
       coverArtB64: _readString(json['cover_art_b64']),
       coverUrl: _readString(json['cover_url']),
       tags: _readStringList(json['tags']),

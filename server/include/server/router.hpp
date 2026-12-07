@@ -236,15 +236,54 @@ struct PublishPackRequest {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::int64_t price_cents{1000};
+    std::string description;
     std::string cover_art_b64;
     bool has_inline_trailer{false};
     std::string trailer_title;
     std::vector<std::string> tags;
     std::string series_id;
     std::int32_t episode_number{0};
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
+};
+
+struct UpdatePackRequest {
+    std::string pack_id;
+    std::string seller_id;
+    std::string user_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    std::int64_t price_cents{1000};
+    std::string description;
+    std::string cover_art_b64;
+    std::vector<std::string> tags;
+    std::string trailer_pack_id;
+    std::string old_trailer_pack_id;
+    bool has_inline_trailer{false};
+    std::string trailer_title;
+    std::string preview_track_rel_path;
+    std::string series_id;
+    std::int32_t episode_number{0};
+    std::string file_name;
+    std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
+};
+
+struct UpdatePackResponse {
+    std::string status{"updated"};
+    std::string pack_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    std::int64_t price_cents{0};
+    std::string description;
+    std::string trailer_pack_id;
+    std::string preview_track_rel_path;
+    std::vector<std::string> tags;
+    bool store_open{false};
 };
 
 struct PublishPackResponse {
@@ -512,6 +551,9 @@ private:
     boost::asio::awaitable<HttpResponse> handle_seller_sales(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_buyer_invoices(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_publish_pack(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_update_pack(
+        const HttpRequest& req,
+        std::string_view pack_id);
     boost::asio::awaitable<HttpResponse> handle_trailer_pull(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_create_rating(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_create_report(const HttpRequest& req);

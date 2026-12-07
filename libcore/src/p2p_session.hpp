@@ -73,6 +73,8 @@ public:
         std::string trailer_pack_id;
         std::string cover_art_b64;
         std::int64_t price_cents{1000};
+        std::string description;
+        std::string preview_track_rel_path;
         std::uint32_t file_count{1};
         std::vector<std::filesystem::path> media_files;
         std::vector<std::string> media_rel_paths;

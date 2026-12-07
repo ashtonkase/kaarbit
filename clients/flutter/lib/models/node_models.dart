@@ -2,6 +2,7 @@ import 'mounted_pack.dart';
 
 class PullProgress {
   const PullProgress({
+    this.jobId = 0,
     this.active = false,
     this.packId = '',
     this.packTitle = '',
@@ -15,6 +16,7 @@ class PullProgress {
     this.failed = false,
   });
 
+  final int jobId;
   final bool active;
   final String packId;
   final String packTitle;
@@ -40,7 +42,13 @@ class PullProgress {
     return '${speedKbps.toStringAsFixed(1)} KB/s';
   }
 
+  String get dismissKey {
+    if (jobId > 0) return 'job:$jobId';
+    return '$packId|$statusCode|$finalPath|$chunksDone|$chunksTotal|$succeeded|$failed';
+  }
+
   PullProgress copyWith({
+    int? jobId,
     bool? active,
     String? packId,
     String? packTitle,
@@ -54,6 +62,7 @@ class PullProgress {
     bool? failed,
   }) {
     return PullProgress(
+      jobId: jobId ?? this.jobId,
       active: active ?? this.active,
       packId: packId ?? this.packId,
       packTitle: packTitle ?? this.packTitle,
@@ -73,6 +82,7 @@ class PullProgress {
     String packTitle = '',
   }) {
     return PullProgress(
+      jobId: (json['job_id'] as num?)?.toInt() ?? 0,
       active: json['active'] == true,
       packId: (json['pack_id'] as String?) ?? '',
       packTitle: packTitle,

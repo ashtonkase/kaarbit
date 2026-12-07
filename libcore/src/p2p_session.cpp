@@ -70,6 +70,8 @@ struct WsOutboundAnnouncePack {
     std::string trailer_pack_id;
     std::string cover_art_b64;
     std::int64_t price_cents{1000};
+    std::string description;
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
@@ -97,6 +99,7 @@ struct PackManifestJson {
     std::string store_icon_b64;
     std::int64_t price_cents{1000};
     std::string description;
+    std::string preview_track_rel_path;
     std::vector<std::string> tags;
 };
 
@@ -650,8 +653,18 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                 NodeEngine::RelayCachedPack relay_pack{};
                 std::string err;
 
+                auto ids_match_ci_local = [](std::string_view a, std::string_view b) {
+                    if (a.empty() || a.size() != b.size()) return false;
+                    for (std::size_t i = 0; i < a.size(); ++i) {
+                        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                            std::tolower(static_cast<unsigned char>(b[i]))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
                 if (eng->lookup_seller_pack(tok.pack_id, seller_pack) &&
-                    tok.seller_id == eng->peer_id()) {
+                    ids_match_ci_local(tok.seller_id, eng->peer_id())) {
                     serving_as_relay = false;
                     relay_max_kbps = 0;
 
@@ -1433,7 +1446,7 @@ void NodeEngine::handle_ws_message(const std::string& raw_text) {
     if (msg.type == "purchase_confirmed" || msg.type == "download_completed" ||
         msg.type == "admin_message" || msg.type == "wallet_credited" ||
         msg.type == "store_updated" || msg.type == "pack_mounted" ||
-        msg.type == "pack_unmounted") {
+        msg.type == "pack_updated" || msg.type == "pack_unmounted") {
         CoreEventCb cb = nullptr;
         void* ud = nullptr;
         {
@@ -1661,6 +1674,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
     std::string manifest_store_name;
     std::string manifest_store_icon_b64;
     std::int64_t price_cents = 1000;
+    std::string description;
+    std::string preview_track_rel_path;
     std::vector<std::string> tags;
 
     {
@@ -1695,6 +1710,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
                     } else if (pm.price_cents > 0) {
                         price_cents = pm.price_cents;
                     }
+                    description = pm.description;
+                    preview_track_rel_path = pm.preview_track_rel_path;
                     tags = pm.tags;
                 }
             }
@@ -1763,6 +1780,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .trailer_pack_id = trailer_pack_id,
             .cover_art_b64 = cover_art_b64,
             .price_cents = price_cents,
+            .description = description,
+            .preview_track_rel_path = preview_track_rel_path,
             .file_count = file_count,
             .media_files = std::move(media_files),
             .media_rel_paths = std::move(media_rel_paths),
@@ -1799,6 +1818,8 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .trailer_pack_id = trailer_pack_id,
             .cover_art_b64 = cover_art_b64,
             .price_cents = price_cents,
+            .description = description,
+            .preview_track_rel_path = preview_track_rel_path,
             .file_name = file_name,
             .file_count = file_count,
             .track_names = std::move(announced_tracks),
@@ -1920,6 +1941,8 @@ void NodeEngine::announce_all_seller_packs() {
             .trailer_pack_id = p.trailer_pack_id,
             .cover_art_b64 = p.cover_art_b64,
             .price_cents = p.price_cents,
+            .description = p.description,
+            .preview_track_rel_path = p.preview_track_rel_path,
             .file_name = p.file_name,
             .file_count = p.file_count > 0U ? p.file_count : 1U,
             .track_names = std::move(tracks),

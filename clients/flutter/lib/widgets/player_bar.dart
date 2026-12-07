@@ -419,8 +419,10 @@ Future<void> showEqualizerDialog(
                           entry.key,
                           style: TextStyle(
                             fontSize: 12,
+                            fontWeight:
+                                active ? FontWeight.w800 : FontWeight.w600,
                             color: active
-                                ? KaarbitTheme.textPrimary
+                                ? KaarbitTheme.textOnAccent
                                 : KaarbitTheme.textMuted,
                           ),
                         ),
@@ -428,9 +430,7 @@ Future<void> showEqualizerDialog(
                         showCheckmark: false,
                         backgroundColor: KaarbitTheme.chipUnselected,
                         selectedColor: KaarbitTheme.chipSelected,
-                        side: active
-                            ? const BorderSide(color: KaarbitTheme.activeBorder)
-                            : BorderSide.none,
+                        side: BorderSide.none,
                         onSelected: (_) {
                           controller.setEqualizer(
                             EqualizerSettings(

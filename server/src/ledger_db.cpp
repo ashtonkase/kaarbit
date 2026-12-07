@@ -2161,6 +2161,28 @@ asio::awaitable<PublishPackResult> LedgerDb::publish_pack_listing(PublishPackInp
     co_return out;
 }
 
+asio::awaitable<std::optional<std::string>> LedgerDb::get_pack_seller_id(std::string pack_id) {
+    if (!is_valid_uuid(pack_id)) {
+        co_return std::nullopt;
+    }
+    auto conn = co_await acquire_connection();
+    if (!conn) {
+        co_return std::nullopt;
+    }
+    auto res = co_await conn->async_exec_params(
+        "SELECT seller_id::text FROM pack_listings WHERE pack_id = $1::uuid",
+        {PgParam::text(pack_id)});
+    release_connection(std::move(conn));
+    if (!res.ok || PQntuples(res.result.get()) == 0) {
+        co_return std::nullopt;
+    }
+    const char* val = PQgetvalue(res.result.get(), 0, 0);
+    if (val == nullptr || *val == '\0') {
+        co_return std::nullopt;
+    }
+    co_return std::string(val);
+}
+
 asio::awaitable<TrailerPullResult> LedgerDb::pull_trailer(
     std::string buyer_user_id,
     std::string seller_user_id,

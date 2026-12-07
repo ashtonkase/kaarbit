@@ -515,6 +515,7 @@ public:
         std::string fx_rate_ngn);
 
     boost::asio::awaitable<PublishPackResult> publish_pack_listing(PublishPackInput input);
+    boost::asio::awaitable<std::optional<std::string>> get_pack_seller_id(std::string pack_id);
 
     boost::asio::awaitable<TrailerPullResult> pull_trailer(
         std::string buyer_user_id,

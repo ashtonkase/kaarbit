@@ -165,10 +165,10 @@ class _AccountScreenState extends State<AccountScreen> {
                           ClipRRect(
                             borderRadius: BorderRadius.circular(12),
                             child: Image.asset(
-                              'assets/kaarbit-icon.png',
+                              'assets/kaarbit_icon_neon.png',
                               width: 52,
                               height: 52,
-                              fit: BoxFit.cover,
+                              fit: BoxFit.contain,
                             ),
                           ),
                           const SizedBox(width: 14),

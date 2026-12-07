@@ -58,6 +58,8 @@ struct MountedPackDto {
     std::int64_t price_cents{0};
     std::string folder_path;
     std::string trailer_pack_id;
+    std::string description;
+    std::string preview_track_rel_path;
     std::string cover_art_b64;
     std::vector<std::string> tags;
     std::string series_id;
@@ -121,6 +123,26 @@ struct MountPackResponseDto {
     bool ok{true};
     MountedPackDto mounted_pack{};
     std::size_t mounted_packs_count{0};
+};
+
+struct UpdatePackRequestDto {
+    std::string pack_id;
+    std::optional<std::string> title;
+    std::optional<std::string> artist;
+    std::optional<std::int64_t> price_cents;
+    std::optional<std::string> description;
+    std::optional<std::string> trailer_file_path;
+    std::optional<std::string> cover_art_path;
+    std::optional<std::string> cover_art_b64;
+    std::optional<std::vector<std::string>> tags;
+    std::optional<std::string> preview_track_rel_path;
+    std::optional<std::string> series_id;
+    std::optional<std::int32_t> episode_number;
+};
+
+struct DismissDownloadResponseDto {
+    bool ok{true};
+    std::string pack_id;
 };
 
 struct UnmountPackRequestDto {
@@ -510,6 +532,8 @@ bool NodeBridgeServer::start(std::string& out_error) {
                             .price_cents = mp.price_cents,
                             .folder_path = mp.folder_path.string(),
                             .trailer_pack_id = mp.trailer_pack_id,
+                            .description = mp.description,
+                            .preview_track_rel_path = mp.preview_track_rel_path,
                             .cover_art_b64 = mp.cover_art_b64,
                             .tags = mp.tags,
                             .series_id = mp.series_id,
@@ -679,6 +703,8 @@ bool NodeBridgeServer::start(std::string& out_error) {
                                         .price_cents = mp.price_cents,
                                         .folder_path = mp.folder_path.string(),
                                         .trailer_pack_id = mp.trailer_pack_id,
+                                        .description = mp.description,
+                                        .preview_track_rel_path = mp.preview_track_rel_path,
                                         .cover_art_b64 = mp.cover_art_b64,
                                         .tags = mp.tags,
                                         .series_id = mp.series_id,
@@ -699,6 +725,103 @@ bool NodeBridgeServer::start(std::string& out_error) {
                                 false);
                         }
                     }
+                } else if ((req.method() == http::verb::put && path.starts_with("/node/packs/") &&
+                            path.size() > std::string_view("/node/packs/").size()) ||
+                           (req.method() == http::verb::post && path == "/node/packs/update")) {
+                    UpdatePackRequestDto body{};
+                    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(body, req.body())) {
+                        res = make_json_response(
+                            http::status::bad_request,
+                            to_json(ErrorDto{.ok = false, .error = "invalid_json"}),
+                            req.version(),
+                            false);
+                    } else {
+                        std::string effective_pack_id = body.pack_id;
+                        if (req.method() == http::verb::put) {
+                            const std::string_view suffix = path.substr(std::string_view("/node/packs/").size());
+                            if (!suffix.empty() && suffix.find('/') == std::string_view::npos) {
+                                effective_pack_id = std::string(suffix);
+                            }
+                        }
+                        desktop::SellerUpdatePackRequest ureq{
+                            .pack_id = effective_pack_id,
+                            .title = body.title,
+                            .artist = body.artist,
+                            .price_cents = body.price_cents,
+                            .description = body.description,
+                            .cover_art_path = body.cover_art_path.has_value()
+                                ? std::optional<std::filesystem::path>(std::filesystem::path(*body.cover_art_path))
+                                : std::nullopt,
+                            .cover_art_b64 = body.cover_art_b64,
+                            .tags = body.tags,
+                            .preview_track_rel_path = body.preview_track_rel_path,
+                            .trailer_file_path = body.trailer_file_path.has_value()
+                                ? std::optional<std::filesystem::path>(std::filesystem::path(*body.trailer_file_path))
+                                : std::nullopt,
+                            .series_id = body.series_id,
+                            .episode_number = body.episode_number,
+                        };
+                        std::string err;
+                        if (!controller_.seller_update_pack(ureq, err)) {
+                            res = make_json_response(
+                                http::status::bad_request,
+                                to_json(ErrorDto{.ok = false, .error = err}),
+                                req.version(),
+                                false);
+                        } else {
+                            const auto mounted = controller_.mounted_packs();
+                            MountedPackDto mounted_dto{};
+                            for (const auto& mp : mounted) {
+                                if (mp.pack_id == effective_pack_id) {
+                                    mounted_dto = MountedPackDto{
+                                        .pack_id = mp.pack_id,
+                                        .title = mp.title,
+                                        .artist = mp.artist,
+                                        .media_type = mp.media_type,
+                                        .price_cents = mp.price_cents,
+                                        .folder_path = mp.folder_path.string(),
+                                        .trailer_pack_id = mp.trailer_pack_id,
+                                        .description = mp.description,
+                                        .preview_track_rel_path = mp.preview_track_rel_path,
+                                        .cover_art_b64 = mp.cover_art_b64,
+                                        .tags = mp.tags,
+                                        .series_id = mp.series_id,
+                                        .episode_number = mp.episode_number,
+                                        .media_files = mp.media_files,
+                                    };
+                                    break;
+                                }
+                            }
+                            res = make_json_response(
+                                http::status::ok,
+                                to_json(MountPackResponseDto{
+                                    .ok = true,
+                                    .mounted_pack = std::move(mounted_dto),
+                                    .mounted_packs_count = mounted.size(),
+                                }),
+                                req.version(),
+                                false);
+                        }
+                    }
+                } else if (req.method() == http::verb::post &&
+                           (path == "/node/downloads/dismiss" ||
+                            (path.starts_with("/node/downloads/") && path.ends_with("/dismiss")))) {
+                    std::string pack_id;
+                    if (path != "/node/downloads/dismiss") {
+                        const auto rest = path.substr(std::string_view("/node/downloads/").size());
+                        if (rest.size() > std::string_view("/dismiss").size()) {
+                            pack_id = std::string(rest.substr(0, rest.size() - std::string_view("/dismiss").size()));
+                        }
+                    }
+                    controller_.clear_pull_progress(pack_id);
+                    res = make_json_response(
+                        http::status::ok,
+                        to_json(DismissDownloadResponseDto{
+                            .ok = true,
+                            .pack_id = std::move(pack_id),
+                        }),
+                        req.version(),
+                        false);
                 } else if (req.method() == http::verb::post && path == "/node/packs/unmount") {
                     UnmountPackRequestDto body{};
                     if (glz::read<glz::opts{.error_on_unknown_keys = false}>(body, req.body())) {

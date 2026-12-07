@@ -80,8 +80,10 @@ class SeriesScreen extends StatelessWidget {
                           label: Text(
                             _filters[i],
                             style: TextStyle(
+                              fontWeight:
+                                  active ? FontWeight.w800 : FontWeight.w600,
                               color: active
-                                  ? KaarbitTheme.textPrimary
+                                  ? KaarbitTheme.textOnAccent
                                   : KaarbitTheme.textMuted,
                             ),
                           ),
@@ -89,11 +91,7 @@ class SeriesScreen extends StatelessWidget {
                           showCheckmark: false,
                           backgroundColor: KaarbitTheme.chipUnselected,
                           selectedColor: KaarbitTheme.chipSelected,
-                          side: active
-                              ? const BorderSide(
-                                  color: KaarbitTheme.activeBorder,
-                                )
-                              : BorderSide.none,
+                          side: BorderSide.none,
                           onSelected: (_) => appState.setSeriesFilterIdx(i),
                         );
                       }),

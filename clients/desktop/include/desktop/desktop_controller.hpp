@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -50,6 +51,21 @@ struct SellerMountPackRequest {
     std::string preview_track_rel_path;
     std::string series_id;
     std::int32_t episode_number{0};
+};
+
+struct SellerUpdatePackRequest {
+    std::string pack_id;
+    std::optional<std::string> title;
+    std::optional<std::string> artist;
+    std::optional<std::int64_t> price_cents;
+    std::optional<std::string> description;
+    std::optional<std::filesystem::path> cover_art_path;
+    std::optional<std::string> cover_art_b64;
+    std::optional<std::vector<std::string>> tags;
+    std::optional<std::string> preview_track_rel_path;
+    std::optional<std::filesystem::path> trailer_file_path;
+    std::optional<std::string> series_id;
+    std::optional<std::int32_t> episode_number;
 };
 
 class DesktopController {
@@ -98,6 +114,9 @@ public:
         std::string& out_error);
     bool seller_mount_pack(
         const SellerMountPackRequest& req,
+        std::string& out_error);
+    bool seller_update_pack(
+        const SellerUpdatePackRequest& req,
         std::string& out_error);
     bool seller_unmount_pack(
         const std::string& pack_id,
@@ -172,6 +191,7 @@ public:
         std::string& out_error,
         const std::string& pack_title = {});
     bool wait_for_pull_completion(std::chrono::milliseconds timeout);
+    void clear_pull_progress(const std::string& pack_id = {});
 
     bool refresh_sales_and_invoices_now(std::string& out_error);
     SellerSalesApiResponse seller_sales() const;
@@ -312,6 +332,7 @@ private:
 
     mutable std::mutex pull_mu_;
     std::condition_variable pull_cv_;
+    std::atomic<std::uint64_t> next_pull_job_id_{1};
     PullProgressState pull_progress_{};
     std::chrono::steady_clock::time_point pull_started_at_{};
     std::thread pull_thread_;

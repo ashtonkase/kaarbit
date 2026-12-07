@@ -758,10 +758,158 @@ class _EditorialHeroShowcase extends StatelessWidget {
         final isWide = constraints.maxWidth >= 680;
         final isCompactEmpty = featPack == null && featSeries == null;
 
+        final textBlock = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Text(
+              badge,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: KaarbitTheme.editorialKicker(
+                fontSize: 10.5,
+                color: KaarbitTheme.textOnAccent,
+                letterSpacing: 1.6,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              headline,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: KaarbitTheme.editorialDisplay(
+                fontSize: isCompactEmpty ? 25 : (isWide ? 30 : 24),
+                letterSpacing: -1.2,
+                height: 0.96,
+                color: KaarbitTheme.textOnAccent,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (featPack != null)
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: <Widget>[
+                  ElevatedButton.icon(
+                    onPressed: () => onInspectPack(featPack),
+                    style: KaarbitTheme.darkOnCreamStyle(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                    ),
+                    icon: const Icon(
+                      Icons.play_arrow_rounded,
+                      size: 16,
+                    ),
+                    label: const Text('PREVIEW & INSPECT'),
+                  ),
+                  if (featStore != null)
+                    OutlinedButton.icon(
+                      onPressed: () => onVisitStore(featStore),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: KaarbitTheme.textOnAccent,
+                        side: const BorderSide(
+                          color: KaarbitTheme.textOnAccent,
+                        ),
+                      ),
+                      icon: const Icon(
+                        Icons.storefront_rounded,
+                        size: 15,
+                      ),
+                      label: Text(l10n.heroVisitStore),
+                    ),
+                ],
+              )
+            else if (featSeries != null)
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: <Widget>[
+                  ElevatedButton(
+                    onPressed: () => appState.toggleSeriesFollow(featSeries),
+                    style: KaarbitTheme.darkOnCreamStyle(),
+                    child: Text(
+                      featSeries.isFollowing
+                          ? l10n.followingSeries
+                          : l10n.followSeries,
+                    ),
+                  ),
+                ],
+              )
+            else
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: <Widget>[
+                  if (featStore != null)
+                    ElevatedButton.icon(
+                      onPressed: () => onVisitStore(featStore),
+                      style: KaarbitTheme.darkOnCreamStyle(),
+                      icon: const Icon(
+                        Icons.storefront_rounded,
+                        size: 16,
+                      ),
+                      label: Text(l10n.heroVisitStore),
+                    ),
+                  ElevatedButton.icon(
+                    onPressed: () => appState.setTab(NavTab.publishPack),
+                    style: KaarbitTheme.darkOnCreamStyle(),
+                    icon: const Icon(
+                      Icons.cloud_upload_rounded,
+                      size: 16,
+                    ),
+                    label: Text(l10n.navPublishPack),
+                  ),
+                ],
+              ),
+          ],
+        );
+
+        final Widget artworkPanel = featPack != null
+            ? Hero(
+                tag: 'featured-pack-cover-${featPack.packId}',
+                child: CoverArtwork(
+                  coverArtB64: featPack.coverArtB64,
+                  coverUrl: featPack.coverUrl,
+                  aspectRatio: null,
+                  borderRadius: 0,
+                  isVideo: featPack.isVideo,
+                ),
+              )
+            : (featSeries != null
+                ? CoverArtwork(
+                    coverUrl: featSeries.coverUrl,
+                    aspectRatio: null,
+                    borderRadius: 0,
+                    isVideo: featSeries.isVideo,
+                  )
+                : const CoverArtwork(
+                    aspectRatio: null,
+                    borderRadius: 0,
+                  ));
+
+        if (!isWide) {
+          return Container(
+            constraints: BoxConstraints(minHeight: isCompactEmpty ? 156 : 196),
+            decoration: BoxDecoration(
+              color: KaarbitTheme.textPrimary,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: KaarbitTheme.editorialBorder,
+                width: 1.5,
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+            child: textBlock,
+          );
+        }
+
         return Container(
-          constraints: BoxConstraints(minHeight: isCompactEmpty ? 156 : 196),
+          height: isCompactEmpty ? 232 : 248,
           decoration: BoxDecoration(
-            color: KaarbitTheme.surface,
+            color: const Color(0xFF15181C),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: KaarbitTheme.editorialBorder,
@@ -769,172 +917,36 @@ class _EditorialHeroShowcase extends StatelessWidget {
             ),
           ),
           clipBehavior: Clip.antiAlias,
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Expanded(
-                  flex: isWide ? 6 : 10,
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              // Right-side dark artwork panel (~64% width, expanding leftward up to the slanted divider)
+              Align(
+                alignment: Alignment.centerRight,
+                child: FractionallySizedBox(
+                  key: const Key('discover_hero_artwork_panel'),
+                  widthFactor: 0.64,
+                  heightFactor: 1.0,
+                  child: artworkPanel,
+                ),
+              ),
+              // Left-side Warm Mayonnaise slanted editorial block
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FractionallySizedBox(
+                  widthFactor: 0.42,
+                  heightFactor: 1.0,
                   child: ClipPath(
-                    clipper: isWide ? const _SlantedRightEdgeClipper() : null,
+                    clipper: const _SlantedRightEdgeClipper(),
                     child: Container(
                       color: KaarbitTheme.textPrimary,
-                      padding: EdgeInsets.fromLTRB(
-                        24,
-                        20,
-                        isWide ? 44 : 24,
-                        20,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            badge,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KaarbitTheme.editorialKicker(
-                              fontSize: 10.5,
-                              color: KaarbitTheme.textOnAccent,
-                              letterSpacing: 1.6,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            headline,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: KaarbitTheme.editorialDisplay(
-                              fontSize: isCompactEmpty
-                                  ? 28
-                                  : (isWide ? 36 : 26),
-                              letterSpacing: -1.4,
-                              height: 0.94,
-                              color: KaarbitTheme.textOnAccent,
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          if (featPack != null)
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                ElevatedButton.icon(
-                                  onPressed: () => onInspectPack(featPack),
-                                  style: KaarbitTheme.darkOnCreamStyle(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 10,
-                                    ),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.play_arrow_rounded,
-                                    size: 16,
-                                  ),
-                                  label: const Text('PREVIEW & INSPECT'),
-                                ),
-                                if (featStore != null)
-                                  OutlinedButton.icon(
-                                    onPressed: () => onVisitStore(featStore),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor:
-                                          KaarbitTheme.textOnAccent,
-                                      side: const BorderSide(
-                                        color: KaarbitTheme.textOnAccent,
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.storefront_rounded,
-                                      size: 15,
-                                    ),
-                                    label: Text(l10n.heroVisitStore),
-                                  ),
-                              ],
-                            )
-                          else if (featSeries != null)
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                ElevatedButton(
-                                  onPressed: () =>
-                                      appState.toggleSeriesFollow(featSeries),
-                                  style: KaarbitTheme.darkOnCreamStyle(),
-                                  child: Text(
-                                    featSeries.isFollowing
-                                        ? l10n.followingSeries
-                                        : l10n.followSeries,
-                                  ),
-                                ),
-                              ],
-                            )
-                          else
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                if (featStore != null)
-                                  ElevatedButton.icon(
-                                    onPressed: () => onVisitStore(featStore),
-                                    style: KaarbitTheme.darkOnCreamStyle(),
-                                    icon: const Icon(
-                                      Icons.storefront_rounded,
-                                      size: 16,
-                                    ),
-                                    label: Text(l10n.heroVisitStore),
-                                  ),
-                                ElevatedButton.icon(
-                                  onPressed: () =>
-                                      appState.setTab(NavTab.publishPack),
-                                  style: KaarbitTheme.darkOnCreamStyle(),
-                                  icon: const Icon(
-                                    Icons.cloud_upload_rounded,
-                                    size: 16,
-                                  ),
-                                  label: Text(l10n.navPublishPack),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
+                      padding: const EdgeInsets.fromLTRB(22, 18, 42, 18),
+                      child: textBlock,
                     ),
                   ),
                 ),
-                if (isWide)
-                  Expanded(
-                    flex: 4,
-                    child: featPack != null
-                        ? Hero(
-                            tag: 'featured-pack-cover-${featPack.packId}',
-                            child: CoverArtwork(
-                              coverArtB64: featPack.coverArtB64,
-                              coverUrl: featPack.coverUrl,
-                              aspectRatio: 16 / 9,
-                              borderRadius: 0,
-                              isVideo: featPack.isVideo,
-                            ),
-                          )
-                        : (featSeries != null
-                            ? CoverArtwork(
-                                coverUrl: featSeries.coverUrl,
-                                aspectRatio: 16 / 9,
-                                borderRadius: 0,
-                                isVideo: featSeries.isVideo,
-                              )
-                            : Container(
-                                color: KaarbitTheme.card,
-                                child: Center(
-                                  child: Icon(
-                                    Icons.graphic_eq_rounded,
-                                    size: 56,
-                                    color: KaarbitTheme.textPrimary
-                                        .withValues(alpha: 0.14),
-                                  ),
-                                ),
-                              )),
-                  ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },

@@ -170,8 +170,9 @@ class _ManageSeriesScreenState extends State<ManageSeriesScreen> {
                   label: Text(
                     mt[0] + mt.substring(1).toLowerCase(),
                     style: TextStyle(
+                      fontWeight: active ? FontWeight.w800 : FontWeight.w600,
                       color: active
-                          ? KaarbitTheme.textPrimary
+                          ? KaarbitTheme.textOnAccent
                           : KaarbitTheme.textMuted,
                     ),
                   ),
@@ -179,9 +180,7 @@ class _ManageSeriesScreenState extends State<ManageSeriesScreen> {
                   showCheckmark: false,
                   backgroundColor: KaarbitTheme.chipUnselected,
                   selectedColor: KaarbitTheme.chipSelected,
-                  side: active
-                      ? const BorderSide(color: KaarbitTheme.activeBorder)
-                      : BorderSide.none,
+                  side: BorderSide.none,
                   onSelected: (_) => setState(() => _mediaType = mt),
                 );
               }).toList(growable: false),

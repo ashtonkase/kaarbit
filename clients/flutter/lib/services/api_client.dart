@@ -730,6 +730,8 @@ class ApiClient {
     required List<String> tags,
     bool isTrailer = false,
     String trailerPackId = '',
+    String description = '',
+    String previewTrackRelPath = '',
     String coverArtB64 = '',
     bool hasInlineTrailer = false,
     String trailerTitle = '',
@@ -749,6 +751,9 @@ class ApiClient {
       'is_trailer': isTrailer,
       'trailer_pack_id': trailerPackId,
       'price_cents': priceCents,
+      if (description.isNotEmpty) 'description': description,
+      if (previewTrackRelPath.isNotEmpty)
+        'preview_track_rel_path': previewTrackRelPath,
       'cover_art_b64': coverArtB64,
       'has_inline_trailer': hasInlineTrailer,
       'trailer_title': trailerTitle,
@@ -760,6 +765,52 @@ class ApiClient {
       if (trackNames.isNotEmpty) 'track_names': trackNames,
     });
     return PublishPackResult.fromJson(data);
+  }
+
+  /// `PUT /packs/:id` — updates pack metadata (and preview track / trailer) in-place.
+  Future<Map<String, dynamic>> updatePack({
+    required String packId,
+    required String title,
+    required String artist,
+    required String mediaType,
+    required int priceCents,
+    required List<String> tags,
+    String description = '',
+    String trailerPackId = '',
+    String oldTrailerPackId = '',
+    String coverArtB64 = '',
+    bool hasInlineTrailer = false,
+    String trailerTitle = '',
+    String previewTrackRelPath = '',
+    String seriesId = '',
+    int episodeNumber = 0,
+    String fileName = '',
+    int fileCount = 1,
+    List<String> trackNames = const <String>[],
+  }) async {
+    final uid = _requireUserId();
+    return _putJson('/packs/${Uri.encodeComponent(packId)}', <String, dynamic>{
+      'pack_id': packId,
+      'seller_id': uid,
+      'title': title,
+      'artist': artist,
+      'media_type': mediaType.toUpperCase(),
+      'price_cents': priceCents,
+      'description': description,
+      'trailer_pack_id': trailerPackId,
+      if (oldTrailerPackId.isNotEmpty)
+        'old_trailer_pack_id': oldTrailerPackId,
+      'cover_art_b64': coverArtB64,
+      'has_inline_trailer': hasInlineTrailer,
+      'trailer_title': trailerTitle,
+      'preview_track_rel_path': previewTrackRelPath,
+      'tags': tags,
+      'series_id': seriesId,
+      'episode_number': episodeNumber,
+      if (fileName.isNotEmpty) 'file_name': fileName,
+      if (fileCount > 0) 'file_count': fileCount,
+      if (trackNames.isNotEmpty) 'track_names': trackNames,
+    });
   }
 
   /// `POST /packs/:id/unmount` — removes a pack from active P2P seeding/storefront
@@ -1204,6 +1255,26 @@ class ApiClient {
     try {
       final res = await _http
           .post(
+            Uri.parse('$_baseUrl$path'),
+            headers: authHeaders,
+            body: jsonEncode(body),
+          )
+          .timeout(_timeout);
+      return _decodeResponse(res);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException('Network error: $e');
+    }
+  }
+
+  Future<Map<String, dynamic>> _putJson(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await _http
+          .put(
             Uri.parse('$_baseUrl$path'),
             headers: authHeaders,
             body: jsonEncode(body),

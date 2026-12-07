@@ -28,6 +28,7 @@ struct PackManifest {
     std::string description;
     std::vector<std::string> tags;
     std::vector<PackMediaFile> files;
+    std::string preview_track_rel_path;
     std::string series_id;
     std::int32_t episode_number{0};
 };
@@ -41,6 +42,8 @@ struct OnlinePackEntry {
     std::string trailer_pack_id;
     std::string cover_art_b64;
     std::int64_t price_cents{1000};
+    std::string description;
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
@@ -270,15 +273,53 @@ struct PublishPackApiRequest {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::int64_t price_cents{1000};
+    std::string description;
     std::string cover_art_b64;
     bool has_inline_trailer{false};
     std::string trailer_title;
     std::vector<std::string> tags;
     std::string series_id;
     std::int32_t episode_number{0};
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
+};
+
+struct UpdatePackApiRequest {
+    std::string pack_id;
+    std::string seller_id;
+    std::string title;
+    std::string artist;
+    std::string media_type{"MUSIC"};
+    std::int64_t price_cents{1000};
+    std::string description;
+    std::string cover_art_b64;
+    std::vector<std::string> tags;
+    std::string trailer_pack_id;
+    std::string old_trailer_pack_id;
+    bool has_inline_trailer{false};
+    std::string trailer_title;
+    std::string preview_track_rel_path;
+    std::string series_id;
+    std::int32_t episode_number{0};
+    std::string file_name;
+    std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
+};
+
+struct UpdatePackApiResponse {
+    std::string status;
+    std::string pack_id;
+    std::string title;
+    std::string artist;
+    std::string media_type;
+    std::int64_t price_cents{0};
+    std::string description;
+    std::string trailer_pack_id;
+    std::string preview_track_rel_path;
+    std::vector<std::string> tags;
+    bool store_open{false};
 };
 
 struct PublishPackApiResponse {
@@ -448,6 +489,7 @@ struct MountedPackView {
     std::vector<std::string> tags;
     std::filesystem::path folder_path;
     std::vector<PackMediaFile> media_files;
+    std::string preview_track_rel_path;
     std::string series_id;
     std::int32_t episode_number{0};
 };
@@ -467,6 +509,7 @@ struct PersistedMountedPack {
     std::vector<std::string> tags;
     std::string folder_path;
     std::vector<PackMediaFile> media_files;
+    std::string preview_track_rel_path;
     std::string series_id;
     std::int32_t episode_number{0};
 };
@@ -527,6 +570,7 @@ struct ToastNotification {
 };
 
 struct PullProgressState {
+    std::uint64_t job_id{0};
     bool active{false};
     std::string pack_id;
     std::uint32_t chunks_done{0};

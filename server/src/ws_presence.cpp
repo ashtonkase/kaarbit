@@ -65,6 +65,8 @@ struct WsInboundMessage {
     std::string store_name;
     std::string store_icon_b64;
     std::int64_t price_cents{1000};
+    std::string description;
+    std::string preview_track_rel_path;
     std::string file_name;
     std::uint32_t file_count{1};
     std::vector<std::string> track_names;
@@ -668,6 +670,8 @@ private:
                 .trailer_pack_id = msg.trailer_pack_id,
                 .cover_art_b64 = msg.cover_art_b64,
                 .price_cents = effective_price,
+                .description = msg.description,
+                .preview_track_rel_path = msg.preview_track_rel_path,
                 .file_name = msg.file_name,
                 .file_count = msg.file_count > 0U ? msg.file_count : 1U,
                 .track_names = std::move(tracks),
@@ -1149,6 +1153,8 @@ void PresenceService::populate_store_packs_locked(
                     .trailer_pack_id = entry.trailer_pack_id,
                     .cover_art_b64 = entry.cover_art_b64,
                     .price_cents = entry.price_cents > 0 ? entry.price_cents : 1000,
+                    .description = entry.description,
+                    .preview_track_rel_path = entry.preview_track_rel_path,
                     .file_name = entry.file_name,
                     .file_count = entry.file_count > 0U ? entry.file_count : 1U,
                     .track_names = entry.track_names,
@@ -1606,8 +1612,10 @@ void PresenceService::announce_pack(
     const std::string& role,
     const OnlinePackInfo& metadata,
     const std::string& seller_id,
-    const std::string& store_id) {
+    const std::string& store_id,
+    bool is_update) {
     bool should_broadcast = false;
+    bool broadcast_as_update = is_update;
     std::string store_id_for_event;
     std::string seller_id_for_event;
     {
@@ -1662,6 +1670,21 @@ void PresenceService::announce_pack(
                 if (!metadata.cover_art_b64.empty()) {
                     entry.cover_art_b64 = metadata.cover_art_b64;
                 }
+                if (is_update) {
+                    entry.description = metadata.description;
+                    entry.preview_track_rel_path = metadata.preview_track_rel_path;
+                    entry.tags = metadata.tags;
+                } else {
+                    if (!metadata.description.empty()) {
+                        entry.description = metadata.description;
+                    }
+                    if (!metadata.preview_track_rel_path.empty()) {
+                        entry.preview_track_rel_path = metadata.preview_track_rel_path;
+                    }
+                    if (!metadata.tags.empty()) {
+                        entry.tags = metadata.tags;
+                    }
+                }
                 if (metadata.is_trailer) {
                     entry.price_cents = metadata.price_cents >= 0 ? metadata.price_cents : 0;
                 } else if (metadata.price_cents > 0) {
@@ -1676,13 +1699,11 @@ void PresenceService::announce_pack(
                 if (!metadata.track_names.empty()) {
                     entry.track_names = metadata.track_names;
                 }
-                if (!metadata.tags.empty()) {
-                    entry.tags = metadata.tags;
-                }
                 if (metadata.announced_at_unix > 0) {
                     entry.announced_at_unix = metadata.announced_at_unix;
                 }
                 updated_existing = true;
+                broadcast_as_update = true;
                 break;
             }
         }
@@ -1701,6 +1722,8 @@ void PresenceService::announce_pack(
                 .price_cents = metadata.is_trailer
                     ? (metadata.price_cents >= 0 ? metadata.price_cents : 0)
                     : (metadata.price_cents > 0 ? metadata.price_cents : 1000),
+                .description = metadata.description,
+                .preview_track_rel_path = metadata.preview_track_rel_path,
                 .file_name = metadata.file_name,
                 .file_count = metadata.file_count > 0U ? metadata.file_count : 1U,
                 .track_names = metadata.track_names,
@@ -1715,8 +1738,9 @@ void PresenceService::announce_pack(
         }
     }
     if (should_broadcast) {
-        (void)broadcast_store_event("pack_mounted", store_id_for_event, seller_id_for_event, pack_id, "pack_mounted", peer_id);
-        (void)broadcast_store_event("store_updated", store_id_for_event, seller_id_for_event, pack_id, "pack_mounted", peer_id);
+        const std::string ev_name = broadcast_as_update ? "pack_updated" : "pack_mounted";
+        (void)broadcast_store_event(ev_name, store_id_for_event, seller_id_for_event, pack_id, ev_name, peer_id);
+        (void)broadcast_store_event("store_updated", store_id_for_event, seller_id_for_event, pack_id, ev_name, peer_id);
     }
 }
 
@@ -1923,7 +1947,9 @@ std::optional<PackSeederInfo> PresenceService::find_seeder(
 
     if (!preferred_seller_id.empty()) {
         for (const auto& e : entries) {
-            if (e.role == "seller" && e.peer_id == preferred_seller_id) {
+            if (e.role == "seller" &&
+                (ids_match_ci(e.peer_id, preferred_seller_id) ||
+                 ids_match_ci(e.seller_id, preferred_seller_id))) {
                 return e;
             }
         }

@@ -51,8 +51,10 @@ Future<void> showRateSellerModal({
                       label: Text(
                         '$s Star${s == 1 ? '' : 's'}',
                         style: TextStyle(
+                          fontWeight:
+                              selected ? FontWeight.w800 : FontWeight.w600,
                           color: selected
-                              ? KaarbitTheme.textPrimary
+                              ? KaarbitTheme.textOnAccent
                               : KaarbitTheme.textMuted,
                         ),
                       ),
@@ -60,9 +62,7 @@ Future<void> showRateSellerModal({
                       showCheckmark: false,
                       backgroundColor: KaarbitTheme.chipUnselected,
                       selectedColor: KaarbitTheme.chipSelected,
-                      side: selected
-                          ? const BorderSide(color: KaarbitTheme.activeBorder)
-                          : BorderSide.none,
+                      side: BorderSide.none,
                       onSelected: (_) => setState(() => stars = s),
                     );
                   }),

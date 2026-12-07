@@ -101,8 +101,9 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
         final mountedMatch = widget.appState.mountedPacks
             .where((m) => m.packId == pk.packId)
             .toList(growable: false);
-        final creatorNotes =
-            mountedMatch.isNotEmpty ? mountedMatch.first.description : '';
+        final creatorNotes = pk.description.isNotEmpty
+            ? pk.description
+            : (mountedMatch.isNotEmpty ? mountedMatch.first.description : '');
 
         return Scaffold(
           backgroundColor: KaarbitTheme.canvas,
@@ -547,8 +548,7 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
             ] else ...<Widget>[
               ElevatedButton.icon(
                 onPressed: _buying ? null : () => _buyPack(pk),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: KaarbitTheme.elevated,
+                style: KaarbitTheme.primaryCtaStyle(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 24,
                     vertical: 14,
@@ -560,18 +560,46 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
-              OutlinedButton.icon(
-                onPressed: () => widget.appState.playPack(pk, preview: true),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 14,
-                  ),
-                ),
-                icon: const Icon(Icons.play_circle_outline_rounded, size: 19),
-                label: Text(
-                  pk.isVideo ? l10n.packWatchTrailer60s : l10n.packPreview30s,
-                ),
+              Builder(
+                builder: (context) {
+                  final downloadingPreview =
+                      widget.appState.isPreviewDownloadingFor(pk);
+                  return OutlinedButton.icon(
+                    onPressed: downloadingPreview
+                        ? null
+                        : () async {
+                            await widget.appState.playPack(pk, preview: true);
+                            final err = widget.appState.playback.lastError;
+                            if (context.mounted &&
+                                err != null &&
+                                err.isNotEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(err)),
+                              );
+                            }
+                          },
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 14,
+                      ),
+                    ),
+                    icon: downloadingPreview
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.play_circle_outline_rounded, size: 19),
+                    label: Text(
+                      downloadingPreview
+                          ? 'Downloading Preview...'
+                          : (pk.isVideo
+                              ? l10n.packWatchTrailer60s
+                              : l10n.packPreview30s),
+                    ),
+                  );
+                },
               ),
             ],
           ],

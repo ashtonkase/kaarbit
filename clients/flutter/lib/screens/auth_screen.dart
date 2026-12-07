@@ -106,10 +106,10 @@ class _AuthScreenState extends State<AuthScreen> {
                       ClipRRect(
                         borderRadius: BorderRadius.circular(12),
                         child: Image.asset(
-                          'assets/kaarbit-icon.png',
+                          'assets/kaarbit_icon_neon.png',
                           width: 48,
                           height: 48,
-                          fit: BoxFit.cover,
+                          fit: BoxFit.contain,
                         ),
                       ),
                       const SizedBox(width: 14),

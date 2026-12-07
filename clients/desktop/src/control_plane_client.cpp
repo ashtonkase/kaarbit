@@ -164,7 +164,9 @@ bool ControlPlaneClient::send_http(
         stream.expires_after(std::chrono::seconds{4});
         stream.connect(results);
 
-        const http::verb verb = (method == "POST") ? http::verb::post : http::verb::get;
+        const http::verb verb = (method == "POST")
+            ? http::verb::post
+            : ((method == "PUT") ? http::verb::put : http::verb::get);
         http::request<http::string_body> req{verb, endpoint_.base_path + target, 11};
         req.set(http::field::host, endpoint_.host + ":" + endpoint_.port);
         req.set(http::field::content_type, "application/json");
@@ -370,6 +372,39 @@ bool ControlPlaneClient::publish_pack(
     }
     if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
         out_error = "Failed to parse /packs/publish response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::update_pack(
+    const UpdatePackApiRequest& req,
+    UpdatePackApiResponse& out_response,
+    std::string& out_error) const {
+    if (req.pack_id.empty() || req.seller_id.empty()) {
+        out_error = "Missing pack_id or seller_id";
+        return false;
+    }
+    std::string req_json;
+    (void)glz::write_json(req, req_json);
+
+    int status = 0;
+    std::string body;
+    const std::string target = "/packs/" + url_encode(req.pack_id);
+    if (!send_http("PUT", target, req_json, {}, status, body, out_error, req.seller_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.error + ": " + err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from " + target;
+        }
+        return false;
+    }
+    if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
+        out_error = "Failed to parse PUT /packs/:id response JSON";
         return false;
     }
     return true;

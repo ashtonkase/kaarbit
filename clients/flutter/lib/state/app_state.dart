@@ -188,6 +188,9 @@ class AppState extends ChangeNotifier {
   NodeStatus _nodeStatus = const NodeStatus();
   PullProgress _pullProgress = const PullProgress();
   final Map<String, String> _pullPackTitles = <String, String>{};
+  final Set<String> _dismissedDownloadKeys = <String>{};
+  _PendingAutoPlay? _pendingAutoPlay;
+  String _handledCompletedPullKey = '';
 
   // Notifications, Notices, Wallet
   List<DropNotification> _notifications = const <DropNotification>[];
@@ -1115,6 +1118,124 @@ class AppState extends ChangeNotifier {
     return mounted;
   }
 
+  /// Updates a mounted pack in-place without unmounting or closing the store.
+  Future<MountedPack> updateMountedPack({
+    required MountedPack existing,
+    required String title,
+    required String artist,
+    required int priceCents,
+    String description = '',
+    List<String> tags = const <String>[],
+    String previewTrackRelPath = '',
+    String? coverArtPath,
+    String? coverArtB64,
+  }) async {
+    final cleanTags = tags
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .take(5)
+        .toList(growable: false);
+    final resolvedTitle = title.trim().isNotEmpty ? title.trim() : existing.title;
+    final resolvedArtist =
+        artist.trim().isNotEmpty ? artist.trim() : existing.artist;
+    final resolvedPreview = previewTrackRelPath.trim().isNotEmpty
+        ? previewTrackRelPath.trim()
+        : existing.previewTrackRelPath;
+    var resolvedCoverPath = coverArtPath?.trim() ?? existing.coverArtPath;
+    var resolvedCoverB64 = coverArtB64 ?? existing.coverArtB64;
+    if (coverArtPath != null && coverArtPath.trim().isNotEmpty) {
+      try {
+        resolvedCoverB64 = await _encodeImageBase64(coverArtPath.trim());
+      } catch (_) {}
+    }
+
+    var resolvedTrailerId = existing.trailerPackId;
+    if (localNode.isConnected) {
+      final res = await localNode.updatePack(
+        packId: existing.packId,
+        title: resolvedTitle,
+        artist: resolvedArtist,
+        priceCents: priceCents,
+        tags: cleanTags,
+        description: description.trim(),
+        coverArtPath: resolvedCoverPath,
+        coverArtB64: resolvedCoverB64,
+        previewTrackRelPath: resolvedPreview,
+        seriesId: existing.seriesId,
+        episodeNumber: existing.episodeNumber,
+      );
+      final rawMp = res['mounted_pack'];
+      if (rawMp is Map<String, dynamic>) {
+        final nativeTrailer = (rawMp['trailer_pack_id'] as String?) ?? '';
+        if (nativeTrailer.isNotEmpty) {
+          resolvedTrailerId = nativeTrailer;
+        }
+      }
+      try {
+        _nodeStatus = await localNode.fetchStatus();
+      } catch (_) {}
+    } else if (api.isAuthenticated) {
+      final res = await api.updatePack(
+        packId: existing.packId,
+        title: resolvedTitle,
+        artist: resolvedArtist,
+        mediaType: existing.mediaType,
+        priceCents: priceCents,
+        tags: cleanTags,
+        description: description.trim(),
+        trailerPackId: resolvedTrailerId,
+        coverArtB64: resolvedCoverB64,
+        previewTrackRelPath: resolvedPreview,
+        seriesId: existing.seriesId,
+        episodeNumber: existing.episodeNumber,
+        fileName: existing.firstFileName,
+        fileCount: existing.mediaFiles.isNotEmpty
+            ? existing.mediaFiles.length
+            : 1,
+        trackNames: existing.trackNames.take(200).toList(growable: false),
+      );
+      final rawTrailer = (res['trailer_pack_id'] as String?) ?? '';
+      if (rawTrailer.isNotEmpty) {
+        resolvedTrailerId = rawTrailer;
+      }
+    }
+
+    final updated = MountedPack(
+      packId: existing.packId,
+      title: resolvedTitle,
+      artist: resolvedArtist,
+      mediaType: existing.mediaType,
+      priceCents: priceCents,
+      folderPath: existing.folderPath,
+      description: description.trim(),
+      coverArtPath: resolvedCoverPath,
+      coverArtB64: resolvedCoverB64,
+      trailerPackId: resolvedTrailerId,
+      trailerFilePath: existing.trailerFilePath,
+      previewTrackRelPath: resolvedPreview,
+      tags: cleanTags,
+      seriesId: existing.seriesId,
+      episodeNumber: existing.episodeNumber,
+      mediaFiles: existing.mediaFiles,
+    );
+
+    _mountedPacks = _mountedPacks
+        .map((m) => m.packId == existing.packId ? updated : m)
+        .toList(growable: false);
+    await _saveMountedPacks();
+    LocalMediaScanner.writePackManifestBestEffort(updated);
+
+    if (_isStoreOpen && !localNode.isConnected) {
+      presence.announceMountedPack(updated);
+    }
+
+    rescanLocalLibrary(notify: false);
+    notifyListeners();
+    await refreshDiscover(silent: true);
+    await refreshLiveStores(silent: true);
+    return updated;
+  }
+
   /// Unmounts a mounted pack from active P2P seeding and hides it from other
   /// clients' Discover/Storefront while keeping the creator's store OPEN.
   Future<void> unmountPack(String packId) async {
@@ -1188,9 +1309,21 @@ class AppState extends ChangeNotifier {
     }
     for (final mp in _mountedPacks) {
       meta.putIfAbsent(mp.packId, () => (title: mp.title, artist: mp.artist));
+      if (mp.trailerPackId.isNotEmpty) {
+        meta.putIfAbsent(
+          mp.trailerPackId,
+          () => (title: '${mp.title} (Preview)', artist: mp.artist),
+        );
+      }
     }
     for (final pk in _discoverPacks) {
       meta.putIfAbsent(pk.packId, () => (title: pk.title, artist: pk.artist));
+      if (pk.trailerPackId.isNotEmpty) {
+        meta.putIfAbsent(
+          pk.trailerPackId,
+          () => (title: '${pk.title} (Preview)', artist: pk.artist),
+        );
+      }
     }
     _localTracks = LocalMediaScanner.scanLibraryTracks(
       downloadsDir: _downloadsDir,
@@ -1370,13 +1503,47 @@ class AppState extends ChangeNotifier {
     unawaited(_attachNodeEventsAndPoll());
   }
 
+  Future<void> refreshNodeStatus() async {
+    if (!localNode.isConnected) return;
+    try {
+      final st = await localNode.fetchStatus();
+      _nodeStatus = st;
+      _applyPullProgress(st.pullProgress);
+    } catch (_) {}
+  }
+
   void clearPullProgress() {
     if (_pullProgress.active) return;
+    final previous = _pullProgress;
+    if (previous.dismissKey.isNotEmpty) {
+      _dismissedDownloadKeys.add(previous.dismissKey);
+    }
     _pullProgress = const PullProgress();
     notifyListeners();
+    if (localNode.isConnected) {
+      unawaited(
+        localNode
+            .dismissDownload(
+              jobId: previous.jobId > 0 ? '${previous.jobId}' : '',
+              packId: previous.packId,
+            )
+            .catchError((_) {}),
+      );
+    }
   }
 
   void _applyPullProgress(PullProgress next) {
+    final key = next.dismissKey;
+    if (next.active && key.isNotEmpty) {
+      _dismissedDownloadKeys.remove(key);
+    }
+    if (!next.active && key.isNotEmpty && _dismissedDownloadKeys.contains(key)) {
+      if (_pullProgress.packId.isNotEmpty || _pullProgress.active) {
+        _pullProgress = const PullProgress();
+        notifyListeners();
+      }
+      return;
+    }
     final resolvedTitle = next.packTitle.isNotEmpty
         ? next.packTitle
         : (_pullPackTitles[next.packId] ?? _pullProgress.packTitle);
@@ -1397,6 +1564,7 @@ class AppState extends ChangeNotifier {
           final evType = (decoded['type'] as String?) ?? '';
           if (evType == 'store_updated' ||
               evType == 'pack_mounted' ||
+              evType == 'pack_updated' ||
               evType == 'pack_unmounted') {
             refreshDiscover(silent: true);
             refreshLiveStores(silent: true);
@@ -1412,7 +1580,7 @@ class AppState extends ChangeNotifier {
             final wasActive = _pullProgress.active;
             _applyPullProgress(next);
             if (wasActive && next.succeeded && !next.active) {
-              _onPullSucceeded();
+              _onPullSucceeded(next);
             }
           }
         } catch (_) {}
@@ -1444,19 +1612,82 @@ class AppState extends ChangeNotifier {
           t.cancel();
           _pullPollTimer = null;
           if (wasActive && st.pullProgress.succeeded) {
-            _onPullSucceeded();
+            _onPullSucceeded(st.pullProgress);
           }
         }
       } catch (_) {}
     });
   }
 
-  void _onPullSucceeded() {
+  void _onPullSucceeded(PullProgress completed) {
+    final key = completed.dismissKey;
+    if (key.isNotEmpty && _handledCompletedPullKey == key) {
+      return;
+    }
+    if (key.isNotEmpty) {
+      _handledCompletedPullKey = key;
+    }
+
     rescanLocalLibrary();
     rescanRelayCache();
     refreshLibrary(silent: true);
     refreshAccount(silent: true);
     refreshSalesAndInvoices(silent: true);
+
+    final pending = _pendingAutoPlay;
+    if (pending != null && pending.packId == completed.packId) {
+      _pendingAutoPlay = null;
+      final matching = _localTracks
+          .where((t) => t.packId == completed.packId)
+          .toList(growable: false);
+      String? mediaPath;
+      var isVideo = pending.isVideo;
+      if (matching.isNotEmpty) {
+        mediaPath = matching.first.fullPath;
+        isVideo = matching.first.isVideo;
+      } else if (_downloadsDir.isNotEmpty) {
+        final dir = Directory(
+          '$_downloadsDir${Platform.pathSeparator}${completed.packId}',
+        );
+        if (dir.existsSync()) {
+          for (final ent in dir.listSync(recursive: true).whereType<File>()) {
+            final lower = ent.path.toLowerCase();
+            if (lower.endsWith('.wav') ||
+                lower.endsWith('.mp3') ||
+                lower.endsWith('.flac') ||
+                lower.endsWith('.ogg') ||
+                lower.endsWith('.aac') ||
+                lower.endsWith('.m4a') ||
+                lower.endsWith('.mp4') ||
+                lower.endsWith('.mkv') ||
+                lower.endsWith('.webm') ||
+                lower.endsWith('.mov')) {
+              mediaPath = ent.path;
+              isVideo = lower.endsWith('.mp4') ||
+                  lower.endsWith('.mkv') ||
+                  lower.endsWith('.webm') ||
+                  lower.endsWith('.mov');
+              break;
+            }
+          }
+        }
+      }
+      if (mediaPath != null && mediaPath.isNotEmpty) {
+        unawaited(
+          playback.playItem(
+            PlaybackItem(
+              packId: pending.packId,
+              title: pending.title,
+              artist: pending.artist,
+              mediaUrl: mediaPath,
+              isVideo: isVideo,
+              isPreview: pending.isPreview,
+              coverArtB64: pending.coverArtB64,
+            ),
+          ),
+        );
+      }
+    }
   }
 
   Future<RatingResult> submitRating({
@@ -1709,6 +1940,14 @@ class AppState extends ChangeNotifier {
     await playback.playQueue(items, startIndex: startIndex);
   }
 
+  bool isPreviewDownloadingFor(PackItem pack) {
+    if (!_pullProgress.active) return false;
+    final trailerId = pack.trailerPackId.isNotEmpty
+        ? pack.trailerPackId
+        : (pack.isTrailer ? pack.packId : '');
+    return trailerId.isNotEmpty && _pullProgress.packId == trailerId;
+  }
+
   Future<void> playPack(PackItem pack, {required bool preview}) async {
     final matchingLocal =
         _localTracks.where((t) => t.packId == pack.packId).toList(growable: false);
@@ -1721,13 +1960,82 @@ class AppState extends ChangeNotifier {
       final trailerId = pack.trailerPackId.isNotEmpty
           ? pack.trailerPackId
           : (pack.isTrailer ? pack.packId : '');
+      final cover = pack.coverArtB64.isNotEmpty
+          ? pack.coverArtB64
+          : _lookupCoverB64(pack.packId);
+
+      // 1) Creator's own mounted pack: play trailer file or selected preview track directly.
+      for (final mp in _mountedPacks) {
+        if (mp.packId == pack.packId) {
+          if (mp.trailerFilePath.isNotEmpty &&
+              File(mp.trailerFilePath).existsSync()) {
+            await playback.playItem(
+              PlaybackItem(
+                packId: trailerId.isNotEmpty ? trailerId : pack.packId,
+                title: '${pack.title} (Preview)',
+                artist: pack.artist,
+                mediaUrl: mp.trailerFilePath,
+                isVideo: mp.isMovie,
+                isPreview: true,
+                coverArtB64: cover,
+              ),
+            );
+            return;
+          }
+          if (mp.mediaFiles.isNotEmpty) {
+            final wantedRel = pack.previewTrackRelPath.isNotEmpty
+                ? pack.previewTrackRelPath
+                : mp.previewTrackRelPath;
+            final chosen = mp.mediaFiles.firstWhere(
+              (f) => f.relativePath == wantedRel,
+              orElse: () => mp.mediaFiles.first,
+            );
+            final full = mp.resolveTrackFullPath(chosen);
+            if (File(full).existsSync()) {
+              await playback.playItem(
+                PlaybackItem(
+                  packId: pack.packId,
+                  title: '${pack.title} (Preview)',
+                  artist: pack.artist,
+                  mediaUrl: full,
+                  isVideo: mp.isMovie,
+                  isPreview: true,
+                  coverArtB64: cover,
+                ),
+              );
+              return;
+            }
+          }
+        }
+      }
+
       if (trailerId.isEmpty) {
         playback.reportError('No preview trailer attached to this pack.');
         return;
       }
-      if (api.isAuthenticated &&
-          pack.sellerId.isNotEmpty &&
-          api.currentUserId != pack.sellerId) {
+
+      // 2) Already cached preview in local downloads?
+      rescanLocalLibrary(notify: false);
+      final cachedPreview = _localTracks
+          .where((t) => t.packId == trailerId)
+          .toList(growable: false);
+      if (cachedPreview.isNotEmpty) {
+        await playback.playItem(
+          PlaybackItem(
+            packId: trailerId,
+            title: '${pack.title} (Preview)',
+            artist: pack.artist,
+            mediaUrl: cachedPreview.first.fullPath,
+            isVideo: cachedPreview.first.isVideo,
+            isPreview: true,
+            coverArtB64: cover,
+          ),
+        );
+        return;
+      }
+
+      // 3) Pull P2P preview chunk from seller's live node and auto-play on completion.
+      if (api.isAuthenticated && pack.sellerId.isNotEmpty) {
         try {
           final pull = await api.pullTrailer(
             sellerId: pack.sellerId,
@@ -1735,15 +2043,28 @@ class AppState extends ChangeNotifier {
             packTitle: pack.title,
           );
           if (localNode.isConnected) {
+            _pendingAutoPlay = _PendingAutoPlay(
+              packId: trailerId,
+              title: '${pack.title} (Preview)',
+              artist: pack.artist,
+              coverArtB64: cover,
+              isPreview: true,
+              isVideo: pack.isVideo,
+            );
             await startPackDownload(
               packId: trailerId,
               receiptToken: pull.receiptToken.rawJson,
               packTitle: '${pack.title} (Preview)',
             );
+            if (_pullProgress.packId == trailerId &&
+                !_pullProgress.active &&
+                _pullProgress.succeeded) {
+              _onPullSucceeded(_pullProgress);
+            }
             return;
           }
           playback.reportError(
-            'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires an active peer transfer.',
+            'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires an active local node.',
           );
           return;
         } catch (e) {
@@ -1779,12 +2100,16 @@ class AppState extends ChangeNotifier {
 
   String _lookupCoverB64(String packId) {
     for (final mp in _mountedPacks) {
-      if (mp.packId == packId && mp.coverArtB64.isNotEmpty) {
+      if ((mp.packId == packId ||
+              (mp.trailerPackId.isNotEmpty && mp.trailerPackId == packId)) &&
+          mp.coverArtB64.isNotEmpty) {
         return mp.coverArtB64;
       }
     }
     for (final pk in _discoverPacks) {
-      if (pk.packId == packId && pk.coverArtB64.isNotEmpty) {
+      if ((pk.packId == packId ||
+              (pk.trailerPackId.isNotEmpty && pk.trailerPackId == packId)) &&
+          pk.coverArtB64.isNotEmpty) {
         return pk.coverArtB64;
       }
     }
@@ -1841,6 +2166,7 @@ class AppState extends ChangeNotifier {
     final type = ev['type'] as String? ?? '';
     if (type == 'store_updated' ||
         type == 'pack_mounted' ||
+        type == 'pack_updated' ||
         type == 'pack_unmounted') {
       refreshDiscover(silent: true);
       refreshLiveStores(silent: true);
@@ -1889,4 +2215,22 @@ class AppState extends ChangeNotifier {
     localNode.dispose();
     super.dispose();
   }
+}
+
+class _PendingAutoPlay {
+  const _PendingAutoPlay({
+    required this.packId,
+    required this.title,
+    required this.artist,
+    required this.coverArtB64,
+    required this.isPreview,
+    required this.isVideo,
+  });
+
+  final String packId;
+  final String title;
+  final String artist;
+  final String coverArtB64;
+  final bool isPreview;
+  final bool isVideo;
 }

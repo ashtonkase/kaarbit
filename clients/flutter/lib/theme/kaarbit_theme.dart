@@ -286,6 +286,8 @@ class KaarbitTheme {
         selectedColor: chipSelected,
         disabledColor: chipUnselected.withValues(alpha: 0.5),
         showCheckmark: false,
+        checkmarkColor: textOnAccent,
+        iconTheme: const IconThemeData(color: textOnAccent),
         elevation: 0,
         pressElevation: 0,
         surfaceTintColor: Colors.transparent,
@@ -293,12 +295,15 @@ class KaarbitTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(999),
         ),
-        labelStyle: const TextStyle(
-          fontFamily: bodyFontFamily,
-          color: textMuted,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        ),
+        labelStyle: WidgetStateTextStyle.resolveWith((states) {
+          final isSelected = states.contains(WidgetState.selected);
+          return TextStyle(
+            fontFamily: bodyFontFamily,
+            color: isSelected ? textOnAccent : textMuted,
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+          );
+        }),
         secondaryLabelStyle: const TextStyle(
           fontFamily: bodyFontFamily,
           color: textOnAccent,

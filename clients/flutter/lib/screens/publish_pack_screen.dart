@@ -212,6 +212,13 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
         _mediaType = mt.toUpperCase() == 'MOVIE' ? 'MOVIE' : 'MUSIC';
         final desc = manifest['description'] as String?;
         if (desc != null) _notesCtrl.text = desc;
+        final prevRel = manifest['preview_track_rel_path'] as String?;
+        if (prevRel != null && prevRel.isNotEmpty) {
+          final idx = files.indexWhere((f) => f.relativePath == prevRel);
+          if (idx >= 0) {
+            _previewTrackIdx = idx;
+          }
+        }
         final tags = manifest['tags'];
         if (tags is List) {
           _selectedTags
@@ -766,17 +773,18 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 'Music Pack',
                 style: TextStyle(
                   color: _mediaType == 'MUSIC'
-                      ? KaarbitTheme.textPrimary
+                      ? KaarbitTheme.textOnAccent
                       : KaarbitTheme.textMuted,
+                  fontWeight: _mediaType == 'MUSIC'
+                      ? FontWeight.w800
+                      : FontWeight.w500,
                 ),
               ),
               selected: _mediaType == 'MUSIC',
               showCheckmark: false,
               backgroundColor: KaarbitTheme.chipUnselected,
               selectedColor: KaarbitTheme.chipSelected,
-              side: _mediaType == 'MUSIC'
-                  ? const BorderSide(color: KaarbitTheme.activeBorder)
-                  : BorderSide.none,
+              side: BorderSide.none,
               onSelected: (_) => setState(() => _mediaType = 'MUSIC'),
             ),
             ChoiceChip(
@@ -784,17 +792,18 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 'Movie (Requires Trailer)',
                 style: TextStyle(
                   color: _mediaType == 'MOVIE'
-                      ? KaarbitTheme.textPrimary
+                      ? KaarbitTheme.textOnAccent
                       : KaarbitTheme.textMuted,
+                  fontWeight: _mediaType == 'MOVIE'
+                      ? FontWeight.w800
+                      : FontWeight.w500,
                 ),
               ),
               selected: _mediaType == 'MOVIE',
               showCheckmark: false,
               backgroundColor: KaarbitTheme.chipUnselected,
               selectedColor: KaarbitTheme.chipSelected,
-              side: _mediaType == 'MOVIE'
-                  ? const BorderSide(color: KaarbitTheme.activeBorder)
-                  : BorderSide.none,
+              side: BorderSide.none,
               onSelected: (_) => setState(() => _mediaType = 'MOVIE'),
             ),
           ],
@@ -980,17 +989,17 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 style: TextStyle(
                   fontSize: 12,
                   color: selected
-                      ? KaarbitTheme.textPrimary
+                      ? KaarbitTheme.textOnAccent
                       : KaarbitTheme.textMuted,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
                 ),
               ),
               selected: selected,
               showCheckmark: false,
+              checkmarkColor: KaarbitTheme.textOnAccent,
               backgroundColor: KaarbitTheme.chipUnselected,
               selectedColor: KaarbitTheme.chipSelected,
-              side: selected
-                  ? const BorderSide(color: KaarbitTheme.activeBorder)
-                  : BorderSide.none,
+              side: BorderSide.none,
               onSelected: (_) => _toggleTag(tag),
             );
           }).toList(growable: false),
@@ -1196,6 +1205,22 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
+                          OutlinedButton(
+                            key: Key('edit_pack_${p.packId}'),
+                            onPressed: isUnmounting
+                                ? null
+                                : () => _showEditMountedPackDialog(context, p),
+                            style: OutlinedButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(0, 30),
+                            ),
+                            child: const Text(
+                              'Edit',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           Tooltip(
                             message: shareUrl,
                             child: OutlinedButton(
@@ -1261,6 +1286,372 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
         border: Border.all(color: KaarbitTheme.editorialBorder, width: 1.5),
       ),
       child: scrollable ? SingleChildScrollView(child: tableContent) : tableContent,
+    );
+  }
+
+  Future<void> _showEditMountedPackDialog(
+    BuildContext context,
+    MountedPack pack,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => _EditMountedPackDialog(
+        appState: widget.appState,
+        pack: pack,
+        musicPresetTags: _musicPresetTags,
+      ),
+    );
+  }
+}
+
+class _EditMountedPackDialog extends StatefulWidget {
+  const _EditMountedPackDialog({
+    required this.appState,
+    required this.pack,
+    required this.musicPresetTags,
+  });
+
+  final AppState appState;
+  final MountedPack pack;
+  final List<String> musicPresetTags;
+
+  @override
+  State<_EditMountedPackDialog> createState() => _EditMountedPackDialogState();
+}
+
+class _EditMountedPackDialogState extends State<_EditMountedPackDialog> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _artistCtrl;
+  late final TextEditingController _priceCtrl;
+  late final TextEditingController _notesCtrl;
+  late final TextEditingController _coverCtrl;
+  late final TextEditingController _customTagCtrl;
+  late final List<String> _selectedTags;
+  late String _selectedPreview;
+  bool _saving = false;
+  String? _errorMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    final pack = widget.pack;
+    _titleCtrl = TextEditingController(text: pack.title);
+    _artistCtrl = TextEditingController(text: pack.artist);
+    _priceCtrl = TextEditingController(
+      text: (pack.priceCents / 100.0).toStringAsFixed(2),
+    );
+    _notesCtrl = TextEditingController(text: pack.description);
+    _coverCtrl = TextEditingController(text: pack.coverArtPath);
+    _customTagCtrl = TextEditingController();
+    _selectedTags = List<String>.from(pack.tags);
+    _selectedPreview = pack.previewTrackRelPath.isNotEmpty
+        ? pack.previewTrackRelPath
+        : (pack.mediaFiles.isNotEmpty ? pack.mediaFiles.first.relativePath : '');
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _artistCtrl.dispose();
+    _priceCtrl.dispose();
+    _notesCtrl.dispose();
+    _coverCtrl.dispose();
+    _customTagCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final pack = widget.pack;
+    final priceParsed = double.tryParse(_priceCtrl.text.trim()) ?? -1;
+    final priceCents = (priceParsed * 100).round();
+    if (_titleCtrl.text.trim().isEmpty) {
+      setState(() => _errorMsg = 'Title is required.');
+      return;
+    }
+    if (priceCents < 100) {
+      setState(() => _errorMsg = 'Price must be at least \$1.00.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _errorMsg = null;
+    });
+    try {
+      await widget.appState.updateMountedPack(
+        existing: pack,
+        title: _titleCtrl.text.trim(),
+        artist: _artistCtrl.text.trim(),
+        priceCents: priceCents,
+        description: _notesCtrl.text.trim(),
+        tags: _selectedTags,
+        previewTrackRelPath: _selectedPreview,
+        coverArtPath: _coverCtrl.text.trim() != pack.coverArtPath
+            ? _coverCtrl.text.trim()
+            : null,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Updated "${_titleCtrl.text.trim()}" in-place.'),
+          ),
+        );
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _errorMsg = e.toString();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pack = widget.pack;
+    final presets = pack.isMovie
+        ? const <String>[
+            'Sci-Fi',
+            'Documentary',
+            'Action',
+            'Indie',
+            'Animation',
+            'Thriller',
+            'Drama',
+          ]
+        : widget.musicPresetTags;
+
+    return AlertDialog(
+      key: Key('edit_pack_dialog_${pack.packId}'),
+      backgroundColor: KaarbitTheme.surface,
+      title: Text(
+        'Update Mounted Pack',
+        style: KaarbitTheme.editorialSection(fontSize: 20),
+      ),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              TextField(
+                key: const Key('edit_pack_title_field'),
+                controller: _titleCtrl,
+                decoration: const InputDecoration(labelText: 'Title'),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      key: const Key('edit_pack_artist_field'),
+                      controller: _artistCtrl,
+                      decoration: const InputDecoration(labelText: 'Artist'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 120,
+                    child: TextField(
+                      key: const Key('edit_pack_price_field'),
+                      controller: _priceCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Price (USD)',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('edit_pack_notes_field'),
+                controller: _notesCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Creator Notes / Description',
+                ),
+              ),
+              if (pack.mediaFiles.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: const Key('edit_pack_preview_dropdown'),
+                  initialValue: pack.mediaFiles.any(
+                    (f) => f.relativePath == _selectedPreview,
+                  )
+                      ? _selectedPreview
+                      : pack.mediaFiles.first.relativePath,
+                  dropdownColor: KaarbitTheme.elevated,
+                  decoration: const InputDecoration(
+                    labelText: 'Preview Track (30s auto-clip)',
+                  ),
+                  items: pack.mediaFiles
+                      .map(
+                        (f) => DropdownMenuItem<String>(
+                          value: f.relativePath,
+                          child: Text(
+                            f.relativePath,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(growable: false),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _selectedPreview = v);
+                    }
+                  },
+                ),
+              ],
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _coverCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Cover Art Path (Optional)',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () async {
+                      final picked = await FilePicker.pickFile(
+                        type: FileType.image,
+                        dialogTitle: 'Select Cover Art',
+                      );
+                      final path = picked?.path;
+                      if (path != null && path.isNotEmpty && mounted) {
+                        setState(() => _coverCtrl.text = path);
+                      }
+                    },
+                    child: const Text('Browse'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Tags (${_selectedTags.length} / 5)',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: presets.map((tag) {
+                  final sel = _selectedTags.any(
+                    (t) => t.toLowerCase() == tag.toLowerCase(),
+                  );
+                  return FilterChip(
+                    label: Text(
+                      tag,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: sel
+                            ? KaarbitTheme.textOnAccent
+                            : KaarbitTheme.textMuted,
+                        fontWeight: sel ? FontWeight.w800 : FontWeight.w500,
+                      ),
+                    ),
+                    selected: sel,
+                    showCheckmark: false,
+                    checkmarkColor: KaarbitTheme.textOnAccent,
+                    backgroundColor: KaarbitTheme.chipUnselected,
+                    selectedColor: KaarbitTheme.chipSelected,
+                    side: BorderSide.none,
+                    onSelected: (_) {
+                      setState(() {
+                        if (sel) {
+                          _selectedTags.removeWhere(
+                            (t) => t.toLowerCase() == tag.toLowerCase(),
+                          );
+                        } else if (_selectedTags.length < 5) {
+                          _selectedTags.add(tag);
+                        }
+                      });
+                    },
+                  );
+                }).toList(growable: false),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _customTagCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Add custom tag...',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: _selectedTags.length >= 5
+                        ? null
+                        : () {
+                            final t = _customTagCtrl.text.trim();
+                            if (t.isNotEmpty &&
+                                !_selectedTags.any(
+                                  (e) => e.toLowerCase() == t.toLowerCase(),
+                                )) {
+                              setState(() {
+                                _selectedTags.add(t);
+                                _customTagCtrl.clear();
+                              });
+                            }
+                          },
+                    child: const Text('Add'),
+                  ),
+                ],
+              ),
+              if (_errorMsg != null) ...<Widget>[
+                const SizedBox(height: 10),
+                Text(
+                  _errorMsg!,
+                  style: const TextStyle(
+                    color: KaarbitTheme.dangerRed,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          key: const Key('edit_pack_save_btn'),
+          onPressed: _saving ? null : _save,
+          style: KaarbitTheme.primaryCtaStyle(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 18,
+              vertical: 10,
+            ),
+          ),
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: KaarbitTheme.textOnAccent,
+                  ),
+                )
+              : const Text('Save Changes'),
+        ),
+      ],
     );
   }
 }

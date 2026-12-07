@@ -72,6 +72,8 @@ flutter:
 
   assets:
     - assets/kaarbit-icon.png
+    - assets/kaarbit_icon_neon.png
+    - assets/kaarbit_icon_ink.png
 
   fonts:
     - family: BarlowCondensed

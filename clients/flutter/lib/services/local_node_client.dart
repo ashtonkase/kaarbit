@@ -308,6 +308,51 @@ class LocalNodeClient {
     );
   }
 
+  Future<Map<String, dynamic>> updatePack({
+    required String packId,
+    String? title,
+    String? artist,
+    int? priceCents,
+    String? description,
+    String? coverArtPath,
+    String? coverArtB64,
+    List<String>? tags,
+    String? previewTrackRelPath,
+    String? trailerFilePath,
+    String? seriesId,
+    int? episodeNumber,
+  }) async {
+    return _putJson(
+      '/node/packs/${Uri.encodeComponent(packId)}',
+      <String, dynamic>{
+        'pack_id': packId,
+        'title': ?title,
+        'artist': ?artist,
+        'price_cents': ?priceCents,
+        'description': ?description,
+        'cover_art_path': ?coverArtPath,
+        'cover_art_b64': ?coverArtB64,
+        'tags': ?tags,
+        'preview_track_rel_path': ?previewTrackRelPath,
+        'trailer_file_path': ?trailerFilePath,
+        'series_id': ?seriesId,
+        'episode_number': ?episodeNumber,
+      },
+      timeout: const Duration(minutes: 2),
+    );
+  }
+
+  Future<void> dismissDownload({
+    String jobId = '',
+    String packId = '',
+  }) async {
+    final id = jobId.isNotEmpty ? jobId : packId;
+    final path = id.isEmpty
+        ? '/node/downloads/dismiss'
+        : '/node/downloads/${Uri.encodeComponent(id)}/dismiss';
+    await _postJson(path, const <String, dynamic>{});
+  }
+
   Future<PullProgress> startDownload({
     required String packId,
     String mode = 'receipt',
@@ -425,6 +470,24 @@ class LocalNodeClient {
     }
     final res = await _http
         .post(
+          Uri.parse('$_baseUrl$path'),
+          headers: _headers,
+          body: jsonEncode(body),
+        )
+        .timeout(timeout);
+    return _decode(res);
+  }
+
+  Future<Map<String, dynamic>> _putJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (!isConnected) {
+      throw const LocalNodeException('Local kaarbit-node is not connected.');
+    }
+    final res = await _http
+        .put(
           Uri.parse('$_baseUrl$path'),
           headers: _headers,
           body: jsonEncode(body),
