@@ -44,7 +44,9 @@ class CoverArtwork extends StatelessWidget {
     if (decoded != null) {
       return Image.memory(
         decoded,
+        key: ValueKey<String>('mem:${coverArtB64.length}:${coverArtB64.hashCode}'),
         fit: BoxFit.cover,
+        gaplessPlayback: false,
         errorBuilder: (_, _, _) => _fallback(),
       );
     }
@@ -53,7 +55,9 @@ class CoverArtwork extends StatelessWidget {
       if (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')) {
         return Image.network(
           trimmedUrl,
+          key: ValueKey<String>('net:$trimmedUrl'),
           fit: BoxFit.cover,
+          gaplessPlayback: false,
           errorBuilder: (_, _, _) => _fallback(),
         );
       }
@@ -61,7 +65,9 @@ class CoverArtwork extends StatelessWidget {
       if (urlDecoded != null) {
         return Image.memory(
           urlDecoded,
+          key: ValueKey<String>('urlmem:${trimmedUrl.length}:${trimmedUrl.hashCode}'),
           fit: BoxFit.cover,
+          gaplessPlayback: false,
           errorBuilder: (_, _, _) => _fallback(),
         );
       }

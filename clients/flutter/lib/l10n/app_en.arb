@@ -117,5 +117,6 @@
   "settingsLanguageSubtitle": "Switch the app language immediately without restarting.",
   "settingsLanguageLabel": "Display Language",
   "settingsPayWithPaystack": "Pay with Paystack",
-  "settingsSaveHandle": "Save Handle"
+  "settingsSaveHandle": "Save Handle",
+  "sessionResetNotice": "Session reset — please sign in again."
 }

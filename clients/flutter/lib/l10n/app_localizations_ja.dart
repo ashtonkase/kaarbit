@@ -326,4 +326,7 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => '表示名を保存';
+
+  @override
+  String get sessionResetNotice => 'セッションがリセットされました — もう一度サインインしてください。';
 }

@@ -29,6 +29,49 @@ struct ErrorResponse {
     std::string detail;
 };
 
+struct SessionInvalidatedResponse {
+    std::string error{"session_invalidated"};
+    std::string reason{"user_not_found"};
+    std::string detail{"Session invalidated: user no longer exists"};
+};
+
+struct RegisterUserRequest {
+    std::string user_id;
+    std::string display_name;
+    std::string email;
+};
+
+struct RegisterUserResponse {
+    std::string status{"ok"};
+    std::string user_id;
+    std::string token;
+    std::string display_name;
+    std::string email;
+};
+
+struct MeResponse {
+    std::string user_id;
+    std::string display_name;
+    std::string email;
+    std::string created_at_utc;
+};
+
+struct StoreOpenHttpRequest {
+    std::string store_id;
+    std::string seller_id;
+    std::string user_id;
+    std::string peer_id;
+    std::string store_name;
+    std::string store_icon_b64;
+};
+
+struct StoreOpenHttpResponse {
+    std::string status;
+    std::string store_id;
+    std::string seller_id;
+    bool store_open{false};
+};
+
 struct PaddleWebhookRequest {
     std::string event_id;
     std::string event_type;
@@ -522,6 +565,13 @@ private:
         std::string_view client_ip);
     void apply_cors_headers(HttpResponse& res) const;
     bool verify_admin_key(const HttpRequest& req) const noexcept;
+    boost::asio::awaitable<std::optional<HttpResponse>> require_valid_user_session(
+        const HttpRequest& req,
+        const std::string& user_id);
+    boost::asio::awaitable<HttpResponse> handle_register_user(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_me(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_store_open(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_store_close(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_public_config(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_store_web_ui(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_brand_icon(const HttpRequest& req);

@@ -103,5 +103,6 @@
   "settingsLanguageSubtitle": "앱을 재시작하지 않고 즉시 언어를 전환합니다.",
   "settingsLanguageLabel": "표시 언어",
   "settingsPayWithPaystack": "Paystack으로 결제",
-  "settingsSaveHandle": "닉네임 저장"
+  "settingsSaveHandle": "닉네임 저장",
+  "sessionResetNotice": "세션이 초기화되었습니다 — 다시 로그인해 주세요."
 }

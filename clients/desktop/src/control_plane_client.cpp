@@ -22,6 +22,25 @@
 
 namespace desktop {
 
+struct RegisterUserReq {
+    std::string user_id;
+    std::string display_name;
+    std::string email;
+};
+
+struct OpenStoreReq {
+    std::string store_id;
+    std::string seller_id;
+    std::string peer_id;
+    std::string store_name;
+    std::string store_icon_b64;
+};
+
+struct CloseStoreReq {
+    std::string store_id;
+    std::string seller_id;
+};
+
 namespace asio = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -176,6 +195,7 @@ bool ControlPlaneClient::send_http(
         }
         if (!user_id_header.empty()) {
             req.set("X-User-Id", user_id_header);
+            req.set(http::field::authorization, "Bearer " + user_id_header);
         }
         if (!body.empty()) {
             req.body() = body;
@@ -358,13 +378,19 @@ bool ControlPlaneClient::publish_pack(
 
     int status = 0;
     std::string body;
-    if (!send_http("POST", "/packs/publish", req_json, {}, status, body, out_error)) {
+    if (!send_http("POST", "/packs/publish", req_json, {}, status, body, out_error, req.seller_id)) {
         return false;
     }
     if (status != 200) {
         ApiErrorPayload err_dto{};
-        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
-            out_error = err_dto.error + ": " + err_dto.detail;
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) &&
+            (!err_dto.error.empty() || !err_dto.detail.empty())) {
+            if (status == 401 || err_dto.error == "session_invalidated") {
+                out_error = "session_invalidated: " +
+                            (err_dto.detail.empty() ? err_dto.reason : err_dto.detail);
+            } else {
+                out_error = err_dto.error + ": " + err_dto.detail;
+            }
         } else {
             out_error = "HTTP " + std::to_string(status) + " from /packs/publish";
         }
@@ -372,6 +398,92 @@ bool ControlPlaneClient::publish_pack(
     }
     if (glz::read<glz::opts{.error_on_unknown_keys = false}>(out_response, body)) {
         out_error = "Failed to parse /packs/publish response JSON";
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::register_user(
+    const std::string& user_id,
+    const std::string& display_name,
+    const std::string& email,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(
+        RegisterUserReq{.user_id = user_id, .display_name = display_name, .email = email},
+        req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/auth/register", req_json, {}, status, body, out_error, user_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) && !err_dto.detail.empty()) {
+            out_error = err_dto.error + ": " + err_dto.detail;
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /auth/register";
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::open_store(
+    const std::string& store_id,
+    const std::string& seller_id,
+    const std::string& store_name,
+    const std::string& store_icon_b64,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(
+        OpenStoreReq{
+            .store_id = store_id,
+            .seller_id = seller_id,
+            .peer_id = seller_id,
+            .store_name = store_name,
+            .store_icon_b64 = store_icon_b64,
+        },
+        req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/stores/open", req_json, {}, status, body, out_error, seller_id)) {
+        return false;
+    }
+    if (status != 200) {
+        ApiErrorPayload err_dto{};
+        if (!glz::read<glz::opts{.error_on_unknown_keys = false}>(err_dto, body) &&
+            (!err_dto.error.empty() || !err_dto.detail.empty())) {
+            if (status == 401 || err_dto.error == "session_invalidated") {
+                out_error = "session_invalidated: " +
+                            (err_dto.detail.empty() ? err_dto.reason : err_dto.detail);
+            } else {
+                out_error = err_dto.error + ": " + err_dto.detail;
+            }
+        } else {
+            out_error = "HTTP " + std::to_string(status) + " from /stores/open";
+        }
+        return false;
+    }
+    return true;
+}
+
+bool ControlPlaneClient::close_store(
+    const std::string& store_id,
+    const std::string& seller_id,
+    std::string& out_error) const {
+    std::string req_json;
+    (void)glz::write_json(CloseStoreReq{.store_id = store_id, .seller_id = seller_id}, req_json);
+
+    int status = 0;
+    std::string body;
+    if (!send_http("POST", "/stores/close", req_json, {}, status, body, out_error, seller_id)) {
+        return false;
+    }
+    if (status != 200) {
+        out_error = "HTTP " + std::to_string(status) + " from /stores/close";
         return false;
     }
     return true;

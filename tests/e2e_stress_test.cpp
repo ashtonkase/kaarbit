@@ -193,6 +193,16 @@ control_plane::SignedReceiptToken topup_and_buy_pack(
     const std::string& seller_id,
     const std::string& pack_id,
     std::int64_t amount_cents) {
+    {
+        const auto reg_buyer = send_http_sync(
+            port, http::verb::post, "/auth/register",
+            std::string("{\"user_id\":\"") + buyer_id + "\",\"display_name\":\"Stress Buyer\"}");
+        require(reg_buyer.result() == http::status::ok, "Register buyer failed: " + reg_buyer.body());
+        const auto reg_seller = send_http_sync(
+            port, http::verb::post, "/auth/register",
+            std::string("{\"user_id\":\"") + seller_id + "\",\"display_name\":\"Stress Seller\"}");
+        require(reg_seller.result() == http::status::ok, "Register seller failed: " + reg_seller.body());
+    }
     const control_plane::PaddleWebhookRequest topup_req{
         .event_id = "evt_p5_" + control_plane::generate_uuid_v4(),
         .event_type = "transaction.completed",
@@ -361,6 +371,13 @@ int main() {
         const std::string pack_direct_2 = control_plane::generate_uuid_v4();
         const std::string pack_relay_1 = control_plane::generate_uuid_v4();
         const std::string pack_relay_2 = control_plane::generate_uuid_v4();
+
+        for (const auto& uid : {seller_direct_1, seller_direct_2, seller_relay_origin, relay_1, relay_2}) {
+            const auto reg = send_http_sync(
+                port, http::verb::post, "/auth/register",
+                std::string("{\"user_id\":\"") + uid + "\",\"display_name\":\"Stress Node\"}");
+            require(reg.result() == http::status::ok, "Register stress node failed: " + reg.body());
+        }
 
         // Start 2 Direct Seller nodes.
         CoreNode* seller_d1_node = core_create(

@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show Locale;
+import 'package:flutter/widgets.dart' show Locale, PaintingBinding;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/auth_session.dart';
@@ -78,6 +78,9 @@ class AppState extends ChangeNotifier {
     noticeStore.addListener(_onNoticesChanged);
     playback.addListener(_onPlaybackChanged);
     _presenceSub = this.presence.events.listen(_onPresenceEvent);
+    api.onSessionInvalidated = _onSessionInvalidatedCallback;
+    this.localNode.onSessionInvalidated = _onSessionInvalidatedCallback;
+    this.presence.onSessionInvalidated = _onSessionInvalidatedCallback;
     _loadLocalPrefs();
   }
 
@@ -132,6 +135,8 @@ class AppState extends ChangeNotifier {
   Timer? _nodeEventsReconnectTimer;
   Timer? _pullPollTimer;
   bool _disposed = false;
+  bool _handlingSessionInvalidation = false;
+  String? _sessionResetNotice;
 
   NavTab _currentTab = NavTab.discover;
   Locale _locale = const Locale('en');
@@ -211,7 +216,18 @@ class AppState extends ChangeNotifier {
   bool get isBusy => _isBusy;
   String? get errorMessage => _errorMessage;
   String? get statusMessage => _statusMessage;
+  String? get sessionResetNotice => _sessionResetNotice;
   bool get isAuthenticated => api.isAuthenticated;
+
+  void clearSessionResetNotice() {
+    if (_sessionResetNotice == null) return;
+    _sessionResetNotice = null;
+    notifyListeners();
+  }
+
+  void _onSessionInvalidatedCallback(String reason) {
+    unawaited(handleSessionInvalidated(reason: reason));
+  }
   AuthSession? get session => api.session;
 
   DiscoveryShelf get discoveryShelf => _discoveryShelf;
@@ -623,6 +639,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       _isOnline = await api.checkHealth();
+      if (_isOnline && api.isAuthenticated) {
+        final sessionOk = await api.verifySession();
+        if (!sessionOk) {
+          return;
+        }
+      }
       if (syncLocalNode) {
         await _syncLocalNode();
         if (api.isAuthenticated && !localNode.isConnected) {
@@ -705,23 +727,67 @@ class AppState extends ChangeNotifier {
         tags: _selectedTags.toList(growable: false),
         trustedOnly: _trustedOnly,
       );
-      final mergedStores = <OnlineStoreEntry>[...onlineStores];
-      final seenStoreKeys = <String>{
-        for (final st in onlineStores) ...<String>[
-          if (st.storeId.isNotEmpty) st.storeId.toLowerCase(),
-          if (st.sellerId.isNotEmpty) st.sellerId.toLowerCase(),
-        ],
-      };
-      for (final st in result.stores) {
-        final stKey = st.storeId.toLowerCase();
-        final slKey = st.sellerId.toLowerCase();
-        final already = (stKey.isNotEmpty && seenStoreKeys.contains(stKey)) ||
-            (slKey.isNotEmpty && seenStoreKeys.contains(slKey));
-        if (!already) {
-          mergedStores.add(st);
-          if (stKey.isNotEmpty) seenStoreKeys.add(stKey);
-          if (slKey.isNotEmpty) seenStoreKeys.add(slKey);
+      final mergedStores = <OnlineStoreEntry>[];
+      final storeIndexByKey = <String, int>{};
+
+      void mergeStore(OnlineStoreEntry incoming) {
+        final stKey = incoming.storeId.toLowerCase();
+        final slKey = incoming.sellerId.toLowerCase();
+        var existingIdx = -1;
+        if (stKey.isNotEmpty && storeIndexByKey.containsKey(stKey)) {
+          existingIdx = storeIndexByKey[stKey]!;
+        } else if (slKey.isNotEmpty && storeIndexByKey.containsKey(slKey)) {
+          existingIdx = storeIndexByKey[slKey]!;
         }
+        if (existingIdx < 0) {
+          final idx = mergedStores.length;
+          mergedStores.add(incoming);
+          if (stKey.isNotEmpty) storeIndexByKey[stKey] = idx;
+          if (slKey.isNotEmpty) storeIndexByKey[slKey] = idx;
+          return;
+        }
+        final existing = mergedStores[existingIdx];
+        final seenPackIds = <String>{
+          for (final pk in existing.packs)
+            if (pk.packId.isNotEmpty) pk.packId.toLowerCase(),
+        };
+        final combinedPacks = <PackItem>[...existing.packs];
+        for (final pk in incoming.packs) {
+          if (pk.packId.isNotEmpty &&
+              seenPackIds.add(pk.packId.toLowerCase())) {
+            combinedPacks.add(pk);
+          }
+        }
+        if (combinedPacks.length != existing.packs.length) {
+          mergedStores[existingIdx] = OnlineStoreEntry(
+            storeId: existing.storeId,
+            sellerId: existing.sellerId,
+            storeName: existing.storeName.isNotEmpty
+                ? existing.storeName
+                : incoming.storeName,
+            avatarUrl: existing.avatarUrl.isNotEmpty
+                ? existing.avatarUrl
+                : incoming.avatarUrl,
+            storeIconB64: existing.storeIconB64.isNotEmpty
+                ? existing.storeIconB64
+                : incoming.storeIconB64,
+            onlinePackCount: combinedPacks.length,
+            peerStatus: existing.peerStatus,
+            reputationTag: existing.reputationTag,
+            avgRating: existing.avgRating,
+            ratingCount: existing.ratingCount,
+            verifiedSalesCount: existing.verifiedSalesCount,
+            featuredPack: existing.featuredPack ?? incoming.featuredPack,
+            packs: combinedPacks,
+          );
+        }
+      }
+
+      for (final st in onlineStores) {
+        mergeStore(st);
+      }
+      for (final st in result.stores) {
+        mergeStore(st);
       }
       _onlineStores = mergedStores;
       _liveStores = mergedStores;
@@ -943,6 +1009,14 @@ class AppState extends ChangeNotifier {
           : await localNode.closeStore();
       _isStoreOpen = _nodeStatus.storeOpen;
     } else {
+      if (open) {
+        await api.openStore(
+          storeName: session?.displayName ?? 'KAARBIT Creator',
+          storeIconB64: _storeIconB64,
+        );
+      } else {
+        await api.closeStore();
+      }
       final wsUrl = PresenceClient.deriveWsUrl(api.baseUrl);
       await presence.setStoreOpen(
         open: open,
@@ -982,6 +1056,8 @@ class AppState extends ChangeNotifier {
               fileCount: mp.mediaFiles.isEmpty ? 1 : mp.mediaFiles.length,
               trackNames: mp.trackNames.take(200).toList(growable: false),
             );
+          } on ApiException catch (e) {
+            if (e.isSessionInvalidated) rethrow;
           } catch (_) {}
         }
       }
@@ -991,6 +1067,9 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     await refreshOnlineStores(silent: true);
     await refreshDiscover(silent: true);
+    if (_activeStorefrontId.isNotEmpty) {
+      await fetchStorefront(_activeStorefrontId);
+    }
   }
 
   Future<void> setStoreIconFromFile(String imagePath) async {
@@ -1088,6 +1167,9 @@ class AppState extends ChangeNotifier {
         : '';
 
     var resolvedTrailerPackId = trailerPackId;
+    var resolvedPreviewRel = previewTrackRelPath;
+    var resolvedCoverB64 = coverB64;
+    var resolvedFiles = scannedFiles;
     if (localNode.isConnected) {
       final res = await localNode.mountPack(
         packId: normPackId,
@@ -1108,10 +1190,20 @@ class AppState extends ChangeNotifier {
         episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
       );
       final rawMp = res['mounted_pack'];
-      if (rawMp is Map<String, dynamic>) {
-        final nativeTrailer = (rawMp['trailer_pack_id'] as String?) ?? '';
-        if (nativeTrailer.isNotEmpty) {
-          resolvedTrailerPackId = nativeTrailer;
+      if (rawMp is Map) {
+        final mpMap = Map<String, dynamic>.from(rawMp);
+        final parsedNodePack = MountedPack.fromJson(mpMap);
+        if (parsedNodePack.trailerPackId.isNotEmpty) {
+          resolvedTrailerPackId = parsedNodePack.trailerPackId;
+        }
+        if (parsedNodePack.previewTrackRelPath.isNotEmpty) {
+          resolvedPreviewRel = parsedNodePack.previewTrackRelPath;
+        }
+        if (parsedNodePack.coverArtB64.isNotEmpty) {
+          resolvedCoverB64 = parsedNodePack.coverArtB64;
+        }
+        if (parsedNodePack.mediaFiles.isNotEmpty) {
+          resolvedFiles = parsedNodePack.mediaFiles;
         }
       }
       try {
@@ -1127,6 +1219,8 @@ class AppState extends ChangeNotifier {
         mediaType: normMediaType,
         priceCents: priceCents,
         tags: cleanTags,
+        description: description.trim(),
+        previewTrackRelPath: previewTrackRelPath,
         isTrailer: false,
         trailerPackId: trailerPackId,
         coverArtB64: coverB64,
@@ -1156,14 +1250,14 @@ class AppState extends ChangeNotifier {
       folderPath: folderPath.trim(),
       description: description.trim(),
       coverArtPath: coverArtPath.trim(),
-      coverArtB64: coverB64,
+      coverArtB64: resolvedCoverB64,
       trailerPackId: resolvedTrailerPackId,
       trailerFilePath: trailerFilePath.trim(),
-      previewTrackRelPath: previewTrackRelPath,
+      previewTrackRelPath: resolvedPreviewRel,
       tags: cleanTags,
       seriesId: seriesId,
       episodeNumber: seriesId.isEmpty ? 0 : episodeNumber,
-      mediaFiles: scannedFiles,
+      mediaFiles: resolvedFiles,
     );
 
     _mountedPacks = <MountedPack>[..._mountedPacks, mounted];
@@ -1180,6 +1274,9 @@ class AppState extends ChangeNotifier {
     await refreshLibrary(silent: true);
     await refreshDiscover(silent: true);
     await refreshLiveStores(silent: true);
+    if (_activeStorefrontId.isNotEmpty) {
+      await fetchStorefront(_activeStorefrontId);
+    }
     return mounted;
   }
 
@@ -1627,6 +1724,17 @@ class AppState extends ChangeNotifier {
         try {
           final decoded = jsonDecode(raw) as Map<String, dynamic>;
           final evType = (decoded['type'] as String?) ?? '';
+          final evStatus = (decoded['status'] as String?) ?? '';
+          final evError = (decoded['error'] as String?) ?? '';
+          if (evType == 'session_invalidated' ||
+              (evType == 'error' &&
+                  (evStatus == 'session_invalidated' ||
+                      evError == 'session_invalidated'))) {
+            _onSessionInvalidatedCallback(
+              (decoded['reason'] as String?) ?? 'user_not_found',
+            );
+            return;
+          }
           if (evType == 'store_updated' ||
               evType == 'pack_mounted' ||
               evType == 'pack_updated' ||
@@ -2220,6 +2328,60 @@ class AppState extends ChangeNotifier {
     return out;
   }
 
+  Future<void> handleSessionInvalidated({String reason = 'user_not_found'}) async {
+    if (_disposed || _handlingSessionInvalidation) return;
+    _handlingSessionInvalidation = true;
+    try {
+      await playback.stop();
+      await presence.disconnect(sendStoreClose: false);
+      _pullPollTimer?.cancel();
+      _pullPollTimer = null;
+      _nodeEventsReconnectTimer?.cancel();
+      _nodeEventsReconnectTimer = null;
+      await _nodeEventsSub?.cancel();
+      _nodeEventsSub = null;
+      try {
+        await _nodeEventsSocket?.close();
+      } catch (_) {}
+      _nodeEventsSocket = null;
+      await localNode.resetIdentity();
+      await api.signOut();
+      await prefs?.remove(mountedPacksKey);
+      await prefs?.remove(storeIconB64Key);
+
+      _isStoreOpen = false;
+      _storeIconB64 = '';
+      _mountedPacks = <MountedPack>[];
+      _lastPublishedPackId = '';
+      _discoverPacks = const <PackItem>[];
+      _onlineStores = const <OnlineStoreEntry>[];
+      _liveStores = const <OnlineStoreEntry>[];
+      _activeLibrary = const <LibraryItem>[];
+      _archivedLibrary = const <LibraryItem>[];
+      _localTracks = const <LocalMediaTrack>[];
+      _notifications = const <DropNotification>[];
+      _unreadNotifications = 0;
+      _rawNotices = const <NetworkNotice>[];
+      _walletBalance = null;
+      _sellerSales = const SellerSalesData();
+      _buyerInvoices = const BuyerInvoicesData();
+      _inspectedPack = null;
+      _inspectedSeries = null;
+      _nodeStatus = const NodeStatus();
+      _pullProgress = const PullProgress();
+      _errorMessage = null;
+      _statusMessage = null;
+      _sessionResetNotice = 'Session reset — please sign in again.';
+      try {
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+      } catch (_) {}
+      notifyListeners();
+    } finally {
+      _handlingSessionInvalidation = false;
+    }
+  }
+
   Future<void> signOut() async {
     await playback.stop();
     await presence.disconnect(sendStoreClose: true);
@@ -2241,6 +2403,17 @@ class AppState extends ChangeNotifier {
 
   void _onPresenceEvent(Map<String, dynamic> ev) {
     final type = ev['type'] as String? ?? '';
+    final status = ev['status'] as String? ?? '';
+    final error = ev['error'] as String? ?? '';
+    if (type == 'session_invalidated' ||
+        (type == 'error' &&
+            (status == 'session_invalidated' ||
+                error == 'session_invalidated'))) {
+      _onSessionInvalidatedCallback(
+        (ev['reason'] as String?) ?? 'user_not_found',
+      );
+      return;
+    }
     if (type == 'store_updated' ||
         type == 'pack_mounted' ||
         type == 'pack_updated' ||

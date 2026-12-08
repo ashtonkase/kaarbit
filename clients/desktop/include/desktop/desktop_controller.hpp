@@ -93,6 +93,7 @@ public:
 
     bool connect(const DesktopConfig& config, std::string& out_error);
     void disconnect();
+    void reset_identity();
     bool save_profile_state(std::string& out_error) const;
     bool reset_profile(std::string& out_error);
     bool set_download_dir(const std::filesystem::path& dir, std::string& out_error);

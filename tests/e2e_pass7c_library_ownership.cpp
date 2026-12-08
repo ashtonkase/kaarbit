@@ -428,6 +428,10 @@ int main() {
             ioc.get_executor(),
             [&]() -> asio::awaitable<void> {
                 try {
+                    for (const auto& uid : {creator_id, buyer_id, outsider_id}) {
+                        require((co_await server.ledger_db().register_user(uid, "Pass7c User", "")).status == control_plane::LedgerStatus::Ok,
+                                "Failed to register pass7c user");
+                    }
                     co_await run_pass7c_e2e(port, creator_id, buyer_id, outsider_id, pack_a_id, pack_b_id);
                 } catch (...) {
                     test_err = std::current_exception();

@@ -62,7 +62,9 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
     final out = <PackItem>[];
     final seen = <String>{};
     for (final p in currentStore.packs) {
-      if (!p.isTrailer && p.packId.isNotEmpty && seen.add(p.packId)) {
+      if (!p.isTrailer &&
+          p.packId.isNotEmpty &&
+          seen.add(p.packId.toLowerCase())) {
         out.add(p);
       }
     }
@@ -74,7 +76,7 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
       final pSl = p.sellerId.toLowerCase();
       final matches = (slLow.isNotEmpty && (pSl == slLow || pSt == slLow)) ||
           (stLow.isNotEmpty && (pSt == stLow || pSl == stLow));
-      if (matches && seen.add(p.packId)) {
+      if (matches && seen.add(p.packId.toLowerCase())) {
         out.add(p);
       }
     }

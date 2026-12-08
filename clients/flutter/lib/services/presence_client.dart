@@ -82,6 +82,8 @@ class PresenceClient {
   final StreamController<Map<String, dynamic>> _eventsController =
       StreamController<Map<String, dynamic>>.broadcast();
 
+  void Function(String reason)? onSessionInvalidated;
+
   Stream<Map<String, dynamic>> get events => _eventsController.stream;
   bool get isConnected => _socket != null && !_socket!.isClosed;
   bool get isStoreOpen => _storeOpen;
@@ -336,6 +338,17 @@ class PresenceClient {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
+        final type = decoded['type'] as String? ?? '';
+        final status = decoded['status'] as String? ?? '';
+        final error = decoded['error'] as String? ?? '';
+        if ((type == 'error' &&
+                (status == 'session_invalidated' ||
+                    error == 'session_invalidated')) ||
+            type == 'session_invalidated') {
+          onSessionInvalidated?.call(
+            (decoded['reason'] as String?) ?? 'user_not_found',
+          );
+        }
         _eventsController.add(decoded);
       }
     } catch (_) {}

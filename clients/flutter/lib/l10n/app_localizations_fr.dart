@@ -342,4 +342,8 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => 'Enregistrer le pseudo';
+
+  @override
+  String get sessionResetNotice =>
+      'Session réinitialisée — veuillez vous reconnecter.';
 }

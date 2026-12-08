@@ -184,6 +184,15 @@ int main() {
         const std::string pack_a_id = desktop::DesktopController::generate_uuid_v4();
         const std::string pack_b_id = desktop::DesktopController::generate_uuid_v4();
 
+        {
+            desktop::ControlPlaneClient reg_client(http_url);
+            std::string reg_err;
+            for (const auto& uid : {seller_a_id, seller_b_id, buyer1_id, relay_id, buyer2_id, buyer3_id}) {
+                require(reg_client.register_user(uid, "Pass4A User", "", reg_err),
+                        "Register user failed: " + reg_err);
+            }
+        }
+
         const auto buyer1_storage = temp_root / "buyer1_storage";
         const auto buyer1_custom_dl = temp_root / "buyer1_custom_downloads";
         const auto buyer1_state_path = temp_root / "buyer1_profile" / "state.json";

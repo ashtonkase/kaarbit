@@ -188,6 +188,8 @@ asio::awaitable<void> run_paystack_tests(control_plane::ControlPlaneServer& serv
     const std::string ngn_ref = "psk_ngn_" + control_plane::generate_uuid_v4();
     const std::string usd_ref = "psk_usd_" + control_plane::generate_uuid_v4();
 
+    require((co_await db.register_user(buyer_id, "Paystack Buyer", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer");
+
     const std::string ngn_payload =
         R"({"event":"charge.success","data":{"reference":")" + ngn_ref +
         R"(","amount":1650000,"currency":"NGN","metadata":{"buyer_id":")" + buyer_id + R"("}}})";
@@ -460,6 +462,13 @@ int main() {
                 dcfg.storage_dir = tmp_dir;
                 dcfg.download_dir = tmp_dir / "downloads";
                 dcfg.state_file_path = tmp_dir / "state.json";
+
+                {
+                    desktop::ControlPlaneClient reg_client(dcfg.server_http_url);
+                    std::string reg_err;
+                    require(reg_client.register_user(dcfg.user_id, "PaystackDesktopBuyer", "", reg_err),
+                            "Register desktop buyer failed: " + reg_err);
+                }
 
                 std::string err;
                 require(controller.connect(dcfg, err), "DesktopController::connect failed: " + err);

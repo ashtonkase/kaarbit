@@ -342,4 +342,8 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => 'Namen speichern';
+
+  @override
+  String get sessionResetNotice =>
+      'Sitzung zurückgesetzt — bitte erneut anmelden.';
 }

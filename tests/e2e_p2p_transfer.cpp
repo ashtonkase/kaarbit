@@ -177,6 +177,18 @@ control_plane::SignedReceiptToken topup_and_buy_pack(
     const std::string& seller_id,
     const std::string& pack_id,
     std::int64_t amount_cents) {
+    // 0. Register buyer and seller in users table.
+    {
+        const auto reg_buyer = send_http_sync(
+            port, http::verb::post, "/auth/register",
+            std::string("{\"user_id\":\"") + buyer_id + "\",\"display_name\":\"Test Buyer\"}");
+        require(reg_buyer.result() == http::status::ok, "Register buyer failed: " + reg_buyer.body());
+        const auto reg_seller = send_http_sync(
+            port, http::verb::post, "/auth/register",
+            std::string("{\"user_id\":\"") + seller_id + "\",\"display_name\":\"Test Seller\"}");
+        require(reg_seller.result() == http::status::ok, "Register seller failed: " + reg_seller.body());
+    }
+
     // 1. Paddle top-up ($20.00)
     const control_plane::PaddleWebhookRequest topup_req{
         .event_id = "evt_p2_" + control_plane::generate_uuid_v4(),

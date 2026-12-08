@@ -291,6 +291,10 @@ int main() {
             ioc.get_executor(),
             [&]() -> asio::awaitable<void> {
                 try {
+                    for (const auto& uid : {creator_id, follower_a, follower_b}) {
+                        require((co_await server.ledger_db().register_user(uid, "Pass7b User", "")).status == control_plane::LedgerStatus::Ok,
+                                "Failed to register pass7b user");
+                    }
                     co_await run_series_and_notifications_e2e(port, creator_id, follower_a, follower_b);
                 } catch (...) {
                     test_err = std::current_exception();

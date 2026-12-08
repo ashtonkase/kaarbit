@@ -337,6 +337,13 @@ int main() {
         buyer_id = control_plane::generate_uuid_v4();
         pack_id = control_plane::generate_uuid_v4();
 
+        for (const auto& uid : {seller_id, buyer_id}) {
+            const auto reg = send_http_sync(
+                cp_port, http::verb::post, "/auth/register",
+                std::string("{\"user_id\":\"") + uid + "\",\"display_name\":\"Pass14 User\"}");
+            require(reg.result() == http::status::ok, "Register user failed: " + reg.body());
+        }
+
         temp_root = std::filesystem::temp_directory_path() / ("kaarbit_pass14_test_" + pack_id.substr(0, 8));
         const auto pack_dir = temp_root / "pack";
         const auto buyer_dl = temp_root / "buyer_dl";

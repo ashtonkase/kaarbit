@@ -77,6 +77,8 @@ struct WsInboundMessage {
 struct WsAckMessage {
     std::string type;
     std::string status;
+    std::string error;
+    std::string reason;
     std::string detail;
     std::int64_t ttl_seconds{0};
     std::string public_key_hex;
@@ -528,6 +530,17 @@ private:
                 presence_->register_peer_session(active_peer, shared_from_this());
             }
 
+            if (!(co_await presence_->verify_user_exists(target_seller))) {
+                enqueue_text(to_json_string(WsAckMessage{
+                    .type = "error",
+                    .status = "session_invalidated",
+                    .error = "session_invalidated",
+                    .reason = "user_not_found",
+                    .detail = "Session invalidated: user no longer exists",
+                }));
+                co_return;
+            }
+
             const bool refreshed = co_await presence_->refresh_store_heartbeat(
                 target_store, target_seller, active_peer, msg.store_name, msg.store_icon_b64);
             enqueue_text(to_json_string(WsAckMessage{
@@ -590,6 +603,19 @@ private:
                     .detail = "announce_pack requires registered peer_id and pack_id",
                 }));
                 co_return;
+            }
+            {
+                const std::string check_uid = !active_seller.empty() ? active_seller : active_peer;
+                if (!(co_await presence_->verify_user_exists(check_uid))) {
+                    enqueue_text(to_json_string(WsAckMessage{
+                        .type = "error",
+                        .status = "session_invalidated",
+                        .error = "session_invalidated",
+                        .reason = "user_not_found",
+                        .detail = "Session invalidated: user no longer exists",
+                    }));
+                    co_return;
+                }
             }
             if (role == "seller" && active_store.empty()) {
                 if (const auto live = presence_->resolve_live_store_identity(active_seller)) {
@@ -910,6 +936,18 @@ PresenceService::PresenceService(
 
 PresenceService::~PresenceService() {
     stop();
+}
+
+asio::awaitable<bool> PresenceService::verify_user_exists(std::string user_id) const {
+    std::function<asio::awaitable<bool>(std::string)> fn;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        fn = user_exists_validator_;
+    }
+    if (!fn) {
+        co_return true;
+    }
+    co_return co_await fn(std::move(user_id));
 }
 
 void PresenceService::start() {

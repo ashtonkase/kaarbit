@@ -202,16 +202,26 @@ class OnlineStoreEntry {
     final packs = <PackItem>[];
     if (rawPacks is List) {
       for (final raw in rawPacks) {
-        if (raw is Map<String, dynamic>) {
-          packs.add(PackItem.fromDiscoveryJson(wrapPack(raw)));
+        if (raw is Map) {
+          try {
+            packs.add(
+              PackItem.fromDiscoveryJson(
+                wrapPack(Map<String, dynamic>.from(raw)),
+              ),
+            );
+          } catch (_) {}
         }
       }
     }
 
     PackItem? featured;
     final rawFeatured = json['featured_pack'];
-    if (rawFeatured is Map<String, dynamic>) {
-      featured = PackItem.fromDiscoveryJson(wrapPack(rawFeatured));
+    if (rawFeatured is Map) {
+      try {
+        featured = PackItem.fromDiscoveryJson(
+          wrapPack(Map<String, dynamic>.from(rawFeatured)),
+        );
+      } catch (_) {}
     } else if (packs.isNotEmpty) {
       featured = packs.first;
     }

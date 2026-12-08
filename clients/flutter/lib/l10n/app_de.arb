@@ -103,5 +103,6 @@
   "settingsLanguageSubtitle": "Wechsle die App-Sprache sofort ohne Neustart.",
   "settingsLanguageLabel": "Anzeigesprache",
   "settingsPayWithPaystack": "Mit Paystack bezahlen",
-  "settingsSaveHandle": "Namen speichern"
+  "settingsSaveHandle": "Namen speichern",
+  "sessionResetNotice": "Sitzung zurückgesetzt — bitte erneut anmelden."
 }

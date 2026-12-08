@@ -103,5 +103,6 @@
   "settingsLanguageSubtitle": "Changez la langue de l'application instantanément sans redémarrer.",
   "settingsLanguageLabel": "Langue d'affichage",
   "settingsPayWithPaystack": "Payer avec Paystack",
-  "settingsSaveHandle": "Enregistrer le pseudo"
+  "settingsSaveHandle": "Enregistrer le pseudo",
+  "sessionResetNotice": "Session réinitialisée — veuillez vous reconnecter."
 }

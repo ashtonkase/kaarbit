@@ -164,6 +164,15 @@ int main() {
         const std::string buyer_id = desktop::DesktopController::generate_uuid_v4();
         const std::string pack_id = desktop::DesktopController::generate_uuid_v4();
 
+        {
+            desktop::ControlPlaneClient reg_client(http_url);
+            std::string reg_err;
+            require(reg_client.register_user(seller_id, "StudioSeller", "", reg_err),
+                    "Register seller failed: " + reg_err);
+            require(reg_client.register_user(buyer_id, "CrateBuyer", "", reg_err),
+                    "Register buyer failed: " + reg_err);
+        }
+
         desktop::DesktopController seller_ctrl;
         desktop::DesktopController buyer_ctrl;
         std::string err;

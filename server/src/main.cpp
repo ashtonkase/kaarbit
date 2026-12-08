@@ -45,7 +45,7 @@ std::uint16_t parse_port_or(const std::string& raw, std::uint16_t fallback) noex
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     static_assert(sizeof(p2p::PacketHeader) == 10, "PacketHeader must be exactly 10 bytes");
 
     try {
@@ -60,6 +60,19 @@ int main() {
             "host=127.0.0.1 port=5432 dbname=kaarbit user=postgres");
         config.redis_host = get_env_or("KAARBIT_REDIS_HOST", "127.0.0.1");
         config.redis_port = get_env_or("KAARBIT_REDIS_PORT", "6379");
+        {
+            const std::string disable_redis = get_env_or("KAARBIT_DISABLE_REDIS", "");
+            const std::string enable_redis = get_env_or("KAARBIT_ENABLE_REDIS", "");
+            if (disable_redis == "1" || disable_redis == "true" ||
+                enable_redis == "0" || enable_redis == "false") {
+                config.enable_redis = false;
+            }
+            for (int i = 1; i < argc; ++i) {
+                if (std::string_view(argv[i]) == "--disable-redis") {
+                    config.enable_redis = false;
+                }
+            }
+        }
         config.paddle_webhook_secret = get_env_or(
             "KAARBIT_PADDLE_SECRET",
             "dev_paddle_webhook_secret");

@@ -150,6 +150,9 @@ asio::awaitable<void> run_control_plane_pass1_checks(control_plane::ControlPlane
     const std::string pack_id = control_plane::generate_uuid_v4();
     const std::string small_pack_id = control_plane::generate_uuid_v4();
 
+    require((co_await db.register_user(buyer_id, "Pass1 Buyer", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer");
+    require((co_await db.register_user(seller_id, "Pass1 Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller");
+
     // Connect both Seller and Buyer WS sockets to verify live purchase_confirmed & download_completed events.
     const asio::ip::tcp::endpoint ep{asio::ip::make_address("127.0.0.1"), port};
     const std::string host = "127.0.0.1:" + std::to_string(port);
@@ -553,6 +556,13 @@ void run_desktop_pass1_checks(const control_plane::ServerConfig& cfg, std::uint1
     const std::string seller_id = desktop::DesktopController::generate_uuid_v4();
     const std::string pack_id = desktop::DesktopController::generate_uuid_v4();
     const auto seller_state_path = temp_root / "profiles" / "seller_test" / "state.json";
+
+    {
+        desktop::ControlPlaneClient reg_client(http_url);
+        std::string reg_err;
+        require(reg_client.register_user(seller_id, "MultiFileSeller", "", reg_err),
+                "Register seller failed: " + reg_err);
+    }
 
     desktop::DesktopController seller;
     std::string err;

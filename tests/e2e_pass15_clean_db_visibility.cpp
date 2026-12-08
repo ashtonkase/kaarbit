@@ -220,7 +220,7 @@ void create_clean_test_db(const std::string& db_name) {
 
     try {
         const std::filesystem::path sql_dir = std::filesystem::path(KAARBIT_SOURCE_DIR) / "sql";
-        static constexpr std::array<const char*, 9> kMigrations = {
+        static constexpr std::array<const char*, 10> kMigrations = {
             "001_double_entry_ledger.sql",
             "002_seed_system_accounts.sql",
             "003_redownloads_and_invoices.sql",
@@ -230,6 +230,7 @@ void create_clean_test_db(const std::string& db_name) {
             "007_discovery_and_tags.sql",
             "008_series_and_notifications.sql",
             "009_library_entitlements.sql",
+            "010_users_and_sessions.sql",
         };
         for (const char* file : kMigrations) {
             exec_sql_checked(conn, read_text_file(sql_dir / file), file);
@@ -366,6 +367,13 @@ int main() {
         const std::string buyer_id = control_plane::generate_uuid_v4();
         const std::string pack_a = control_plane::generate_uuid_v4();
         const std::string pack_b = control_plane::generate_uuid_v4();
+
+        for (const auto& uid : {seller_a_id, seller_b_id, buyer_id}) {
+            const auto reg = send_http_sync(
+                cp_port, http::verb::post, "/auth/register",
+                std::string("{\"user_id\":\"") + uid + "\",\"display_name\":\"Pass15 User\"}");
+            require(reg.result() == http::status::ok, "Register user failed: " + reg.body());
+        }
 
         temp_root = std::filesystem::temp_directory_path() / ("kaarbit_pass15_test_" + suffix);
         const auto pack_a_dir = temp_root / "pack_a";

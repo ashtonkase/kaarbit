@@ -24,6 +24,20 @@ void main() {
     final seen = <http.Request>[];
     final client = MockClient((req) async {
       seen.add(req);
+      if (req.method == 'POST' && req.url.path == '/auth/register') {
+        expect(req.headers['X-User-Id'], testUuid);
+        expect(req.headers['Authorization'], 'Bearer $testUuid');
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'status': 'ok',
+            'user_id': testUuid,
+            'token': testUuid,
+            'display_name': 'Kaarbit Tester',
+            'email': 'tester@kaarbit.ng',
+          }),
+          200,
+        );
+      }
       if (req.method == 'GET' && req.url.path == '/wallet/balance') {
         expect(req.url.queryParameters['user_id'], testUuid);
         expect(req.headers['X-User-Id'], testUuid);
@@ -52,7 +66,7 @@ void main() {
     expect(session.userId, testUuid);
     expect(session.token, testUuid);
     expect(api.isAuthenticated, isTrue);
-    expect(seen.single.url.path, '/wallet/balance');
+    expect(seen.single.url.path, '/auth/register');
 
     final generated = ApiClient.generateUuidV4();
     expect(ApiClient.isValidUuid(generated), isTrue);

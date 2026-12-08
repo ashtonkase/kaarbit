@@ -203,6 +203,11 @@ asio::awaitable<void> run_acceptance_gate(control_plane::ControlPlaneServer& ser
     const std::string pack_id = control_plane::generate_uuid_v4();
     const std::string paddle_event_id = "evt_" + control_plane::generate_uuid_v4();
 
+    require((co_await db.register_user(buyer_id, "Audit Buyer", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer");
+    require((co_await db.register_user(seller_id, "Audit Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller");
+    require((co_await db.register_user(relay_id, "Audit Relay", "")).status == control_plane::LedgerStatus::Ok, "Failed to register relay");
+    require((co_await db.register_user(other_relay_id, "Audit Other Relay", "")).status == control_plane::LedgerStatus::Ok, "Failed to register other relay");
+
     // 1. Verify invalid Paddle HMAC-SHA256 signature is rejected (HTTP 401).
     const control_plane::PaddleWebhookRequest topup_req{
         .event_id = paddle_event_id,

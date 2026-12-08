@@ -71,6 +71,24 @@ public:
         PublishPackApiResponse& out_response,
         std::string& out_error) const;
 
+    bool register_user(
+        const std::string& user_id,
+        const std::string& display_name,
+        const std::string& email,
+        std::string& out_error) const;
+
+    bool open_store(
+        const std::string& store_id,
+        const std::string& seller_id,
+        const std::string& store_name,
+        const std::string& store_icon_b64,
+        std::string& out_error) const;
+
+    bool close_store(
+        const std::string& store_id,
+        const std::string& seller_id,
+        std::string& out_error) const;
+
     bool update_pack(
         const UpdatePackApiRequest& req,
         UpdatePackApiResponse& out_response,

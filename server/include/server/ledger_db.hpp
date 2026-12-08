@@ -28,7 +28,27 @@ enum class LedgerStatus {
     NotFound,
     AlreadyClaimed,
     Conflict,
+    SessionInvalidated,
     DatabaseError,
+};
+
+struct UserRecord {
+    std::string id;
+    std::string display_name;
+    std::string email;
+    std::string created_at_utc;
+};
+
+struct UserMutationResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    UserRecord user;
+};
+
+struct UserExistsResult {
+    bool ok{false};
+    bool exists{false};
+    std::string error_message;
 };
 
 struct TopupResult {
@@ -80,12 +100,17 @@ struct PublishPackInput {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::int64_t price_cents{1000};
+    std::string description;
     std::string cover_art_b64;
     bool has_inline_trailer{false};
     std::string trailer_title;
     std::vector<std::string> tags;
     std::string series_id;
     std::int32_t episode_number{0};
+    std::string preview_track_rel_path;
+    std::string file_name;
+    std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
 };
 
 struct PublishPackResult {
@@ -335,6 +360,11 @@ struct CatalogPackRecord {
     bool is_trailer{false};
     std::string trailer_pack_id;
     std::int64_t price_cents{1000};
+    std::string description;
+    std::string preview_track_rel_path;
+    std::string file_name;
+    std::uint32_t file_count{1};
+    std::vector<std::string> track_names;
     std::string cover_art_b64;
     std::vector<std::string> tags;
     std::string series_id;
@@ -344,6 +374,7 @@ struct CatalogPackRecord {
     bool is_owned{false};
     bool is_creator{false};
     bool is_archived{false};
+    bool is_mounted{true};
     bool seeder_online{false};
 };
 
@@ -513,6 +544,25 @@ public:
         std::string buyer_user_id,
         std::string pack_id,
         std::string fx_rate_ngn);
+
+    bool ensure_schema_sync();
+
+    boost::asio::awaitable<UserMutationResult> register_user(
+        std::string user_id,
+        std::string display_name,
+        std::string email);
+
+    boost::asio::awaitable<UserMutationResult> get_user(std::string user_id);
+
+    boost::asio::awaitable<UserExistsResult> user_exists(std::string user_id);
+
+    boost::asio::awaitable<bool> set_pack_mounted(
+        std::string seller_id,
+        std::string pack_id,
+        bool mounted);
+
+    boost::asio::awaitable<CatalogPacksQueryResult> list_mounted_packs_for_sellers(
+        std::vector<std::string> seller_ids);
 
     boost::asio::awaitable<PublishPackResult> publish_pack_listing(PublishPackInput input);
     boost::asio::awaitable<std::optional<std::string>> get_pack_seller_id(std::string pack_id);

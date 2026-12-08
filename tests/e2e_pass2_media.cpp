@@ -161,6 +161,10 @@ asio::awaitable<void> run_control_plane_pass2_checks(control_plane::ControlPlane
     const std::string buyer1_id = control_plane::generate_uuid_v4();
     const std::string buyer2_id = control_plane::generate_uuid_v4();
 
+    require((co_await db.register_user(seller_id, "Pass2 Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller");
+    require((co_await db.register_user(buyer1_id, "Pass2 Buyer1", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer1");
+    require((co_await db.register_user(buyer2_id, "Pass2 Buyer2", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer2");
+
     const std::string music_pack_id = control_plane::generate_uuid_v4();
     const std::string movie_pack_id = control_plane::generate_uuid_v4();
     const std::string trailer_pack_id = control_plane::generate_uuid_v4();
@@ -580,6 +584,15 @@ void run_desktop_pass2_checks(const control_plane::ServerConfig& cfg, std::uint1
     const std::string buyer_id = desktop::DesktopController::generate_uuid_v4();
     const std::string movie_pack_id = desktop::DesktopController::generate_uuid_v4();
     const std::string trailer_pack_id = desktop::DesktopController::generate_uuid_v4();
+
+    {
+        desktop::ControlPlaneClient reg_client(http_url);
+        std::string reg_err;
+        require(reg_client.register_user(seller_id, "IndieDirector", "", reg_err),
+                "Register seller failed: " + reg_err);
+        require(reg_client.register_user(buyer_id, "Pass2DesktopBuyer", "", reg_err),
+                "Register buyer failed: " + reg_err);
+    }
 
     desktop::DesktopController seller;
     desktop::DesktopController buyer;

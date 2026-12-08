@@ -327,4 +327,7 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => '닉네임 저장';
+
+  @override
+  String get sessionResetNotice => '세션이 초기화되었습니다 — 다시 로그인해 주세요.';
 }

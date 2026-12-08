@@ -342,4 +342,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => 'Salvar nome';
+
+  @override
+  String get sessionResetNotice => 'Sessão redefinida — entre novamente.';
 }

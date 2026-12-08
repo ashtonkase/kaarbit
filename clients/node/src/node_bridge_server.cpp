@@ -48,6 +48,8 @@ namespace detail {
 struct ErrorDto {
     bool ok{false};
     std::string error;
+    std::string reason;
+    std::string detail;
 };
 
 struct MountedPackDto {
@@ -64,6 +66,7 @@ struct MountedPackDto {
     std::vector<std::string> tags;
     std::string series_id;
     std::int32_t episode_number{0};
+    std::uint32_t file_count{1};
     std::vector<desktop::PackMediaFile> media_files;
 };
 
@@ -316,6 +319,29 @@ http::response<http::string_body> make_json_response(
     return res;
 }
 
+http::response<http::string_body> make_node_error_response(
+    const std::string& err,
+    unsigned version,
+    bool keep_alive) {
+    if (err.find("session_invalidated") != std::string::npos) {
+        return make_json_response(
+            http::status::unauthorized,
+            to_json(ErrorDto{
+                .ok = false,
+                .error = "session_invalidated",
+                .reason = "user_not_found",
+                .detail = err,
+            }),
+            version,
+            keep_alive);
+    }
+    return make_json_response(
+        http::status::bad_request,
+        to_json(ErrorDto{.ok = false, .error = err}),
+        version,
+        keep_alive);
+}
+
 } // namespace
 
 struct NodeBridgeServer::Impl {
@@ -541,6 +567,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                             .tags = mp.tags,
                             .series_id = mp.series_id,
                             .episode_number = mp.episode_number,
+                            .file_count = static_cast<std::uint32_t>(std::max<std::size_t>(mp.media_files.size(), 1U)),
                             .media_files = mp.media_files,
                         });
                     }
@@ -636,11 +663,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                     }
                     std::string err;
                     if (!controller_.seller_set_store_open(true, err)) {
-                        res = make_json_response(
-                            http::status::bad_request,
-                            to_json(ErrorDto{.ok = false, .error = err}),
-                            req.version(),
-                            false);
+                        res = make_node_error_response(err, req.version(), false);
                     } else {
                         res = make_json_response(
                             http::status::ok, to_json(build_status_dto()), req.version(), false);
@@ -648,11 +671,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                 } else if (req.method() == http::verb::post && path == "/node/store/close") {
                     std::string err;
                     if (!controller_.seller_set_store_open(false, err)) {
-                        res = make_json_response(
-                            http::status::bad_request,
-                            to_json(ErrorDto{.ok = false, .error = err}),
-                            req.version(),
-                            false);
+                        res = make_node_error_response(err, req.version(), false);
                     } else {
                         res = make_json_response(
                             http::status::ok, to_json(build_status_dto()), req.version(), false);
@@ -688,11 +707,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                         };
                         std::string err;
                         if (!controller_.seller_mount_pack(mreq, err)) {
-                            res = make_json_response(
-                                http::status::bad_request,
-                                to_json(ErrorDto{.ok = false, .error = err}),
-                                req.version(),
-                                false);
+                            res = make_node_error_response(err, req.version(), false);
                         } else {
                             const auto mounted = controller_.mounted_packs();
                             MountedPackDto mounted_dto{};
@@ -712,6 +727,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                                         .tags = mp.tags,
                                         .series_id = mp.series_id,
                                         .episode_number = mp.episode_number,
+                                        .file_count = static_cast<std::uint32_t>(std::max<std::size_t>(mp.media_files.size(), 1U)),
                                         .media_files = mp.media_files,
                                     };
                                     break;
@@ -766,11 +782,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                         };
                         std::string err;
                         if (!controller_.seller_update_pack(ureq, err)) {
-                            res = make_json_response(
-                                http::status::bad_request,
-                                to_json(ErrorDto{.ok = false, .error = err}),
-                                req.version(),
-                                false);
+                            res = make_node_error_response(err, req.version(), false);
                         } else {
                             const auto mounted = controller_.mounted_packs();
                             MountedPackDto mounted_dto{};
@@ -790,6 +802,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                                         .tags = mp.tags,
                                         .series_id = mp.series_id,
                                         .episode_number = mp.episode_number,
+                                        .file_count = static_cast<std::uint32_t>(std::max<std::size_t>(mp.media_files.size(), 1U)),
                                         .media_files = mp.media_files,
                                     };
                                     break;
@@ -842,11 +855,7 @@ bool NodeBridgeServer::start(std::string& out_error) {
                     } else {
                         std::string err;
                         if (!controller_.seller_unmount_pack(body.pack_id, err)) {
-                            res = make_json_response(
-                                http::status::bad_request,
-                                to_json(ErrorDto{.ok = false, .error = err}),
-                                req.version(),
-                                false);
+                            res = make_node_error_response(err, req.version(), false);
                         } else {
                             const auto status_dto = build_status_dto();
                             res = make_json_response(
@@ -979,6 +988,15 @@ bool NodeBridgeServer::start(std::string& out_error) {
                         const auto result = controller_.verify_watermark(std::filesystem::path(body.file_path));
                         res = make_json_response(http::status::ok, to_json(result), req.version(), false);
                     }
+                } else if (req.method() == http::verb::post && path == "/node/reset") {
+                    std::lock_guard cfg_lock(config_mu_);
+                    controller_.reset_identity();
+                    configured_.store(false, std::memory_order_release);
+                    res = make_json_response(
+                        http::status::ok,
+                        to_json(build_status_dto()),
+                        req.version(),
+                        false);
                 } else if (req.method() == http::verb::post && path == "/node/shutdown") {
                     res = make_json_response(
                         http::status::ok, to_json(ShutdownResponseDto{}), req.version(), false);

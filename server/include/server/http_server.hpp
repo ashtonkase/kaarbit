@@ -62,6 +62,13 @@ public:
         const auto addr = asio::ip::make_address(config_.bind_address);
         const asio::ip::tcp::endpoint ep{addr, config_.port};
 
+        (void)ledger_db_.ensure_schema_sync();
+        presence_->set_user_exists_validator(
+            [this](std::string user_id) -> boost::asio::awaitable<bool> {
+                const auto chk = co_await ledger_db_.user_exists(std::move(user_id));
+                co_return !chk.ok || chk.exists;
+            });
+
         acceptor_.open(ep.protocol());
         acceptor_.set_option(asio::socket_base::reuse_address(true));
         acceptor_.bind(ep);

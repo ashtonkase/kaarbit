@@ -15,11 +15,20 @@ import '../models/series_item.dart';
 import '../models/wallet_balance.dart';
 
 class ApiException implements Exception {
-  const ApiException(this.message, {this.statusCode, this.errorCode});
+  const ApiException(
+    this.message, {
+    this.statusCode,
+    this.errorCode,
+    this.reason,
+  });
 
   final String message;
   final int? statusCode;
   final String? errorCode;
+  final String? reason;
+
+  bool get isSessionInvalidated =>
+      statusCode == 401 || errorCode == 'session_invalidated';
 
   @override
   String toString() => message;
@@ -296,6 +305,7 @@ class ApiClient {
 
   late String _baseUrl;
   AuthSession? _session;
+  void Function(String reason)? onSessionInvalidated;
 
   String get baseUrl => _baseUrl;
   AuthSession? get session => _session;
@@ -369,25 +379,96 @@ class ApiClient {
       );
     }
 
-    final uri = _buildUri('/wallet/balance', <String, dynamic>{
-      'user_id': normalizedId,
-    });
-    await _getJson(uri, headersOverride: _headersForUser(normalizedId));
-
     final trimmedName = displayName.trim();
     final trimmedEmail = email.trim();
     final fallbackName = trimmedEmail.contains('@')
         ? trimmedEmail.split('@').first
         : 'KAARBIT Member';
+    final resolvedName =
+        trimmedName.isNotEmpty ? trimmedName : fallbackName;
+
+    try {
+      final res = await _http
+          .post(
+            Uri.parse('$_baseUrl/auth/register'),
+            headers: _headersForUser(normalizedId),
+            body: jsonEncode(<String, dynamic>{
+              'user_id': normalizedId,
+              'display_name': resolvedName,
+              'email': trimmedEmail,
+            }),
+          )
+          .timeout(_timeout);
+      _decodeResponse(res);
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      // Fallback for older server builds without /auth/register.
+      final uri = _buildUri('/wallet/balance', <String, dynamic>{
+        'user_id': normalizedId,
+      });
+      await _getJson(uri, headersOverride: _headersForUser(normalizedId));
+    } catch (e) {
+      throw ApiException('Network error: $e');
+    }
+
     final session = AuthSession(
       token: normalizedId,
       userId: normalizedId,
-      displayName: trimmedName.isNotEmpty ? trimmedName : fallbackName,
+      displayName: resolvedName,
       email: trimmedEmail,
       isLocalProfile: false,
     );
     await _persistSession(session);
     return session;
+  }
+
+  /// Verifies the cached session against `GET /me`. Returns `false` if the
+  /// server responds with 401 `session_invalidated` (triggering
+  /// [onSessionInvalidated]), or `true` if valid or on legacy servers (404).
+  Future<bool> verifySession() async {
+    if (!isAuthenticated) return false;
+    try {
+      final uri = _buildUri('/me', const <String, dynamic>{});
+      await _getJson(uri);
+      return true;
+    } on ApiException catch (e) {
+      if (e.isSessionInvalidated) {
+        return false;
+      }
+      // Do not log user out on transient network errors or legacy 404.
+      return true;
+    }
+  }
+
+  Future<void> openStore({
+    String storeName = '',
+    String storeIconB64 = '',
+  }) async {
+    final uid = _requireUserId();
+    try {
+      await _postJson('/stores/open', <String, dynamic>{
+        'store_id': uid,
+        'seller_id': uid,
+        'peer_id': uid,
+        if (storeName.trim().isNotEmpty) 'store_name': storeName.trim(),
+        if (storeIconB64.isNotEmpty) 'store_icon_b64': storeIconB64,
+      });
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+    }
+  }
+
+  Future<void> closeStore() async {
+    final uid = currentUserId;
+    if (uid.isEmpty) return;
+    try {
+      await _postJson('/stores/close', <String, dynamic>{
+        'store_id': uid,
+        'seller_id': uid,
+      });
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+    }
   }
 
   /// Generates a fresh RFC 4122 UUIDv4 account ID and verifies it against
@@ -452,22 +533,31 @@ class ApiClient {
     final items = <PackItem>[];
     if (rawItems is List) {
       for (final entry in rawItems) {
-        if (entry is Map<String, dynamic>) {
-          final parsed = PackItem.fromDiscoveryJson(entry);
-          if (!parsed.isTrailer) {
-            items.add(parsed);
-          }
+        if (entry is Map) {
+          try {
+            final parsed =
+                PackItem.fromDiscoveryJson(Map<String, dynamic>.from(entry));
+            if (!parsed.isTrailer) {
+              items.add(parsed);
+            }
+          } catch (_) {}
         }
       }
     }
 
     final rawStores = data['stores'];
-    final stores = rawStores is List
-        ? rawStores
-            .whereType<Map<String, dynamic>>()
-            .map(OnlineStoreEntry.fromJson)
-            .toList(growable: false)
-        : const <OnlineStoreEntry>[];
+    final stores = <OnlineStoreEntry>[];
+    if (rawStores is List) {
+      for (final raw in rawStores) {
+        if (raw is Map) {
+          try {
+            stores.add(
+              OnlineStoreEntry.fromJson(Map<String, dynamic>.from(raw)),
+            );
+          } catch (_) {}
+        }
+      }
+    }
 
     final rawAvailTags = data['available_tags'];
     final availableTags = rawAvailTags is List
@@ -515,10 +605,15 @@ class ApiClient {
     final data = await _getJson(uri);
     final rawPacks = data['packs'];
     if (rawPacks is! List) return const <PackItem>[];
-    return rawPacks
-        .whereType<Map<String, dynamic>>()
-        .map(PackItem.fromCatalogJson)
-        .toList(growable: false);
+    final packs = <PackItem>[];
+    for (final raw in rawPacks) {
+      if (raw is Map) {
+        try {
+          packs.add(PackItem.fromCatalogJson(Map<String, dynamic>.from(raw)));
+        } catch (_) {}
+      }
+    }
+    return packs;
   }
 
   /// `POST /ratings`
@@ -884,10 +979,17 @@ class ApiClient {
       final data = await _getJson(uri);
       final rawStores = data['stores'];
       if (rawStores is List) {
-        return rawStores
-            .whereType<Map<String, dynamic>>()
-            .map(OnlineStoreEntry.fromJson)
-            .toList(growable: false);
+        final stores = <OnlineStoreEntry>[];
+        for (final raw in rawStores) {
+          if (raw is Map) {
+            try {
+              stores.add(
+                OnlineStoreEntry.fromJson(Map<String, dynamic>.from(raw)),
+              );
+            } catch (_) {}
+          }
+        }
+        return stores;
       }
     } catch (_) {
       // Fallback to /stores/online if talking to an older server build.
@@ -947,10 +1049,15 @@ class ApiClient {
     final data = await _getJson(uri);
     final rawStores = data['stores'];
     if (rawStores is! List) return const <OnlineStoreEntry>[];
-    return rawStores
-        .whereType<Map<String, dynamic>>()
-        .map(OnlineStoreEntry.fromJson)
-        .toList(growable: false);
+    final stores = <OnlineStoreEntry>[];
+    for (final raw in rawStores) {
+      if (raw is Map) {
+        try {
+          stores.add(OnlineStoreEntry.fromJson(Map<String, dynamic>.from(raw)));
+        } catch (_) {}
+      }
+    }
+    return stores;
   }
 
   /// `GET /seller/sales?seller_id=<uuid>`
@@ -1302,13 +1409,18 @@ class ApiClient {
     }
     if (res.statusCode < 200 || res.statusCode >= 300) {
       final errorCode = parsed['error'] as String?;
+      final reason = parsed['reason'] as String?;
       final detail = (parsed['detail'] as String?) ??
           errorCode ??
           'HTTP ${res.statusCode}';
+      if (res.statusCode == 401 || errorCode == 'session_invalidated') {
+        onSessionInvalidated?.call(reason ?? errorCode ?? 'session_invalidated');
+      }
       throw ApiException(
         detail,
         statusCode: res.statusCode,
         errorCode: errorCode,
+        reason: reason,
       );
     }
     return parsed;

@@ -92,7 +92,9 @@ class PackItem {
 
   factory PackItem.fromDiscoveryJson(Map<String, dynamic> json) {
     final rawPack = json['pack'];
-    final packMap = rawPack is Map<String, dynamic> ? rawPack : json;
+    final packMap = rawPack is Map
+        ? Map<String, dynamic>.from(rawPack)
+        : json;
     return PackItem(
       packId: _readString(packMap['pack_id']),
       sellerId: _readString(json['seller_id']).isNotEmpty
@@ -110,10 +112,12 @@ class PackItem {
       sellerAvgRating: _readDouble(json['seller_avg_rating']),
       sellerRatingCount: _readInt(json['seller_rating_count']),
       sellerVerifiedSalesCount: _readInt(json['seller_verified_sales_count']),
-      priceCents: _readInt(packMap['price_cents']),
+      priceCents: _readInt(packMap['price_cents'] ?? packMap['price']),
       description: _readString(packMap['description']),
-      previewTrackRelPath: _readString(packMap['preview_track_rel_path']),
-      coverArtB64: _readString(packMap['cover_art_b64']),
+      previewTrackRelPath: _readString(
+        packMap['preview_track_rel_path'] ?? packMap['preview_track'],
+      ),
+      coverArtB64: _readString(packMap['cover_art_b64'] ?? packMap['cover_art']),
       coverUrl: _readString(packMap['cover_url']),
       tags: _readStringList(packMap['tags']),
       trackNames: _readStringList(packMap['track_names']),
@@ -147,12 +151,17 @@ class PackItem {
       title: _readString(json['title'], fallback: 'Untitled Pack'),
       artist: _readString(json['artist'], fallback: 'Unknown Creator'),
       mediaType: _readString(json['media_type'], fallback: 'MUSIC'),
-      priceCents: _readInt(json['price_cents']),
+      priceCents: _readInt(json['price_cents'] ?? json['price']),
       description: _readString(json['description']),
-      previewTrackRelPath: _readString(json['preview_track_rel_path']),
-      coverArtB64: _readString(json['cover_art_b64']),
+      previewTrackRelPath: _readString(
+        json['preview_track_rel_path'] ?? json['preview_track'],
+      ),
+      coverArtB64: _readString(json['cover_art_b64'] ?? json['cover_art']),
       coverUrl: _readString(json['cover_url']),
       tags: _readStringList(json['tags']),
+      trackNames: _readStringList(json['track_names']),
+      fileName: _readString(json['file_name']),
+      fileCount: _readInt(json['file_count'], fallback: 1),
       isOwned: _readBool(json['is_owned']),
       isCreator: _readBool(json['is_creator']),
       isArchived: _readBool(json['is_archived']),
@@ -167,7 +176,7 @@ class PackItem {
   }
 
   static String _readString(dynamic val, {String fallback = ''}) {
-    if (val is String) {
+    if (val is String && val.trim().isNotEmpty) {
       return val;
     }
     return fallback;

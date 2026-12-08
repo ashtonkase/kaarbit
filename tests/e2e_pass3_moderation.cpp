@@ -262,6 +262,13 @@ asio::awaitable<void> run_pass3_control_plane_checks(control_plane::ControlPlane
     const std::string pack_id = control_plane::generate_uuid_v4();
     const std::string low_pack_id = control_plane::generate_uuid_v4();
 
+    auto& db = server.ledger_db();
+    require((co_await db.register_user(seller_id, "Pass3 Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller");
+    require((co_await db.register_user(low_seller_id, "Pass3 Low Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register low_seller");
+    require((co_await db.register_user(buyer1_id, "Pass3 Buyer1", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer1");
+    require((co_await db.register_user(buyer2_id, "Pass3 Buyer2", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer2");
+    require((co_await db.register_user(buyer3_id, "Pass3 Buyer3", "")).status == control_plane::LedgerStatus::Ok, "Failed to register buyer3");
+
     // Connect Seller WS + Buyer1 WS
     const asio::ip::tcp::endpoint ep{asio::ip::make_address("127.0.0.1"), port};
     const std::string host = "127.0.0.1:" + std::to_string(port);
@@ -645,6 +652,13 @@ void run_desktop_pass3_checks(
     buyer_cfg.storage_dir = temp_root / "buyer_data";
     buyer_cfg.state_file_path = temp_root / "buyer_state.json";
     buyer_cfg.dev_paddle_secret = srv_cfg.paddle_webhook_secret;
+
+    {
+        desktop::ControlPlaneClient reg_client(buyer_cfg.server_http_url);
+        std::string reg_err;
+        require(reg_client.register_user(buyer_cfg.user_id, buyer_cfg.user_handle, "", reg_err),
+                "Register desktop buyer failed: " + reg_err);
+    }
 
     std::string err;
     require(buyer.connect(buyer_cfg, err), "Desktop buyer connect failed: " + err);

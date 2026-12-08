@@ -145,6 +145,8 @@ struct WsOutboundSignal {
 struct WsInboundFrame {
     std::string type;
     std::string status;
+    std::string error;
+    std::string reason;
     std::string detail;
     std::string public_key_hex;
     std::string from_peer_id;
@@ -1474,6 +1476,21 @@ void NodeEngine::handle_ws_message(const std::string& raw_text) {
         }
         if (cb) {
             cb(msg.type.c_str(), raw_text.c_str(), ud);
+        }
+        return;
+    }
+
+    if (msg.type == "error" &&
+        (msg.status == "session_invalidated" || msg.error == "session_invalidated")) {
+        CoreEventCb cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard lock(event_cb_mutex_);
+            cb = event_cb_;
+            ud = event_cb_user_data_;
+        }
+        if (cb) {
+            cb("session_invalidated", raw_text.c_str(), ud);
         }
         return;
     }

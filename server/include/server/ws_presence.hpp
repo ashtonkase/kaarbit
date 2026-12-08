@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -149,6 +150,14 @@ public:
 
     PresenceService(const PresenceService&) = delete;
     PresenceService& operator=(const PresenceService&) = delete;
+
+    void set_user_exists_validator(
+        std::function<boost::asio::awaitable<bool>(std::string)> validator) {
+        std::lock_guard lock(sessions_mutex_);
+        user_exists_validator_ = std::move(validator);
+    }
+
+    boost::asio::awaitable<bool> verify_user_exists(std::string user_id) const;
 
     void start();
     void stop();
@@ -294,6 +303,7 @@ private:
     std::unordered_map<std::string, std::vector<PackSeederInfo>> pack_seeders_;
     std::unordered_map<std::string, RelayKeyEntry> pack_relay_keys_;
     std::unordered_map<std::string, OnlineStoreEntry> online_stores_;
+    std::function<boost::asio::awaitable<bool>(std::string)> user_exists_validator_;
 };
 
 } // namespace control_plane

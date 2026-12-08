@@ -357,6 +357,26 @@ if(WIN32)
     )
 
     add_test(NAME e2e_pass15_clean_db_visibility COMMAND e2e_pass15_clean_db_visibility)
+
+    add_executable(e2e_pass16_stale_session_and_mount_pipeline
+        e2e_pass16_stale_session_and_mount_pipeline.cpp
+    )
+    target_compile_definitions(e2e_pass16_stale_session_and_mount_pipeline
+        PRIVATE
+            KAARBIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    target_link_libraries(e2e_pass16_stale_session_and_mount_pipeline
+        PRIVATE
+            kaarbit_node_core
+            server_core
+            desktop_core
+            libcore
+            PostgreSQL::PostgreSQL
+            glaze::glaze
+            project_options
+    )
+
+    add_test(NAME e2e_pass16_stale_session_and_mount_pipeline COMMAND e2e_pass16_stale_session_and_mount_pipeline)
 endif()
 
 if(MSVC AND KAARBIT_ENABLE_ASAN)
@@ -389,6 +409,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             e2e_pass13_mounted_catalog_visibility
             e2e_pass14_inplace_update_and_preview
             e2e_pass15_clean_db_visibility
+            e2e_pass16_stale_session_and_mount_pipeline
             PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

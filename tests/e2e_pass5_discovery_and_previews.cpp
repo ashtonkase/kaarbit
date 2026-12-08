@@ -150,6 +150,12 @@ asio::awaitable<void> topup_wallet(
     std::string_view paddle_secret,
     const std::string& buyer_id,
     std::int64_t amount_cents) {
+    {
+        const auto reg = co_await send_http_request(
+            port, http::verb::post, "/auth/register",
+            std::string("{\"user_id\":\"") + buyer_id + "\",\"display_name\":\"Pass5 Buyer\"}");
+        require(reg.result() == http::status::ok, "Register buyer failed: " + reg.body());
+    }
     const control_plane::PaddleWebhookRequest topup{
         .event_id = "evt_pass5_" + control_plane::generate_uuid_v4(),
         .event_type = "transaction.completed",
@@ -229,6 +235,11 @@ asio::awaitable<void> run_control_plane_pass5_checks(control_plane::ControlPlane
     const std::string seller_lucky = control_plane::generate_uuid_v4();
     const std::string seller_stale = control_plane::generate_uuid_v4();
     const std::string seller_new = control_plane::generate_uuid_v4();
+
+    require((co_await db.register_user(seller_vet, "Vet Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller_vet");
+    require((co_await db.register_user(seller_lucky, "Lucky Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller_lucky");
+    require((co_await db.register_user(seller_stale, "Stale Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller_stale");
+    require((co_await db.register_user(seller_new, "New Seller", "")).status == control_plane::LedgerStatus::Ok, "Failed to register seller_new");
 
     const std::string pack_vet = control_plane::generate_uuid_v4();
     const std::string pack_lucky = control_plane::generate_uuid_v4();
@@ -676,6 +687,15 @@ void run_desktop_pass5_checks(const control_plane::ServerConfig& cfg, std::uint1
     const std::string movie_pack_id = desktop::DesktopController::generate_uuid_v4();
     const std::string movie_trailer_id = desktop::DesktopController::generate_uuid_v4();
     const auto buyer_dl_dir = temp_root / "buyer_downloads";
+
+    {
+        desktop::ControlPlaneClient reg_client(http_url);
+        std::string reg_err;
+        require(reg_client.register_user(seller_id, "Pass5Creator", "", reg_err),
+                "Register seller failed: " + reg_err);
+        require(reg_client.register_user(buyer_id, "Pass5DesktopBuyer", "", reg_err),
+                "Register buyer failed: " + reg_err);
+    }
 
     desktop::DesktopController seller;
     desktop::DesktopController buyer;

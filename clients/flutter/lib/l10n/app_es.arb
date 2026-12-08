@@ -103,5 +103,6 @@
   "settingsLanguageSubtitle": "Cambia el idioma de la aplicación al instante sin reiniciar.",
   "settingsLanguageLabel": "Idioma de pantalla",
   "settingsPayWithPaystack": "Pagar con Paystack",
-  "settingsSaveHandle": "Guardar alias"
+  "settingsSaveHandle": "Guardar alias",
+  "sessionResetNotice": "Sesión restablecida — inicia sesión de nuevo."
 }

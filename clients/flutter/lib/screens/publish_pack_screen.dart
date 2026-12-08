@@ -1058,15 +1058,47 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
 
         if (_feedback != null) ...<Widget>[
           const SizedBox(height: 10),
-          Text(
-            _feedback!,
-            style: TextStyle(
-              color: _feedbackIsError
-                  ? KaarbitTheme.dangerRed
-                  : KaarbitTheme.ownedGreen,
-              fontSize: 12,
+          if (_feedbackIsError)
+            Container(
+              key: const Key('publish_error_banner'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: KaarbitTheme.dangerRed.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: KaarbitTheme.dangerRed.withValues(alpha: 0.65),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    color: KaarbitTheme.dangerRed,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _feedback!,
+                      style: const TextStyle(
+                        color: KaarbitTheme.dangerRed,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Text(
+              _feedback!,
+              style: const TextStyle(
+                color: KaarbitTheme.ownedGreen,
+                fontSize: 12,
+              ),
             ),
-          ),
         ],
 
         if (state.lastPublishedPackId.isNotEmpty) ...<Widget>[

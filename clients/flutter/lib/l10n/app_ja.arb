@@ -103,5 +103,6 @@
   "settingsLanguageSubtitle": "再起動なしでアプリの表示言語をすぐに切り替えられます。",
   "settingsLanguageLabel": "表示言語",
   "settingsPayWithPaystack": "Paystackで支払う",
-  "settingsSaveHandle": "表示名を保存"
+  "settingsSaveHandle": "表示名を保存",
+  "sessionResetNotice": "セッションがリセットされました — もう一度サインインしてください。"
 }

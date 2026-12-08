@@ -69,6 +69,7 @@ class _AuthScreenState extends State<AuthScreen> {
         displayName: _nameController.text,
         email: _emailController.text,
       );
+      widget.appState.clearSessionResetNotice();
 
       await widget.appState.refreshAll();
     } catch (e) {
@@ -101,6 +102,49 @@ class _AuthScreenState extends State<AuthScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  if (widget.appState.sessionResetNotice != null) ...<Widget>[
+                    Container(
+                      key: const Key('session_reset_notice_banner'),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: KaarbitTheme.warningAmber.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: KaarbitTheme.warningAmber.withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          const Icon(
+                            Icons.info_outline_rounded,
+                            color: KaarbitTheme.warningAmber,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              widget.appState.sessionResetNotice!,
+                              style: const TextStyle(
+                                color: KaarbitTheme.textPrimary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: widget.appState.clearSessionResetNotice,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   Row(
                     children: <Widget>[
                       ClipRRect(

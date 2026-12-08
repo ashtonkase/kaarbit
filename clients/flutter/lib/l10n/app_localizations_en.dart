@@ -341,4 +341,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => 'Save Handle';
+
+  @override
+  String get sessionResetNotice => 'Session reset — please sign in again.';
 }

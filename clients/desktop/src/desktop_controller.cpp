@@ -1504,10 +1504,13 @@ bool DesktopController::seller_mount_pack_internal(
             },
             pub_res,
             pub_err);
-        if (!pub_ok && (pub_err.find("trailer_required") != std::string::npos ||
-                        pub_err.find("tags_required") != std::string::npos ||
-                        pub_err.find("invalid_input") != std::string::npos)) {
-            out_error = pub_err;
+        if (!pub_ok) {
+            if (!preview_file_path.empty()) {
+                std::filesystem::remove(preview_file_path, ec);
+            }
+            out_error = pub_err.empty()
+                ? "Failed to publish pack to Control Plane"
+                : pub_err;
             return false;
         }
     }
@@ -2056,17 +2059,29 @@ bool DesktopController::seller_set_store_open(bool is_open, std::string& out_err
     CoreNode* node = nullptr;
     ControlPlaneClient client;
     std::string seller_id;
+    std::string store_name;
+    std::string store_icon;
     std::vector<MountedPackView> mounted_snapshot;
     {
         std::lock_guard lock(state_mu_);
         node = core_node_;
         client = api_client_;
         seller_id = config_.user_id;
+        store_name = config_.user_handle;
+        store_icon = store_icon_b64_;
         mounted_snapshot = mounted_packs_;
     }
     if (!node) {
         out_error = "CoreNode is not connected";
         return false;
+    }
+
+    if (is_open && !seller_id.empty()) {
+        std::string open_err;
+        if (!client.open_store(seller_id, seller_id, store_name, store_icon, open_err)) {
+            out_error = open_err.empty() ? "Failed to open store on Control Plane" : open_err;
+            return false;
+        }
     }
 
     const int rc = core_seller_set_store_open(node, is_open ? 1 : 0);
@@ -2076,6 +2091,11 @@ bool DesktopController::seller_set_store_open(bool is_open, std::string& out_err
     }
 
     store_open_.store(is_open, std::memory_order_release);
+
+    if (!is_open && !seller_id.empty()) {
+        std::string close_err;
+        (void)client.close_store(seller_id, seller_id, close_err);
+    }
 
     // Ensure every currently mounted pack is published to PostgreSQL and marked active/online
     // in the Control Plane's live registry (handles Mount-Before-Open & clean/reset DB flows).
@@ -2124,14 +2144,21 @@ bool DesktopController::seller_set_store_open(bool is_open, std::string& out_err
             };
             PublishPackApiResponse pub_res{};
             std::string pub_err;
-            if (!client.publish_pack(pub_req, pub_res, pub_err) &&
-                !pub_req.series_id.empty() &&
-                pub_err.find("series_id") != std::string::npos) {
-                // Clean DB may not contain a series created in a previous DB; publish without series link.
-                pub_req.series_id.clear();
-                pub_req.episode_number = 0;
-                pub_err.clear();
-                (void)client.publish_pack(pub_req, pub_res, pub_err);
+            if (!client.publish_pack(pub_req, pub_res, pub_err)) {
+                if (pub_err.find("session_invalidated") != std::string::npos) {
+                    (void)core_seller_set_store_open(node, 0);
+                    store_open_.store(false, std::memory_order_release);
+                    out_error = pub_err;
+                    return false;
+                }
+                if (!pub_req.series_id.empty() &&
+                    pub_err.find("series_id") != std::string::npos) {
+                    // Clean DB may not contain a series created in a previous DB; publish without series link.
+                    pub_req.series_id.clear();
+                    pub_req.episode_number = 0;
+                    pub_err.clear();
+                    (void)client.publish_pack(pub_req, pub_res, pub_err);
+                }
             }
         }
     }
@@ -3380,7 +3407,8 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
     }
 
     if (type_sv == "store_updated" || type_sv == "pack_mounted" ||
-        type_sv == "pack_updated" || type_sv == "pack_unmounted") {
+        type_sv == "pack_updated" || type_sv == "pack_unmounted" ||
+        type_sv == "session_invalidated") {
         const std::uint64_t seq = self->store_event_seq_.fetch_add(1ULL, std::memory_order_acq_rel) + 1ULL;
         {
             std::lock_guard lock(self->state_mu_);
@@ -4174,6 +4202,29 @@ std::vector<std::string> DesktopController::take_store_events_since(std::uint64_
         }
     }
     return out;
+}
+
+void DesktopController::reset_identity() {
+    disconnect();
+    std::filesystem::path state_path;
+    {
+        std::lock_guard lock(state_mu_);
+        state_path = config_.state_file_path;
+        config_.user_id.clear();
+        config_.user_handle.clear();
+        store_icon_b64_.clear();
+        store_icon_path_.clear();
+        mounted_packs_.clear();
+        online_stores_.clear();
+        owned_packs_ = BuyerOwnedApiResponse{};
+        archived_library_packs_.clear();
+        store_events_.clear();
+        last_store_event_json_.clear();
+    }
+    if (!state_path.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(state_path, ec);
+    }
 }
 
 void DesktopController::set_status_banner(std::string msg) {

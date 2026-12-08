@@ -9,10 +9,20 @@ import '../models/node_models.dart';
 import '../models/relay_models.dart';
 
 class LocalNodeException implements Exception {
-  const LocalNodeException(this.message, {this.statusCode});
+  const LocalNodeException(
+    this.message, {
+    this.statusCode,
+    this.errorCode,
+    this.reason,
+  });
 
   final String message;
   final int? statusCode;
+  final String? errorCode;
+  final String? reason;
+
+  bool get isSessionInvalidated =>
+      statusCode == 401 || errorCode == 'session_invalidated';
 
   @override
   String toString() => message;
@@ -49,6 +59,7 @@ class LocalNodeClient {
   StreamSubscription<String>? _stdoutSub;
   Future<bool>? _startingFuture;
   bool _disposed = false;
+  void Function(String reason)? onSessionInvalidated;
 
   bool get isDesktopNodeSupported =>
       _desktopOverride ?? Platform.isWindows;
@@ -419,6 +430,13 @@ class LocalNodeClient {
     }
   }
 
+  Future<void> resetIdentity() async {
+    if (!isConnected) return;
+    try {
+      await _postJson('/node/reset', const <String, dynamic>{});
+    } catch (_) {}
+  }
+
   Future<void> shutdown() async {
     final proc = _process;
     _process = null;
@@ -507,9 +525,20 @@ class LocalNodeClient {
       } catch (_) {}
     }
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      final err = (decoded['error'] as String?) ??
+      final errorCode = decoded['error'] as String?;
+      final reason = decoded['reason'] as String?;
+      final detail = (decoded['detail'] as String?) ??
+          errorCode ??
           'Local node HTTP ${res.statusCode}';
-      throw LocalNodeException(err, statusCode: res.statusCode);
+      if (res.statusCode == 401 || errorCode == 'session_invalidated') {
+        onSessionInvalidated?.call(reason ?? errorCode ?? 'session_invalidated');
+      }
+      throw LocalNodeException(
+        detail,
+        statusCode: res.statusCode,
+        errorCode: errorCode,
+        reason: reason,
+      );
     }
     return decoded;
   }

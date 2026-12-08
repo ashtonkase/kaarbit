@@ -342,4 +342,8 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get settingsSaveHandle => 'Guardar alias';
+
+  @override
+  String get sessionResetNotice =>
+      'Sesión restablecida — inicia sesión de nuevo.';
 }

@@ -261,6 +261,7 @@ struct PaddleTopupApiResponse {
 
 struct ApiErrorPayload {
     std::string error;
+    std::string reason;
     std::string detail;
 };
 

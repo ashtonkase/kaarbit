@@ -729,6 +729,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save Handle'**
   String get settingsSaveHandle;
+
+  /// No description provided for @sessionResetNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Session reset — please sign in again.'**
+  String get sessionResetNotice;
 }
 
 class _AppLocalizationsDelegate
