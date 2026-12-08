@@ -6,34 +6,43 @@ class KaarbitTheme {
   static const String displayFontFamily = 'BarlowCondensed';
   static const String bodyFontFamily = 'NotoSans';
 
-  // Calm Neutral Dark Surfaces + Whisper-Soft Hairlines (owned2.png calm hierarchy)
-  static const Color canvas = Color(0xFF0E1012);
-  static const Color surface = Color(0xFF141619);
-  static const Color card = Color(0xFF1B1E23);
-  static const Color elevated = Color(0xFF262A31);
-  static const Color elevatedHover = Color(0xFF2F343D);
-  static const Color scrubberFill = Color(0xFFF4EEDB);
-  static const Color chipUnselected = Color(0xFF1B1E23);
-  static const Color chipSelected = Color(0xFFF4EEDB);
+  // Calm Midnight-Navy Web Storefront Surfaces (Screenshot 2026-12-08 164050.png)
+  static const Color canvas = Color(0xFF0A0F1A);
+  static const Color canvasDeep = Color(0xFF0B1120);
+  static const Color surface = Color(0xFF111827);
+  static const Color card = Color(0xFF131C2E);
+  static const Color elevated = Color(0xFF1E293B);
+  static const Color elevatedHover = Color(0xFF243047);
+  static const Color scrubberFill = Color(0xFF3B82F6);
+  static const Color chipUnselected = Color(0xFF131C2E);
+  static const Color chipSelected = Color(0xFF2563EB);
 
-  // Warm Cream Typography & Whisper-Soft Hairlines
-  static const Color textPrimary = Color(0xFFF4EEDB);
-  static const Color textMuted = Color(0xFFB8B2A2);
-  static const Color textOnAccent = Color(0xFF0E1012);
-  static const Color hairlineSoft = Color(0x12F4EEDB); // Whisper hairline @ 7%
-  static const Color border = Color(0x1AF4EEDB); // Soft calm border @ 10%
-  static const Color hairline = Color(0x21F4EEDB); // Subtle divider @ 13%
-  static const Color activeBorder = Color(0x4DF4EEDB); // Gentle highlight @ 30%
-  static const Color hoverGlow = Color(0x38F4EEDB); // Soft hover @ 22%
-  static const Color editorialBorder = Color(0x2BF4EEDB); // Calm frame border @ 17%
+  // Crisp Soft-White Typography & Subtle Translucent Slate Borders
+  static const Color textPrimary = Color(0xFFF8FAFC);
+  static const Color textMuted = Color(0xFF94A3B8);
+  static const Color textOnAccent = Color(0xFFFFFFFF);
+  static const Color hairlineSoft = Color(0xFF1F2937);
+  static const Color border = Color(0xFF1F2937);
+  static const Color hairline = Color(0xFF243047);
+  static const Color activeBorder = Color(0xFF3B82F6);
+  static const Color hoverGlow = Color(0x383B82F6);
+  static const Color editorialBorder = Color(0xFF243047);
 
-  // Semantic accents
-  static const Color accent = elevated;
-  static const Color accentHover = textPrimary;
+  // Primary Royal Blue Accents & Secondary Soft-Navy Tag/Reputation Pills
+  static const Color accent = Color(0xFF2563EB);
+  static const Color accentHover = Color(0xFF3B82F6);
+  static const Color accentPressed = Color(0xFF1D4ED8);
   static const Color calmBlue = Color(0xFF3B82F6);
+  static const Color tagBg = Color(0xFF172554);
+  static const Color tagBgSubtle = Color(0xFF1E293B);
+  static const Color tagText = Color(0xFF60A5FA);
 
-  static const Color ownedGreen = Color(0xFF34D399);
-  static const Color creatorCyan = textPrimary;
+  // Owned / Live Emerald Green & Semantic Accents
+  static const Color ownedGreen = Color(0xFF10B981);
+  static const Color ownedGreenDark = Color(0xFF059669);
+  static const Color ownedTintBg = Color(0xFF064E3B);
+  static const Color ownedTintText = Color(0xFF34D399);
+  static const Color creatorCyan = Color(0xFF60A5FA);
   static const Color warningAmber = Color(0xFFF59E0B);
   static const Color dangerRed = Color(0xFFEF4444);
 
@@ -120,46 +129,67 @@ class KaarbitTheme {
     );
   }
 
-  /// High-contrast Warm Mayonnaise CTA button with dark #0E1012 text.
+  /// Crisp Royal Blue (#2563EB) CTA button with crisp white (#FFFFFF) text.
   static ButtonStyle primaryCtaStyle({
     EdgeInsetsGeometry padding =
         const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
     double radius = 8,
   }) {
-    return ElevatedButton.styleFrom(
-      backgroundColor: textPrimary,
-      foregroundColor: textOnAccent,
-      elevation: 0,
-      padding: padding,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
+    return ButtonStyle(
+      backgroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
+        if (states.contains(WidgetState.disabled)) {
+          return elevated;
+        }
+        if (states.contains(WidgetState.pressed)) {
+          return accentPressed;
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return accentHover;
+        }
+        return accent;
+      }),
+      foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
+        if (states.contains(WidgetState.disabled)) {
+          return textMuted.withValues(alpha: 0.6);
+        }
+        return textOnAccent;
+      }),
+      elevation: const WidgetStatePropertyAll<double>(0),
+      padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(padding),
+      shape: WidgetStatePropertyAll<OutlinedBorder>(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+        ),
       ),
-      textStyle: const TextStyle(
-        fontFamily: displayFontFamily,
-        fontWeight: FontWeight.w800,
-        letterSpacing: 0.4,
+      textStyle: const WidgetStatePropertyAll<TextStyle>(
+        TextStyle(
+          fontFamily: bodyFontFamily,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.3,
+        ),
       ),
     );
   }
 
-  /// Dark #0E1012 block CTA for placement on Warm Mayonnaise banners.
+  /// Calm elevated navy secondary CTA style for banner/toolbar contrast.
   static ButtonStyle darkOnCreamStyle({
     EdgeInsetsGeometry padding =
         const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
     double radius = 8,
   }) {
     return ElevatedButton.styleFrom(
-      backgroundColor: canvas,
+      backgroundColor: elevated,
       foregroundColor: textPrimary,
       elevation: 0,
       padding: padding,
+      side: const BorderSide(color: hairline),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(radius),
       ),
       textStyle: const TextStyle(
-        fontFamily: displayFontFamily,
-        fontWeight: FontWeight.w800,
-        letterSpacing: 0.4,
+        fontFamily: bodyFontFamily,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.3,
       ),
     );
   }
@@ -176,34 +206,34 @@ class KaarbitTheme {
   static ThemeData dark() {
     final base = ThemeData.dark(useMaterial3: true);
     const colorScheme = ColorScheme.dark(
-      primary: textPrimary,
+      primary: accent,
       onPrimary: textOnAccent,
-      secondary: elevated,
-      onSecondary: textPrimary,
+      secondary: tagBg,
+      onSecondary: tagText,
       surface: surface,
       onSurface: textPrimary,
       error: dangerRed,
-      onError: textPrimary,
+      onError: textOnAccent,
       outline: border,
-      outlineVariant: border,
+      outlineVariant: hairline,
     );
 
     final primaryButtonBg = WidgetStateProperty.resolveWith<Color?>((states) {
       if (states.contains(WidgetState.disabled)) {
-        return card;
+        return elevated;
       }
       if (states.contains(WidgetState.pressed)) {
-        return textMuted;
+        return accentPressed;
       }
       if (states.contains(WidgetState.hovered)) {
-        return const Color(0xFFFAF5E8);
+        return accentHover;
       }
-      return textPrimary;
+      return accent;
     });
 
     final primaryButtonFg = WidgetStateProperty.resolveWith<Color?>((states) {
       if (states.contains(WidgetState.disabled)) {
-        return textMuted.withValues(alpha: 0.5);
+        return textMuted.withValues(alpha: 0.55);
       }
       return textOnAccent;
     });
@@ -216,9 +246,9 @@ class KaarbitTheme {
       dividerColor: border,
       iconTheme: const IconThemeData(color: textPrimary),
       textSelectionTheme: const TextSelectionThemeData(
-        cursorColor: textPrimary,
-        selectionColor: elevatedHover,
-        selectionHandleColor: textPrimary,
+        cursorColor: accentHover,
+        selectionColor: tagBg,
+        selectionHandleColor: accentHover,
       ),
       dividerTheme: const DividerThemeData(
         color: border,
@@ -317,14 +347,14 @@ class KaarbitTheme {
         activeTrackColor: scrubberFill,
         inactiveTrackColor: elevated,
         thumbColor: textPrimary,
-        overlayColor: textPrimary.withValues(alpha: 0.14),
+        overlayColor: accentHover.withValues(alpha: 0.18),
         disabledActiveTrackColor: card,
         disabledInactiveTrackColor: surface,
         disabledThumbColor: textMuted.withValues(alpha: 0.4),
       ),
       progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: textPrimary,
-        linearTrackColor: card,
+        color: accentHover,
+        linearTrackColor: elevated,
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
@@ -335,13 +365,13 @@ class KaarbitTheme {
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return textPrimary;
+            return accent;
           }
           return card;
         }),
         trackOutlineColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return textPrimary;
+            return accent;
           }
           return border;
         }),
@@ -349,12 +379,12 @@ class KaarbitTheme {
       checkboxTheme: CheckboxThemeData(
         fillColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return textPrimary;
+            return accent;
           }
           return Colors.transparent;
         }),
         checkColor: const WidgetStatePropertyAll<Color>(textOnAccent),
-        side: const BorderSide(color: activeBorder, width: 1.5),
+        side: const BorderSide(color: hairline, width: 1.5),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
@@ -401,7 +431,7 @@ class KaarbitTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: textPrimary, width: 1.5),
+          borderSide: const BorderSide(color: accentHover, width: 1.5),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(

@@ -246,7 +246,7 @@ class DesktopPlayerBar extends StatelessWidget {
                                   : controller.togglePlayPause,
                               style: FilledButton.styleFrom(
                                 padding: EdgeInsets.zero,
-                                backgroundColor: KaarbitTheme.textPrimary,
+                                backgroundColor: KaarbitTheme.accent,
                                 foregroundColor: KaarbitTheme.textOnAccent,
                                 disabledBackgroundColor: KaarbitTheme.elevated,
                                 disabledForegroundColor:

@@ -20,6 +20,13 @@ class SpotlightBillboard extends StatelessWidget {
   final void Function(SpotlightChartItem item) onPlayPreview;
 
   PackItem _toPackItem(SpotlightChartItem item) {
+    final isOwned = appState.isPackOwned(item.packId);
+    final isArchived = appState.isPackArchivedInLibrary(item.packId);
+    final creatorOnline = appState.isPackCreatorOnline(
+      item.packId,
+      sellerId: item.artistId,
+      storeId: item.artistId,
+    );
     return PackItem(
       packId: item.packId,
       sellerId: item.artistId,
@@ -32,7 +39,10 @@ class SpotlightBillboard extends StatelessWidget {
       priceCents: item.priceCents,
       coverArtB64: item.coverArtB64,
       previewTrackRelPath: item.previewTrackRelPath,
-      seederOnline: true,
+      isOwned: isOwned,
+      isArchived: isArchived,
+      seederOnline: creatorOnline,
+      servingMode: item.servingMode,
     );
   }
 
@@ -47,15 +57,15 @@ class SpotlightBillboard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 18),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: const Color(0xFF161512),
+        color: KaarbitTheme.surface,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: KaarbitTheme.border),
       ),
       child: Container(
         decoration: const BoxDecoration(
           border: Border(
-            top: BorderSide(color: KaarbitTheme.textPrimary, width: 3),
-            left: BorderSide(color: KaarbitTheme.textPrimary, width: 4),
+            top: BorderSide(color: KaarbitTheme.accent, width: 3),
+            left: BorderSide(color: KaarbitTheme.accent, width: 4),
           ),
         ),
         padding: const EdgeInsets.all(18),
@@ -86,10 +96,10 @@ class SpotlightBillboard extends StatelessWidget {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: KaarbitTheme.textPrimary.withValues(alpha: 0.10),
+                      color: KaarbitTheme.ownedTintBg,
                       borderRadius: BorderRadius.circular(999),
                       border: Border.all(
-                        color: KaarbitTheme.textPrimary.withValues(alpha: 0.30),
+                        color: KaarbitTheme.ownedGreen.withValues(alpha: 0.55),
                       ),
                     ),
                     child: Row(
@@ -107,7 +117,7 @@ class SpotlightBillboard extends StatelessWidget {
                         Text(
                           l10n.spotlightUpdatedLive,
                           style: const TextStyle(
-                            color: KaarbitTheme.textPrimary,
+                            color: KaarbitTheme.ownedTintText,
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.0,
@@ -143,7 +153,7 @@ class SpotlightBillboard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
               decoration: BoxDecoration(
-                color: const Color(0xFF1B1A16),
+                color: KaarbitTheme.card,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: KaarbitTheme.hairlineSoft),
               ),
@@ -167,14 +177,43 @@ class SpotlightBillboard extends StatelessWidget {
                   spacing: spacing,
                   runSpacing: 10,
                   children: items.take(10).map((item) {
+                    final isOwned = appState.isPackOwned(item.packId);
+                    final needsRedownload = appState.needsRedownload(
+                      item.packId,
+                      isOwned: isOwned,
+                    );
+                    final canRedownload = appState.canRedownloadPack(
+                      item.packId,
+                      sellerId: item.artistId,
+                      storeId: item.artistId,
+                      servingMode: item.servingMode,
+                    );
+                    final isDownloading =
+                        appState.isFullPackDownloadingFor(item.packId);
                     return SizedBox(
                       width: itemWidth,
                       child: _SpotlightChartRow(
                         item: item,
                         hostedLabel: l10n.spotlightHostedBadge,
+                        isOwned: isOwned,
+                        needsRedownload: needsRedownload,
+                        canRedownload: canRedownload,
+                        isDownloading: isDownloading,
                         onTap: () => onInspectPack(_toPackItem(item)),
                         onPlayPreview: () => onPlayPreview(item),
                         onToggleWishlist: () => appState.toggleWishlist(item),
+                        onRedownload: () => appState.restoreAndRedownloadPack(
+                          packId: item.packId,
+                          packTitle: item.albumTitle.isNotEmpty
+                              ? item.albumTitle
+                              : item.title,
+                          artist: item.artistName,
+                          isVideo: item.isMovie,
+                          sellerId: item.artistId,
+                          storeId: item.artistId,
+                          servingMode: item.servingMode,
+                          trackIndex: item.trackIndex,
+                        ),
                       ),
                     );
                   }).toList(growable: false),
@@ -192,16 +231,26 @@ class _SpotlightChartRow extends StatelessWidget {
   const _SpotlightChartRow({
     required this.item,
     required this.hostedLabel,
+    required this.isOwned,
+    required this.needsRedownload,
+    required this.canRedownload,
+    required this.isDownloading,
     required this.onTap,
     required this.onPlayPreview,
     required this.onToggleWishlist,
+    required this.onRedownload,
   });
 
   final SpotlightChartItem item;
   final String hostedLabel;
+  final bool isOwned;
+  final bool needsRedownload;
+  final bool canRedownload;
+  final bool isDownloading;
   final VoidCallback onTap;
   final VoidCallback onPlayPreview;
   final VoidCallback onToggleWishlist;
+  final VoidCallback onRedownload;
 
   String _movementLabel() {
     if (item.rank == 1) return '#1';
@@ -216,7 +265,7 @@ class _SpotlightChartRow extends StatelessWidget {
     final moveText = _movementLabel();
 
     return Material(
-      color: const Color(0xFF1B1A16),
+      color: KaarbitTheme.card,
       borderRadius: BorderRadius.circular(10),
       child: InkWell(
         key: Key('spotlight_row_${item.packId}_${item.trackIndex}'),
@@ -316,7 +365,7 @@ class _SpotlightChartRow extends StatelessWidget {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: KaarbitTheme.textPrimary,
+                                color: KaarbitTheme.accent,
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
@@ -329,19 +378,69 @@ class _SpotlightChartRow extends StatelessWidget {
                                 ),
                               ),
                             ),
+                          if (isOwned && !needsRedownload)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: KaarbitTheme.ownedTintBg,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: KaarbitTheme.ownedGreen
+                                      .withValues(alpha: 0.55),
+                                ),
+                              ),
+                              child: const Text(
+                                'OWNED',
+                                style: TextStyle(
+                                  color: KaarbitTheme.ownedTintText,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ],
                   ],
                 ),
               ),
+              if (isOwned && needsRedownload) ...<Widget>[
+                Tooltip(
+                  message: canRedownload
+                      ? (item.isKaarbitHosted
+                          ? 'Restore & Re-download from KAARBIT Spotlight'
+                          : 'Restore & Re-download')
+                      : 'Creator Offline',
+                  child: ElevatedButton.icon(
+                    key: Key('spotlight_redownload_${item.packId}_${item.trackIndex}'),
+                    onPressed: (!canRedownload || isDownloading)
+                        ? null
+                        : onRedownload,
+                    style: KaarbitTheme.primaryCtaStyle(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                    ),
+                    icon: const Icon(Icons.cloud_download_rounded, size: 14),
+                    label: Text(
+                      isDownloading ? 'Downloading...' : 'Re-download',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               IconButton(
                 key: Key('spotlight_play_${item.packId}_${item.trackIndex}'),
                 tooltip: 'Preview',
                 onPressed: onPlayPreview,
                 icon: const Icon(
                   Icons.play_circle_filled_rounded,
-                  color: KaarbitTheme.textPrimary,
+                  color: KaarbitTheme.accentHover,
                   size: 26,
                 ),
               ),
@@ -350,7 +449,7 @@ class _SpotlightChartRow extends StatelessWidget {
                 onPressed: onToggleWishlist,
                 style: OutlinedButton.styleFrom(
                   backgroundColor: item.isWishlisted
-                      ? KaarbitTheme.textPrimary
+                      ? KaarbitTheme.accent
                       : Colors.transparent,
                   foregroundColor: item.isWishlisted
                       ? KaarbitTheme.textOnAccent

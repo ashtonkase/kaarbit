@@ -414,14 +414,26 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                 ),
                 const SizedBox(height: 12),
               ],
-              // Bold Editorial Store Status Banner (Paula Scher Warm Mayonnaise when OPEN)
+              // Calm Midnight-Navy Store Status Banner (Emerald tint when OPEN)
               Container(
                 decoration: BoxDecoration(
-                  color: isOpen ? KaarbitTheme.textPrimary : KaarbitTheme.card,
+                  gradient: isOpen
+                      ? const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: <Color>[
+                            KaarbitTheme.ownedTintBg,
+                            KaarbitTheme.card,
+                          ],
+                        )
+                      : null,
+                  color: isOpen ? null : KaarbitTheme.card,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: KaarbitTheme.editorialBorder,
-                    width: 1.5,
+                    color: isOpen
+                        ? KaarbitTheme.ownedGreen.withValues(alpha: 0.55)
+                        : KaarbitTheme.editorialBorder,
+                    width: 1.2,
                   ),
                 ),
                 clipBehavior: Clip.antiAlias,
@@ -487,7 +499,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                                               ? FontStyle.italic
                                               : FontStyle.normal,
                                           color: isOpen
-                                              ? KaarbitTheme.textOnAccent
+                                              ? KaarbitTheme.ownedTintText
                                               : KaarbitTheme.textPrimary,
                                         ),
                                       ),
@@ -495,11 +507,8 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                                       Text(
                                         'Creator Payable: $payable'
                                         '${state.isLocalNodeConnected && state.nodeStatus.peerId.isNotEmpty ? '  •  Node ${state.nodeStatus.peerId.substring(0, state.nodeStatus.peerId.length > 8 ? 8 : state.nodeStatus.peerId.length)} (${state.nodeStatus.activeConnections} Active)' : ''}',
-                                        style: TextStyle(
-                                          color: isOpen
-                                              ? KaarbitTheme.textOnAccent
-                                                  .withValues(alpha: 0.78)
-                                              : KaarbitTheme.textMuted,
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textMuted,
                                           fontSize: 12,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -514,14 +523,9 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                                   OutlinedButton.icon(
                                     onPressed: _pickStoreIcon,
                                     style: OutlinedButton.styleFrom(
-                                      foregroundColor: isOpen
-                                          ? KaarbitTheme.textOnAccent
-                                          : KaarbitTheme.textPrimary,
-                                      side: BorderSide(
-                                        color: isOpen
-                                            ? KaarbitTheme.textOnAccent
-                                                .withValues(alpha: 0.45)
-                                            : KaarbitTheme.hairline,
+                                      foregroundColor: KaarbitTheme.textPrimary,
+                                      side: const BorderSide(
+                                        color: KaarbitTheme.hairline,
                                       ),
                                     ),
                                     icon: const Icon(
@@ -648,7 +652,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
       key: const Key('publish_spotlight_rank_card'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF161512),
+        color: KaarbitTheme.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: KaarbitTheme.border),
       ),
@@ -680,7 +684,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: KaarbitTheme.textPrimary,
+                          color: KaarbitTheme.accent,
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(

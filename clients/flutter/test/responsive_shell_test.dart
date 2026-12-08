@@ -453,22 +453,22 @@ void main() {
   });
 
   testWidgets(
-      'Dark Gray + Warm Mayonnaise theme and borderless filter chips render cleanly',
+      'Calm Midnight-Navy theme and borderless filter chips render cleanly',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     final theme = KaarbitTheme.dark();
-    expect(theme.scaffoldBackgroundColor, const Color(0xFF0E1012));
-    expect(theme.colorScheme.surface, const Color(0xFF141619));
-    expect(theme.cardColor, const Color(0xFF1B1E23));
-    expect(theme.colorScheme.primary, const Color(0xFFF4EEDB));
-    expect(KaarbitTheme.elevated, const Color(0xFF262A31));
-    expect(KaarbitTheme.textPrimary, const Color(0xFFF4EEDB));
-    expect(KaarbitTheme.textMuted, const Color(0xFFB8B2A2));
-    expect(KaarbitTheme.chipUnselected, const Color(0xFF1B1E23));
-    expect(KaarbitTheme.chipSelected, const Color(0xFFF4EEDB));
+    expect(theme.scaffoldBackgroundColor, const Color(0xFF0A0F1A));
+    expect(theme.colorScheme.surface, const Color(0xFF111827));
+    expect(theme.cardColor, const Color(0xFF131C2E));
+    expect(theme.colorScheme.primary, const Color(0xFF2563EB));
+    expect(KaarbitTheme.elevated, const Color(0xFF1E293B));
+    expect(KaarbitTheme.textPrimary, const Color(0xFFF8FAFC));
+    expect(KaarbitTheme.textMuted, const Color(0xFF94A3B8));
+    expect(KaarbitTheme.chipUnselected, const Color(0xFF131C2E));
+    expect(KaarbitTheme.chipSelected, const Color(0xFF2563EB));
 
     final state = await _buildTestAppState(emptyBackend: true);
     await tester.pumpWidget(KaarbitApp(appState: state));
@@ -478,8 +478,8 @@ void main() {
     expect(filterChips, isNotEmpty);
     for (final chip in filterChips) {
       expect(chip.showCheckmark, isFalse);
-      expect(chip.backgroundColor, const Color(0xFF1B1E23));
-      expect(chip.selectedColor, const Color(0xFFF4EEDB));
+      expect(chip.backgroundColor, const Color(0xFF131C2E));
+      expect(chip.selectedColor, const Color(0xFF2563EB));
       if (!chip.selected) {
         expect(chip.side, BorderSide.none);
       }

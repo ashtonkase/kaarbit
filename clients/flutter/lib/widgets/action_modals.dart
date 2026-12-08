@@ -274,6 +274,14 @@ Future<void> showLibraryDeleteModal({
   String artist = '',
   bool isVideo = false,
 }) async {
+  if (appState.isPackMounted(packId)) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(AppState.mountedDeleteGuardTooltip),
+      ),
+    );
+    return;
+  }
   final hasLocal = appState.hasLocalDownloadedCopy(packId);
   var removeLocal = false;
   var deleting = false;

@@ -283,14 +283,14 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
-                      color: KaarbitTheme.chipUnselected,
+                      color: KaarbitTheme.tagBgSubtle,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: KaarbitTheme.hairlineSoft),
+                      border: Border.all(color: KaarbitTheme.hairline),
                     ),
                     child: Text(
                       t,
                       style: const TextStyle(
-                        color: KaarbitTheme.textMuted,
+                        color: KaarbitTheme.tagText,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),
@@ -336,6 +336,30 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
         pk.packRatingCount > 0 ? pk.packAvgRating : pk.sellerAvgRating;
     final ratingCount =
         pk.packRatingCount > 0 ? pk.packRatingCount : pk.sellerRatingCount;
+    final isOwned = widget.appState.isPackOwned(
+      pk.packId,
+      fallbackOwned: pk.isOwned,
+      fallbackCreator: pk.isCreator,
+    );
+    final needsRedownload = widget.appState.needsRedownload(
+      pk.packId,
+      isOwned: isOwned,
+      isCreator: pk.isCreator,
+      isArchived: pk.isArchived,
+    );
+    final canRedownload = widget.appState.canRedownloadPack(
+      pk.packId,
+      sellerId: pk.sellerId,
+      storeId: pk.storeId,
+      fallbackSeederOnline: pk.seederOnline,
+      servingMode: pk.servingMode,
+    );
+    final isHosted = widget.appState.isPackKaarbitHosted(
+      pk.packId,
+      servingMode: pk.servingMode,
+    );
+    final activeFullDl = widget.appState.activeDownloadForPack(pk.packId);
+    final isDownloadingFull = activeFullDl != null && activeFullDl.active;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -425,7 +449,7 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
             runSpacing: 12,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              if (!pk.hasAccess)
+              if (!isOwned)
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -477,19 +501,27 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                     ),
                   ],
                 ),
-              if (pk.hasAccess)
+              if (isOwned)
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: KaarbitTheme.ownedGreen.withValues(alpha: 0.16),
+                    color: pk.isCreator
+                        ? KaarbitTheme.tagBg
+                        : KaarbitTheme.ownedTintBg,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: KaarbitTheme.ownedGreen),
+                    border: Border.all(
+                      color: pk.isCreator
+                          ? KaarbitTheme.tagText
+                          : KaarbitTheme.ownedGreen,
+                    ),
                   ),
                   child: Text(
                     pk.isCreator ? l10n.packYourUpload : l10n.packOwned,
-                    style: const TextStyle(
-                      color: KaarbitTheme.ownedGreen,
+                    style: TextStyle(
+                      color: pk.isCreator
+                          ? KaarbitTheme.tagText
+                          : KaarbitTheme.ownedTintText,
                       fontSize: 12,
                       fontWeight: FontWeight.w800,
                     ),
@@ -505,23 +537,59 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
           spacing: 12,
           runSpacing: 10,
           children: <Widget>[
-            if (pk.hasAccess) ...<Widget>[
-              if (pk.isArchived)
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: KaarbitTheme.warningAmber,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 22,
-                      vertical: 14,
+            if (isOwned) ...<Widget>[
+              if (needsRedownload)
+                Tooltip(
+                  message: canRedownload
+                      ? (isHosted
+                          ? 'Restore & Re-download from KAARBIT Spotlight'
+                          : 'Restore & Re-download from Creator')
+                      : 'Creator Offline',
+                  child: ElevatedButton.icon(
+                    key: const Key('pack_detail_redownload_btn'),
+                    style: KaarbitTheme.primaryCtaStyle(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 14,
+                      ),
+                    ),
+                    onPressed: (!canRedownload || isDownloadingFull)
+                        ? null
+                        : () async {
+                            final ok =
+                                await widget.appState.restoreAndRedownloadPack(
+                              packId: pk.packId,
+                              packTitle: pk.title,
+                              artist: pk.artist,
+                              isVideo: pk.isVideo,
+                              sellerId: pk.sellerId,
+                              storeId: pk.storeId,
+                              fallbackSeederOnline: pk.seederOnline,
+                              servingMode: pk.servingMode,
+                            );
+                            if (!ok && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    widget.appState.errorMessage ??
+                                        'Could not re-download "${pk.title}".',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                    icon: const Icon(Icons.cloud_download_rounded, size: 19),
+                    label: Text(
+                      isDownloadingFull ? 'Re-downloading...' : 'Re-download',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ),
-                  onPressed: () => widget.appState.restoreLibraryPack(pk.packId),
-                  child: Text(l10n.packRestoreToLibrary),
                 )
               else ...<Widget>[
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: KaarbitTheme.ownedGreen,
+                    backgroundColor: KaarbitTheme.ownedGreenDark,
+                    foregroundColor: KaarbitTheme.textOnAccent,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 24,
                       vertical: 14,

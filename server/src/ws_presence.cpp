@@ -2053,6 +2053,33 @@ std::optional<std::string> PresenceService::lookup_pack_title(const std::string&
     return std::nullopt;
 }
 
+bool PresenceService::is_pack_mounted_by_seller(
+    const std::string& pack_id,
+    const std::string& seller_id) const {
+    if (pack_id.empty() || seller_id.empty()) {
+        return false;
+    }
+    std::lock_guard lock(sessions_mutex_);
+    const auto it = pack_seeders_.find(pack_id);
+    if (it == pack_seeders_.end()) {
+        return false;
+    }
+    for (const auto& entry : it->second) {
+        if (entry.role != "seller") {
+            continue;
+        }
+        if (ids_match_ci(entry.seller_id, seller_id) ||
+            ids_match_ci(entry.peer_id, seller_id) ||
+            ids_match_ci(entry.store_id, seller_id)) {
+            const auto sit = peer_sessions_.find(entry.peer_id);
+            if (sit != peer_sessions_.end() && !sit->second.expired()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void PresenceService::notify_purchase_confirmed(
     const std::string& event_kind,
     const std::string& receipt_id,

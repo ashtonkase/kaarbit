@@ -307,7 +307,7 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                           onPressed: c.togglePlayPause,
                           style: FilledButton.styleFrom(
                             padding: EdgeInsets.zero,
-                            backgroundColor: KaarbitTheme.textPrimary,
+                            backgroundColor: KaarbitTheme.accent,
                             foregroundColor: KaarbitTheme.textOnAccent,
                             shape: const CircleBorder(),
                           ),
@@ -392,7 +392,7 @@ class _BadgePill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: highlighted
-            ? KaarbitTheme.textPrimary
+            ? KaarbitTheme.accent
             : KaarbitTheme.warningAmber.withValues(alpha: 0.18),
         borderRadius: BorderRadius.circular(999),
         border: highlighted

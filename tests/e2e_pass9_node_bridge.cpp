@@ -327,6 +327,34 @@ int main() {
         }
         require(online_seen, "Control Plane /stores/online did not list seller pack");
 
+        // 5b. Pass 20 Guard: deleting a currently mounted pack must be rejected cleanly
+        // by both the local NodeBridgeServer and Control Plane without touching source files.
+        {
+            const auto node_del_res = send_http_sync(
+                seller_port,
+                http::verb::post,
+                "/node/library/" + pack_id + "/delete",
+                "{\"remove_local_files\":true}",
+                seller_token);
+            require(
+                node_del_res.result() == http::status::conflict,
+                "Expected 409 Conflict when deleting mounted pack via local node, got: " +
+                    std::to_string(node_del_res.result_int()) + " body=" + node_del_res.body());
+            require(
+                std::filesystem::exists(seller_pack_dir / "track01.wav"),
+                "Mounted source folder file must never be touched by blocked library delete");
+
+            const auto cp_del_res = send_http_sync(
+                cp_port,
+                http::verb::post,
+                "/library/" + pack_id + "/delete",
+                std::string("{\"user_id\":\"") + seller_id + "\"}");
+            require(
+                cp_del_res.result() == http::status::conflict,
+                "Expected 409 Conflict when deleting mounted pack on Control Plane, got: " +
+                    std::to_string(cp_del_res.result_int()) + " body=" + cp_del_res.body());
+        }
+
         // 6. Top up Buyer wallet via Paddle webhook on Control Plane.
         const control_plane::PaddleWebhookRequest topup_req{
             .event_id = "evt_p9_" + control_plane::generate_uuid_v4(),

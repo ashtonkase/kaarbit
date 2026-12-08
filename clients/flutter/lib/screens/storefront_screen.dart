@@ -275,18 +275,18 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                           vertical: 4,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: KaarbitTheme.canvas
-                                              .withValues(alpha: 0.6),
+                                          color: KaarbitTheme.tagBg,
                                           borderRadius:
                                               BorderRadius.circular(999),
                                           border: Border.all(
-                                            color: KaarbitTheme.hairline,
+                                            color: KaarbitTheme.accent
+                                                .withValues(alpha: 0.45),
                                           ),
                                         ),
                                         child: Text(
                                           currentStore.reputationTag,
                                           style: const TextStyle(
-                                            color: KaarbitTheme.textPrimary,
+                                            color: KaarbitTheme.tagText,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w700,
                                           ),
@@ -479,6 +479,28 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                           (context, index) {
                             final pack = packs[index];
                             final heroTag = 'pack-cover-${pack.packId}';
+                            final isOwned = appState.isPackOwned(
+                              pack.packId,
+                              fallbackOwned: pack.isOwned,
+                              fallbackCreator: pack.isCreator,
+                            );
+                            final needsRedownload = appState.needsRedownload(
+                              pack.packId,
+                              isOwned: isOwned,
+                              isCreator: pack.isCreator,
+                              isArchived: pack.isArchived,
+                            );
+                            final canRedownload = appState.canRedownloadPack(
+                              pack.packId,
+                              sellerId: pack.sellerId.isNotEmpty
+                                  ? pack.sellerId
+                                  : currentStore.sellerId,
+                              storeId: pack.storeId.isNotEmpty
+                                  ? pack.storeId
+                                  : currentStore.storeId,
+                              fallbackSeederOnline: pack.seederOnline,
+                              servingMode: pack.servingMode,
+                            );
                             return StaggeredEntrance(
                               index: index,
                               child: PackCard(
@@ -488,6 +510,23 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                 activeDownload: appState.activeDownloadForPack(
                                   pack.packId,
                                   trailerPackId: pack.trailerPackId,
+                                ),
+                                needsRedownload: needsRedownload,
+                                canRedownload: canRedownload,
+                                onRedownload: () =>
+                                    appState.restoreAndRedownloadPack(
+                                  packId: pack.packId,
+                                  packTitle: pack.title,
+                                  artist: pack.artist,
+                                  isVideo: pack.isVideo,
+                                  sellerId: pack.sellerId.isNotEmpty
+                                      ? pack.sellerId
+                                      : currentStore.sellerId,
+                                  storeId: pack.storeId.isNotEmpty
+                                      ? pack.storeId
+                                      : currentStore.storeId,
+                                  fallbackSeederOnline: pack.seederOnline,
+                                  servingMode: pack.servingMode,
                                 ),
                                 checkoutUrl:
                                     appState.api.packShareUrl(pack.packId),

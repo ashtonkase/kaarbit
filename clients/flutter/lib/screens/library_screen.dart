@@ -149,10 +149,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF15181C),
+      backgroundColor: KaarbitTheme.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        side: BorderSide(color: KaarbitTheme.activeBorder),
+        side: BorderSide(color: KaarbitTheme.border),
       ),
       builder: (ctx) {
         return ListenableBuilder(
@@ -172,6 +172,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               }
             }
             final tracks = liveGroup.tracks;
+            final isMountedPack = state.isPackMounted(liveGroup.packId);
             return DraggableScrollableSheet(
               expand: false,
               initialChildSize: 0.65,
@@ -180,7 +181,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               builder: (_, scrollCtrl) {
                 return Material(
                   key: const Key('library_tracklist_sheet'),
-                  color: const Color(0xFF15181C),
+                  color: KaarbitTheme.surface,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
                     child: Column(
@@ -219,14 +220,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: (liveGroup.isCreator
-                                        ? KaarbitTheme.textPrimary
-                                        : KaarbitTheme.ownedGreen)
-                                    .withValues(alpha: 0.16),
+                                color: liveGroup.isCreator
+                                    ? KaarbitTheme.tagBg
+                                    : KaarbitTheme.ownedTintBg,
                                 borderRadius: BorderRadius.circular(999),
                                 border: Border.all(
                                   color: liveGroup.isCreator
-                                      ? KaarbitTheme.textPrimary
+                                      ? KaarbitTheme.tagText.withValues(alpha: 0.5)
                                       : KaarbitTheme.ownedGreen,
                                 ),
                               ),
@@ -234,8 +234,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                 liveGroup.isCreator ? 'Your Upload' : 'Owned',
                                 style: TextStyle(
                                   color: liveGroup.isCreator
-                                      ? KaarbitTheme.textPrimary
-                                      : KaarbitTheme.ownedGreen,
+                                      ? KaarbitTheme.tagText
+                                      : KaarbitTheme.ownedTintText,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -280,21 +280,64 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                 ),
                                 label: const Text('RE-DOWNLOAD'),
                               ),
-                            OutlinedButton(
-                              onPressed: () {
-                                Navigator.of(ctx).pop();
-                                showLibraryDeleteModal(
-                                  context: context,
-                                  appState: state,
-                                  packId: liveGroup.packId,
-                                  packTitle: liveGroup.title,
-                                  isCreator: liveGroup.isCreator,
-                                  artist: liveGroup.artist,
-                                  isVideo: liveGroup.hasVideo,
-                                );
-                              },
-                              child: const Text('Delete'),
-                            ),
+                            if (isMountedPack)
+                              Tooltip(
+                                message: AppState.mountedDeleteGuardTooltip,
+                                child: Container(
+                                  key: Key(
+                                    'library_mounted_pill_${liveGroup.packId}',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: KaarbitTheme.tagBg,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: KaarbitTheme.tagText
+                                          .withValues(alpha: 0.55),
+                                    ),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.lock_outline_rounded,
+                                        size: 13,
+                                        color: KaarbitTheme.tagText,
+                                      ),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'MOUNTED',
+                                        style: TextStyle(
+                                          color: KaarbitTheme.tagText,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.6,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              OutlinedButton(
+                                key: Key('library_delete_btn_${liveGroup.packId}'),
+                                onPressed: () {
+                                  Navigator.of(ctx).pop();
+                                  showLibraryDeleteModal(
+                                    context: context,
+                                    appState: state,
+                                    packId: liveGroup.packId,
+                                    packTitle: liveGroup.title,
+                                    isCreator: liveGroup.isCreator,
+                                    artist: liveGroup.artist,
+                                    isVideo: liveGroup.hasVideo,
+                                  );
+                                },
+                                child: const Text('Delete'),
+                              ),
                             if (matchedInvoice != null) ...<Widget>[
                               OutlinedButton(
                                 onPressed: () => showRateSellerModal(
@@ -346,13 +389,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                     return Container(
                                       decoration: BoxDecoration(
                                         color: isActive
-                                            ? KaarbitTheme.textPrimary
-                                                .withValues(alpha: 0.10)
+                                            ? KaarbitTheme.accent
+                                                .withValues(alpha: 0.14)
                                             : Colors.transparent,
                                         border: Border(
                                           left: BorderSide(
                                             color: isActive
-                                                ? KaarbitTheme.textPrimary
+                                                ? KaarbitTheme.accent
                                                 : Colors.transparent,
                                             width: 3,
                                           ),
@@ -688,6 +731,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               pullProgress: state.pullProgress,
               showProgressBar: true,
               progressLookup: state.progressForPack,
+              isMountedLookup: state.isPackMounted,
               onSelect: (g) {
                 state.setSelectedLibraryPackId(g.packId);
                 _openTracklistSheet(context, state, g);
@@ -704,6 +748,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             pullProgress: state.pullProgress,
             showProgressBar: false,
             progressLookup: state.progressForPack,
+            isMountedLookup: state.isPackMounted,
             onSelect: (g) {
               state.setSelectedLibraryPackId(g.packId);
               _openTracklistSheet(context, state, g);
@@ -719,6 +764,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             pullProgress: state.pullProgress,
             showProgressBar: false,
             progressLookup: state.progressForPack,
+            isMountedLookup: state.isPackMounted,
             onSelect: (g) {
               state.setSelectedLibraryPackId(g.packId);
               _openTracklistSheet(context, state, g);
@@ -1064,6 +1110,7 @@ class _CinemaRailSection extends StatelessWidget {
     required this.pullProgress,
     required this.showProgressBar,
     required this.progressLookup,
+    required this.isMountedLookup,
     required this.onSelect,
     required this.onPlay,
   });
@@ -1075,6 +1122,7 @@ class _CinemaRailSection extends StatelessWidget {
   final PullProgress pullProgress;
   final bool showProgressBar;
   final double Function(String packId) progressLookup;
+  final bool Function(String packId) isMountedLookup;
   final ValueChanged<_AlbumGroup> onSelect;
   final ValueChanged<_AlbumGroup> onPlay;
 
@@ -1096,6 +1144,7 @@ class _CinemaRailSection extends StatelessWidget {
             final isPlayingGrp = playback.isPlayingPack(grp.packId);
             final isDownloadingGrp =
                 pullProgress.active && pullProgress.packId == grp.packId;
+            final isMountedGrp = isMountedLookup(grp.packId);
 
             return StaggeredEntrance(
               index: idx,
@@ -1155,6 +1204,41 @@ class _CinemaRailSection extends StatelessWidget {
                                   compact: true,
                                 ),
                               ),
+                            if (isMountedGrp)
+                              Positioned(
+                                right: 6,
+                                top: 6,
+                                child: Tooltip(
+                                  message: AppState.mountedDeleteGuardTooltip,
+                                  child: Container(
+                                    key: Key(
+                                      'library_card_mounted_${title}_${grp.packId}',
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: KaarbitTheme.tagBg
+                                          .withValues(alpha: 0.92),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: KaarbitTheme.tagText
+                                            .withValues(alpha: 0.6),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'MOUNTED',
+                                      style: TextStyle(
+                                        color: KaarbitTheme.tagText,
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             if (!isDownloadingGrp)
                             Positioned(
                               right: 6,
@@ -1169,7 +1253,7 @@ class _CinemaRailSection extends StatelessWidget {
                                     width: 30,
                                     height: 30,
                                     decoration: const BoxDecoration(
-                                      color: KaarbitTheme.textPrimary,
+                                      color: KaarbitTheme.accent,
                                       shape: BoxShape.circle,
                                     ),
                                     child: Icon(

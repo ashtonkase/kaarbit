@@ -40,6 +40,7 @@ class PackItem {
     this.packRatingCount = 0,
     this.bayesianRating = 0.0,
     this.trendingScore = 0.0,
+    this.servingMode = 'CREATOR_DIRECT',
   });
 
   final String packId;
@@ -80,8 +81,10 @@ class PackItem {
   final int packRatingCount;
   final double bayesianRating;
   final double trendingScore;
+  final String servingMode;
 
   bool get hasAccess => isOwned || isCreator;
+  bool get isKaarbitHosted => servingMode == 'KAARBIT_HOSTED';
 
   bool get isVideo {
     final upper = mediaType.toUpperCase();
@@ -141,6 +144,10 @@ class PackItem {
       packRatingCount: _readInt(packMap['pack_rating_count']),
       bayesianRating: _readDouble(packMap['bayesian_rating']),
       trendingScore: _readDouble(packMap['trending_score']),
+      servingMode: _readString(
+        packMap['serving_mode'] ?? json['serving_mode'],
+        fallback: 'CREATOR_DIRECT',
+      ),
     );
   }
 
@@ -172,6 +179,7 @@ class PackItem {
       seriesTitle: _readString(json['series_title']),
       episodeNumber: _readInt(json['episode_number']),
       createdAtUnix: _readInt(json['created_at_unix']),
+      servingMode: _readString(json['serving_mode'], fallback: 'CREATOR_DIRECT'),
     );
   }
 

@@ -562,6 +562,24 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       (context, index) {
                         final pack = discoverPacks[index];
                         final heroTag = 'pack-cover-${pack.packId}';
+                        final isOwned = state.isPackOwned(
+                          pack.packId,
+                          fallbackOwned: pack.isOwned,
+                          fallbackCreator: pack.isCreator,
+                        );
+                        final needsRedownload = state.needsRedownload(
+                          pack.packId,
+                          isOwned: isOwned,
+                          isCreator: pack.isCreator,
+                          isArchived: pack.isArchived,
+                        );
+                        final canRedownload = state.canRedownloadPack(
+                          pack.packId,
+                          sellerId: pack.sellerId,
+                          storeId: pack.storeId,
+                          fallbackSeederOnline: pack.seederOnline,
+                          servingMode: pack.servingMode,
+                        );
                         return StaggeredEntrance(
                           index: index,
                           child: PackCard(
@@ -571,6 +589,18 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             activeDownload: state.activeDownloadForPack(
                               pack.packId,
                               trailerPackId: pack.trailerPackId,
+                            ),
+                            needsRedownload: needsRedownload,
+                            canRedownload: canRedownload,
+                            onRedownload: () => state.restoreAndRedownloadPack(
+                              packId: pack.packId,
+                              packTitle: pack.title,
+                              artist: pack.artist,
+                              isVideo: pack.isVideo,
+                              sellerId: pack.sellerId,
+                              storeId: pack.storeId,
+                              fallbackSeederOnline: pack.seederOnline,
+                              servingMode: pack.servingMode,
                             ),
                             checkoutUrl: state.api.packShareUrl(pack.packId),
                             onTap: () =>
@@ -877,7 +907,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: KaarbitTheme.editorialKicker(
                 fontSize: 10.5,
-                color: KaarbitTheme.textOnAccent,
+                color: KaarbitTheme.tagText,
                 letterSpacing: 1.6,
               ),
             ),
@@ -890,7 +920,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
                 fontSize: isCompactEmpty ? 25 : (isWide ? 30 : 24),
                 letterSpacing: -1.2,
                 height: 0.96,
-                color: KaarbitTheme.textOnAccent,
+                color: KaarbitTheme.textPrimary,
               ),
             ),
             const SizedBox(height: 10),
@@ -904,7 +934,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
                       featPack,
                       preview: !featPack.hasAccess,
                     ),
-                    style: KaarbitTheme.darkOnCreamStyle(
+                    style: KaarbitTheme.primaryCtaStyle(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 10,
@@ -919,9 +949,9 @@ class _EditorialHeroShowcase extends StatelessWidget {
                   OutlinedButton(
                     onPressed: () => onInspectPack(featPack),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: KaarbitTheme.textOnAccent,
+                      foregroundColor: KaarbitTheme.textPrimary,
                       side: const BorderSide(
-                        color: KaarbitTheme.textOnAccent,
+                        color: KaarbitTheme.hairline,
                       ),
                     ),
                     child: const Text('INSPECT'),
@@ -930,9 +960,9 @@ class _EditorialHeroShowcase extends StatelessWidget {
                     OutlinedButton.icon(
                       onPressed: () => onVisitStore(featStore),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: KaarbitTheme.textOnAccent,
+                        foregroundColor: KaarbitTheme.textPrimary,
                         side: const BorderSide(
-                          color: KaarbitTheme.textOnAccent,
+                          color: KaarbitTheme.hairline,
                         ),
                       ),
                       icon: const Icon(
@@ -950,7 +980,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
                 children: <Widget>[
                   ElevatedButton(
                     onPressed: () => appState.toggleSeriesFollow(featSeries),
-                    style: KaarbitTheme.darkOnCreamStyle(),
+                    style: KaarbitTheme.primaryCtaStyle(),
                     child: Text(
                       featSeries.isFollowing
                           ? l10n.followingSeries
@@ -967,7 +997,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
                   if (featStore != null)
                     ElevatedButton.icon(
                       onPressed: () => onVisitStore(featStore),
-                      style: KaarbitTheme.darkOnCreamStyle(),
+                      style: KaarbitTheme.primaryCtaStyle(),
                       icon: const Icon(
                         Icons.storefront_rounded,
                         size: 16,
@@ -976,7 +1006,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
                     ),
                   ElevatedButton.icon(
                     onPressed: () => appState.setTab(NavTab.publishPack),
-                    style: KaarbitTheme.darkOnCreamStyle(),
+                    style: KaarbitTheme.primaryCtaStyle(),
                     icon: const Icon(
                       Icons.cloud_upload_rounded,
                       size: 16,
@@ -1063,11 +1093,18 @@ class _EditorialHeroShowcase extends StatelessWidget {
           return Container(
             constraints: BoxConstraints(minHeight: isCompactEmpty ? 156 : 196),
             decoration: BoxDecoration(
-              color: KaarbitTheme.textPrimary,
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[
+                  KaarbitTheme.tagBg,
+                  KaarbitTheme.surface,
+                ],
+              ),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color: KaarbitTheme.editorialBorder,
-                width: 1.5,
+                width: 1.0,
               ),
             ),
             padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
@@ -1078,11 +1115,11 @@ class _EditorialHeroShowcase extends StatelessWidget {
         return Container(
           height: isCompactEmpty ? 232 : 248,
           decoration: BoxDecoration(
-            color: const Color(0xFF15181C),
+            color: KaarbitTheme.surface,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: KaarbitTheme.editorialBorder,
-              width: 1.5,
+              width: 1.0,
             ),
           ),
           clipBehavior: Clip.antiAlias,
@@ -1099,7 +1136,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
                   child: artworkPanel,
                 ),
               ),
-              // Left-side Warm Mayonnaise slanted editorial block
+              // Left-side Calm Midnight-Navy slanted editorial block
               Align(
                 alignment: Alignment.centerLeft,
                 child: FractionallySizedBox(
@@ -1108,7 +1145,17 @@ class _EditorialHeroShowcase extends StatelessWidget {
                   child: ClipPath(
                     clipper: const _SlantedRightEdgeClipper(),
                     child: Container(
-                      color: KaarbitTheme.textPrimary,
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: <Color>[
+                            KaarbitTheme.tagBg,
+                            KaarbitTheme.card,
+                            KaarbitTheme.surface,
+                          ],
+                        ),
+                      ),
                       padding: const EdgeInsets.fromLTRB(22, 18, 42, 18),
                       child: textBlock,
                     ),

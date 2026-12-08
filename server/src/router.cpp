@@ -2154,6 +2154,15 @@ asio::awaitable<HttpResponse> Router::handle_library_archive_mutation(
         }
     }
 
+    if (archive && presence_ &&
+        presence_->is_pack_mounted_by_seller(std::string(pack_id), user_id)) {
+        co_return make_error_response(
+            http::status::conflict,
+            req,
+            "pack_mounted",
+            "Unmount this pack in Publish Pack before removing it from your library.");
+    }
+
     const auto result = co_await ledger_db_.set_library_pack_archived(
         user_id,
         std::string(pack_id),

@@ -183,6 +183,24 @@ class DetailInspectorDrawer extends StatelessWidget {
     final localTracks = appState.localTracks
         .where((t) => t.packId == pk.packId)
         .toList(growable: false);
+    final isOwned = appState.isPackOwned(
+      pk.packId,
+      fallbackOwned: pk.isOwned,
+      fallbackCreator: pk.isCreator,
+    );
+    final needsRedownload = appState.needsRedownload(
+      pk.packId,
+      isOwned: isOwned,
+      isCreator: pk.isCreator,
+      isArchived: pk.isArchived,
+    );
+    final canRedownload = appState.canRedownloadPack(
+      pk.packId,
+      sellerId: pk.sellerId,
+      storeId: pk.storeId,
+      fallbackSeederOnline: pk.seederOnline,
+      servingMode: pk.servingMode,
+    );
     final trackCount = localTracks.isNotEmpty
         ? localTracks.length
         : (pk.trackNames.isNotEmpty
@@ -267,19 +285,36 @@ class DetailInspectorDrawer extends StatelessWidget {
             );
           },
         ),
-        if (pk.hasAccess) ...<Widget>[
-          if (pk.isArchived)
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: KaarbitTheme.warningAmber,
+        if (isOwned) ...<Widget>[
+          if (needsRedownload)
+            Tooltip(
+              message: canRedownload
+                  ? 'Restore & Re-download'
+                  : 'Creator Offline',
+              child: ElevatedButton.icon(
+                key: const Key('drawer_redownload_btn'),
+                style: KaarbitTheme.primaryCtaStyle(),
+                onPressed: canRedownload
+                    ? () => appState.restoreAndRedownloadPack(
+                          packId: pk.packId,
+                          packTitle: pk.title,
+                          artist: pk.artist,
+                          isVideo: pk.isVideo,
+                          sellerId: pk.sellerId,
+                          storeId: pk.storeId,
+                          fallbackSeederOnline: pk.seederOnline,
+                          servingMode: pk.servingMode,
+                        )
+                    : null,
+                icon: const Icon(Icons.cloud_download_rounded, size: 18),
+                label: const Text('Re-download'),
               ),
-              onPressed: () => appState.restoreLibraryPack(pk.packId),
-              child: const Text('Restore to Library'),
             )
           else ...<Widget>[
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: KaarbitTheme.ownedGreen,
+                backgroundColor: KaarbitTheme.ownedGreenDark,
+                foregroundColor: KaarbitTheme.textOnAccent,
               ),
               onPressed: () => appState.playPack(pk, preview: false),
               icon: const Icon(Icons.play_arrow_rounded),

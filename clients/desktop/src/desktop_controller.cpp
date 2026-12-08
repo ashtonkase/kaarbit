@@ -2386,12 +2386,33 @@ bool DesktopController::delete_library_pack(
     std::string user_id;
     std::filesystem::path dl_dir;
     std::filesystem::path legacy_lib_dir;
+    bool is_currently_mounted = false;
     {
         std::lock_guard lock(state_mu_);
+        const auto norm_lower = [](std::string_view sv) {
+            std::string out;
+            out.reserve(sv.size());
+            for (const char c : sv) {
+                out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+            return out;
+        };
+        const std::string target_low = norm_lower(pack_id);
+        for (const auto& mp : mounted_packs_) {
+            if (norm_lower(mp.pack_id) == target_low) {
+                is_currently_mounted = true;
+                break;
+            }
+        }
         client = api_client_;
         user_id = config_.user_id;
         dl_dir = config_.download_dir;
         legacy_lib_dir = config_.storage_dir / "library";
+    }
+
+    if (is_currently_mounted) {
+        out_error = "Unmount this pack in Publish Pack before removing it from your library.";
+        return false;
     }
 
     LibraryMutationApiResponse resp{};

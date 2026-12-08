@@ -231,6 +231,7 @@ public:
     std::optional<std::string> get_relay_key(const std::string& pack_id);
     std::optional<std::string> lookup_pack_title(const std::string& pack_id);
     bool has_seller_trailer(const std::string& trailer_pack_id, const std::string& peer_id) const;
+    bool is_pack_mounted_by_seller(const std::string& pack_id, const std::string& seller_id) const;
     bool is_store_online(const std::string& store_or_seller_id) const;
     std::optional<OnlineStoreInfo> resolve_live_store_identity(const std::string& id) const;
     std::size_t broadcast_store_event(

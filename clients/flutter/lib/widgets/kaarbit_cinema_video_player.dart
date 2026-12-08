@@ -538,7 +538,7 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
                                         vertical: 3,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: KaarbitTheme.textPrimary,
+                                        color: KaarbitTheme.accent,
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: const Text(
@@ -1038,11 +1038,11 @@ class _CinemaSubtitleMenuButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           color: enabled
-              ? KaarbitTheme.textPrimary
+              ? KaarbitTheme.accent
               : KaarbitTheme.elevated.withValues(alpha: 0.85),
           borderRadius: BorderRadius.circular(6),
           border: Border.all(
-            color: enabled ? KaarbitTheme.textPrimary : KaarbitTheme.border,
+            color: enabled ? KaarbitTheme.accent : KaarbitTheme.border,
           ),
         ),
         child: Text(
@@ -1084,11 +1084,11 @@ class _CenterCircleControl extends StatelessWidget {
       message: tooltip,
       child: Material(
         color: primary
-            ? KaarbitTheme.textPrimary
+            ? KaarbitTheme.accent
             : KaarbitTheme.canvas.withValues(alpha: 0.72),
         shape: CircleBorder(
           side: BorderSide(
-            color: primary ? KaarbitTheme.textPrimary : KaarbitTheme.activeBorder,
+            color: primary ? KaarbitTheme.accentHover : KaarbitTheme.activeBorder,
           ),
         ),
         child: InkWell(

@@ -160,6 +160,17 @@ struct UnmountPackResponseDto {
     std::vector<MountedPackDto> mounted_packs;
 };
 
+struct LibraryDeleteRequestDto {
+    std::string pack_id;
+    bool remove_local_files{false};
+};
+
+struct LibraryDeleteResponseDto {
+    bool ok{true};
+    std::string pack_id;
+    std::string status{"archived"};
+};
+
 struct DownloadRequestDto {
     std::string pack_id;
     std::string mode{"receipt"};
@@ -869,6 +880,62 @@ bool NodeBridgeServer::start(std::string& out_error) {
                                 }),
                                 req.version(),
                                 false);
+                        }
+                    }
+                } else if (req.method() == http::verb::post &&
+                           (path == "/node/library/delete" ||
+                            (path.starts_with("/node/library/") && path.ends_with("/delete")))) {
+                    LibraryDeleteRequestDto body{};
+                    if (!req.body().empty() &&
+                        glz::read<glz::opts{.error_on_unknown_keys = false}>(body, req.body())) {
+                        res = make_json_response(
+                            http::status::bad_request,
+                            to_json(ErrorDto{.ok = false, .error = "invalid_json"}),
+                            req.version(),
+                            false);
+                    } else {
+                        std::string effective_pack_id = body.pack_id;
+                        if (path != "/node/library/delete") {
+                            const auto rest = path.substr(std::string_view("/node/library/").size());
+                            if (rest.size() > std::string_view("/delete").size()) {
+                                effective_pack_id = std::string(
+                                    rest.substr(0, rest.size() - std::string_view("/delete").size()));
+                            }
+                        }
+                        if (effective_pack_id.empty()) {
+                            res = make_json_response(
+                                http::status::bad_request,
+                                to_json(ErrorDto{.ok = false, .error = "pack_id is required"}),
+                                req.version(),
+                                false);
+                        } else {
+                            std::string err;
+                            if (!controller_.delete_library_pack(
+                                    effective_pack_id, body.remove_local_files, err)) {
+                                if (err.find("Unmount this pack") != std::string::npos) {
+                                    res = make_json_response(
+                                        http::status::conflict,
+                                        to_json(ErrorDto{
+                                            .ok = false,
+                                            .error = "pack_mounted",
+                                            .detail = err,
+                                        }),
+                                        req.version(),
+                                        false);
+                                } else {
+                                    res = make_node_error_response(err, req.version(), false);
+                                }
+                            } else {
+                                res = make_json_response(
+                                    http::status::ok,
+                                    to_json(LibraryDeleteResponseDto{
+                                        .ok = true,
+                                        .pack_id = std::move(effective_pack_id),
+                                        .status = "archived",
+                                    }),
+                                    req.version(),
+                                    false);
+                            }
                         }
                     }
                 } else if (req.method() == http::verb::post && path == "/node/packs/download") {

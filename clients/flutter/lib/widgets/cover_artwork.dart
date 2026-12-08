@@ -82,14 +82,14 @@ class CoverArtwork extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: lightSurface ? KaarbitTheme.textPrimary : const Color(0xFF15181C),
+        color: lightSurface ? KaarbitTheme.textPrimary : KaarbitTheme.card,
         gradient: lightSurface
             ? null
             : const LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: <Color>[
-                  Color(0xFF15181C),
+                  KaarbitTheme.elevated,
                   KaarbitTheme.card,
                   KaarbitTheme.surface,
                 ],
@@ -115,7 +115,7 @@ class CoverArtwork extends StatelessWidget {
                       isVideo ? Icons.movie_outlined : Icons.music_note_rounded,
                       size: (shortestSide * 0.45).clamp(18.0, 64.0),
                       color: lightSurface
-                          ? KaarbitTheme.textOnAccent
+                          ? KaarbitTheme.canvas
                           : KaarbitTheme.accentHover,
                     ),
                   ),
@@ -140,7 +140,7 @@ class CoverArtwork extends StatelessWidget {
                       isVideo ? Icons.videocam_rounded : Icons.audiotrack_rounded,
                       size: 12,
                       color: lightSurface
-                          ? KaarbitTheme.textOnAccent
+                          ? KaarbitTheme.canvas
                           : KaarbitTheme.textMuted,
                     ),
                   ),

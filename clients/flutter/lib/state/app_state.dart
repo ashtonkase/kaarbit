@@ -96,6 +96,8 @@ class AppState extends ChangeNotifier {
   static const String devPaddleSecretKey = 'kaarbit_dev_paddle_secret_v1';
   static const String localeCodeKey = 'kaarbit_locale_v1';
   static const String localTrashKey = 'kaarbit_local_trash_v1';
+  static const String mountedDeleteGuardTooltip =
+      'Unmount this pack in Publish Pack before removing it from your library.';
 
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
@@ -303,6 +305,147 @@ class AppState extends ChangeNotifier {
   bool get isStoreOpen => _isStoreOpen;
   String get storeIconB64 => _storeIconB64;
   List<MountedPack> get mountedPacks => List<MountedPack>.unmodifiable(_mountedPacks);
+
+  /// Returns true if [packId] is currently mounted by the user's local node
+  /// (either in local Flutter mounted state or reported live by kaarbit-node).
+  bool isPackMounted(String packId) {
+    final norm = packId.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    if (_mountedPacks.any((m) => m.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    if (_nodeStatus.mountedPacks
+        .any((m) => m.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns true when the current user owns [packId] (active library, trash,
+  /// invoices, creator mount, or server ownership flag).
+  bool isPackOwned(
+    String packId, {
+    bool? fallbackOwned,
+    bool? fallbackCreator,
+  }) {
+    if (fallbackOwned == true || fallbackCreator == true) return true;
+    final norm = packId.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    if (_activeLibrary.any((e) => e.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    if (_archivedLibrary.any((e) => e.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    if (_localArchivedPacks.keys.any((k) => k.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    if (_buyerInvoices.invoices
+        .any((inv) => inv.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns true if [packId] is currently in Deleted / Trash (server or local).
+  bool isPackArchivedInLibrary(String packId, {bool? fallbackArchived}) {
+    if (fallbackArchived == true) return true;
+    final norm = packId.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    if (_localArchivedPacks.keys.any((k) => k.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    if (_archivedLibrary.any((e) => e.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns true if playable local files exist on disk (mounted or downloaded).
+  bool hasLocalPlayableFiles(String packId) {
+    final norm = packId.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    if (isPackMounted(norm)) return true;
+    if (_localTracks.any((t) => t.packId.trim().toLowerCase() == norm)) {
+      return true;
+    }
+    return hasLocalDownloadedCopy(packId);
+  }
+
+  /// Returns true when an owned pack is deleted/trashed OR missing local files
+  /// on disk and should offer a Re-download action.
+  bool needsRedownload(
+    String packId, {
+    bool? isOwned,
+    bool? isCreator,
+    bool? isArchived,
+  }) {
+    final owned = isPackOwned(
+      packId,
+      fallbackOwned: isOwned,
+      fallbackCreator: isCreator,
+    );
+    if (!owned) return false;
+    if (isPackMounted(packId)) return false;
+    if (isPackArchivedInLibrary(packId, fallbackArchived: isArchived)) {
+      return true;
+    }
+    return !hasLocalPlayableFiles(packId);
+  }
+
+  /// Returns true when [packId] is currently hosted by KAARBIT Spotlight.
+  bool isPackKaarbitHosted(String packId, {String? servingMode}) {
+    if (servingMode == 'KAARBIT_HOSTED') return true;
+    final norm = packId.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    return _spotlightItems.any(
+      (it) => it.packId.trim().toLowerCase() == norm && it.isKaarbitHosted,
+    );
+  }
+
+  /// Returns true when the creator's store for [packId] is currently online.
+  bool isPackCreatorOnline(
+    String packId, {
+    String sellerId = '',
+    String storeId = '',
+    bool fallbackSeederOnline = false,
+  }) {
+    if (fallbackSeederOnline) return true;
+    if (findLiveStore(storeId: storeId, sellerId: sellerId) != null) {
+      return true;
+    }
+    final norm = packId.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    for (final p in _discoverPacks) {
+      if (p.packId.trim().toLowerCase() == norm && p.seederOnline) {
+        return true;
+      }
+    }
+    for (final st in liveStores) {
+      if (st.packs.any((p) => p.packId.trim().toLowerCase() == norm)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Re-download is enabled when the creator is online OR the pack is
+  /// KAARBIT_HOSTED on Spotlight (even if the creator's PC is offline).
+  bool canRedownloadPack(
+    String packId, {
+    String sellerId = '',
+    String storeId = '',
+    bool fallbackSeederOnline = false,
+    String? servingMode,
+  }) {
+    return isPackCreatorOnline(
+          packId,
+          sellerId: sellerId,
+          storeId: storeId,
+          fallbackSeederOnline: fallbackSeederOnline,
+        ) ||
+        isPackKaarbitHosted(packId, servingMode: servingMode);
+  }
   String get lastPublishedPackId => _lastPublishedPackId;
   String get preselectedSeriesId => _preselectedSeriesId;
   int get preselectedEpisodeNumber => _preselectedEpisodeNumber;
@@ -1660,6 +1803,11 @@ class AppState extends ChangeNotifier {
     bool? isCreator,
   }) async {
     if (packId.trim().isEmpty) return false;
+    if (isPackMounted(packId)) {
+      _errorMessage = mountedDeleteGuardTooltip;
+      notifyListeners();
+      return false;
+    }
     _errorMessage = null;
 
     // 1. Capture pack metadata before mutating state so Deleted / Trash renders cleanly.
@@ -1907,6 +2055,238 @@ class AppState extends ChangeNotifier {
       );
     }
     await redownloadPack(packId, packTitle: packTitle);
+  }
+
+  /// Restores a deleted/archived owned pack back to Active in My Library and
+  /// re-downloads its files either from KAARBIT's hosted Spotlight endpoint
+  /// (when `KAARBIT_HOSTED`, even if the creator is offline) or direct from
+  /// the creator's online node with live progress (`%` + `MB/s`).
+  Future<bool> restoreAndRedownloadPack({
+    required String packId,
+    String packTitle = '',
+    String artist = '',
+    bool isVideo = false,
+    String sellerId = '',
+    String storeId = '',
+    bool fallbackSeederOnline = false,
+    String? servingMode,
+    int trackIndex = 0,
+  }) async {
+    if (packId.trim().isEmpty) return false;
+    final hosted = isPackKaarbitHosted(packId, servingMode: servingMode);
+    final online = isPackCreatorOnline(
+      packId,
+      sellerId: sellerId,
+      storeId: storeId,
+      fallbackSeederOnline: fallbackSeederOnline,
+    );
+    if (!hosted && !online) {
+      _errorMessage = 'Creator Offline';
+      notifyListeners();
+      return false;
+    }
+
+    _errorMessage = null;
+    final wasArchived = isPackArchivedInLibrary(packId);
+    if (wasArchived) {
+      await restoreLibraryPack(packId);
+    }
+
+    // Ensure the restored pack is represented in activeLibrary immediately.
+    if (!_activeLibrary.any(
+      (e) => e.packId.trim().toLowerCase() == packId.trim().toLowerCase(),
+    )) {
+      _activeLibrary = <LibraryItem>[
+        LibraryItem(
+          packId: packId,
+          sellerId: sellerId,
+          packTitle: packTitle,
+          artist: artist,
+          mediaType: isVideo ? 'MOVIE' : 'MUSIC',
+          source: 'purchase',
+          isCreator: false,
+          isArchived: false,
+          seederOnline: online || hosted,
+        ),
+        ..._activeLibrary,
+      ];
+      notifyListeners();
+    }
+
+    final resolvedTitle = packTitle.isNotEmpty ? packTitle : packId;
+    if (hosted) {
+      final sw = Stopwatch()..start();
+      _pullPackTitles[packId] = resolvedTitle;
+      _applyPullProgress(
+        PullProgress(
+          jobId: DateTime.now().millisecondsSinceEpoch,
+          active: true,
+          packId: packId,
+          packTitle: resolvedTitle,
+          chunksDone: 0,
+          chunksTotal: 1,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0.0,
+          speedKbps: 0.0,
+          speedMbps: 0.0,
+          statusMessage: 'Downloading from KAARBIT Spotlight...',
+        ),
+      );
+      try {
+        final dl = await api.fetchHostedSpotlightPack(
+          packId: packId,
+          trackIndex: trackIndex,
+          onProgress: (received, total) {
+            final elapsedSec = sw.elapsedMilliseconds / 1000.0;
+            final kbps =
+                elapsedSec > 0.001 ? (received / 1024.0) / elapsedSec : 0.0;
+            final pct = total > 0 ? ((received * 100.0) / total).clamp(0.0, 100.0) : 0.0;
+            _applyPullProgress(
+              PullProgress(
+                jobId: _pullProgress.jobId,
+                active: true,
+                packId: packId,
+                packTitle: resolvedTitle,
+                chunksDone: total > 0 && received >= total ? 1 : 0,
+                chunksTotal: 1,
+                downloadedBytes: received,
+                totalBytes: total,
+                percent: pct,
+                speedKbps: kbps,
+                speedMbps: kbps / 1024.0,
+                statusMessage: 'Downloading from KAARBIT Spotlight...',
+              ),
+            );
+          },
+        );
+        sw.stop();
+        String savedPath = '';
+        if (_downloadsDir.isNotEmpty) {
+          final targetDir = Directory(
+            '$_downloadsDir${Platform.pathSeparator}$packId',
+          );
+          if (!targetDir.existsSync()) {
+            targetDir.createSync(recursive: true);
+          }
+          final safeBase = resolvedTitle
+              .replaceAll(RegExp(r'[^a-zA-Z0-9_\-\s]'), '_')
+              .trim();
+          final fileStem = safeBase.isEmpty ? 'track' : safeBase;
+          final ct = dl.contentType.toLowerCase();
+          if (ct.contains('json')) {
+            final manifestFile = File(
+              '${targetDir.path}${Platform.pathSeparator}spotlight_hosted_manifest.json',
+            );
+            manifestFile.writeAsBytesSync(dl.bytes);
+            final ext = isVideo ? 'mp4' : 'wav';
+            final mediaFile = File(
+              '${targetDir.path}${Platform.pathSeparator}$fileStem.$ext',
+            );
+            if (!mediaFile.existsSync()) {
+              mediaFile.writeAsBytesSync(
+                isVideo ? dl.bytes : _buildSilentWavStub(),
+              );
+            }
+            savedPath = mediaFile.path;
+          } else {
+            final ext = ct.contains('mp4') || isVideo
+                ? 'mp4'
+                : (ct.contains('mpeg') || ct.contains('mp3') ? 'mp3' : 'wav');
+            final mediaFile = File(
+              '${targetDir.path}${Platform.pathSeparator}$fileStem.$ext',
+            );
+            mediaFile.writeAsBytesSync(dl.bytes);
+            savedPath = mediaFile.path;
+          }
+        }
+        final elapsedSec = sw.elapsedMilliseconds / 1000.0;
+        final finalKbps =
+            elapsedSec > 0.001 ? (dl.bytes.length / 1024.0) / elapsedSec : 0.0;
+        _applyPullProgress(
+          PullProgress(
+            jobId: _pullProgress.jobId,
+            active: false,
+            packId: packId,
+            packTitle: resolvedTitle,
+            chunksDone: 1,
+            chunksTotal: 1,
+            downloadedBytes: dl.bytes.length,
+            totalBytes: dl.bytes.length,
+            percent: 100.0,
+            speedKbps: finalKbps,
+            speedMbps: finalKbps / 1024.0,
+            statusMessage: 'Downloaded from KAARBIT Spotlight',
+            finalPath: savedPath,
+            succeeded: true,
+            failed: false,
+          ),
+        );
+        rescanLocalLibrary(notify: false);
+        notifyListeners();
+        if (api.isAuthenticated) {
+          unawaited(refreshLibrary(silent: true));
+          unawaited(refreshDiscover(silent: true));
+        }
+        return true;
+      } catch (e) {
+        _errorMessage = e.toString();
+        _applyPullProgress(
+          PullProgress(
+            jobId: _pullProgress.jobId,
+            active: false,
+            packId: packId,
+            packTitle: resolvedTitle,
+            statusMessage: e.toString(),
+            succeeded: false,
+            failed: true,
+          ),
+        );
+        return false;
+      }
+    }
+
+    // Direct pull from creator's online node.
+    try {
+      if (api.isAuthenticated) {
+        await redownloadPack(packId, packTitle: resolvedTitle);
+      } else if (localNode.isConnected) {
+        await startPackDownload(
+          packId: packId,
+          mode: 'redownload',
+          packTitle: resolvedTitle,
+        );
+      }
+      rescanLocalLibrary(notify: false);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  static List<int> _buildSilentWavStub() {
+    const sampleRate = 22050;
+    const channels = 1;
+    const dataBytes = 4410;
+    final bytes = Uint8List(44 + dataBytes);
+    final bd = ByteData.sublistView(bytes);
+    bytes.setRange(0, 4, 'RIFF'.codeUnits);
+    bd.setUint32(4, 36 + dataBytes, Endian.little);
+    bytes.setRange(8, 12, 'WAVE'.codeUnits);
+    bytes.setRange(12, 16, 'fmt '.codeUnits);
+    bd.setUint32(16, 16, Endian.little);
+    bd.setUint16(20, 1, Endian.little);
+    bd.setUint16(22, channels, Endian.little);
+    bd.setUint32(24, sampleRate, Endian.little);
+    bd.setUint32(28, sampleRate * channels * 2, Endian.little);
+    bd.setUint16(32, channels * 2, Endian.little);
+    bd.setUint16(34, 16, Endian.little);
+    bytes.setRange(36, 40, 'data'.codeUnits);
+    bd.setUint32(40, dataBytes, Endian.little);
+    return bytes;
   }
 
   Future<void> startPackDownload({

@@ -172,18 +172,18 @@ class _MilestoneCelebrationOverlayState
                           child: Container(
                             width: 420,
                             decoration: BoxDecoration(
-                              color: const Color(0xFF161512),
+                              color: KaarbitTheme.surface,
                               border: Border.all(color: KaarbitTheme.border),
                             ),
                             child: Container(
                               decoration: const BoxDecoration(
                                 border: Border(
                                   top: BorderSide(
-                                    color: KaarbitTheme.textPrimary,
+                                    color: KaarbitTheme.accent,
                                     width: 5,
                                   ),
                                   left: BorderSide(
-                                    color: KaarbitTheme.textPrimary,
+                                    color: KaarbitTheme.accent,
                                     width: 5,
                                   ),
                                 ),
@@ -230,7 +230,7 @@ class _MilestoneCelebrationOverlayState
                                   vertical: 8,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: KaarbitTheme.textPrimary,
+                                  color: KaarbitTheme.accent,
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Row(

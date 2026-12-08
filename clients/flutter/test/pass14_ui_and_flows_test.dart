@@ -308,7 +308,7 @@ void main() {
     final sheetFinder = find.byKey(const Key('library_tracklist_sheet'));
     expect(sheetFinder, findsOneWidget);
     final sheetBox = tester.widget<Material>(sheetFinder);
-    expect(sheetBox.color, const Color(0xFF15181C));
+    expect(sheetBox.color, KaarbitTheme.surface);
 
     final trackTitleFinder = find.descendant(
       of: sheetFinder,

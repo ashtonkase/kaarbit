@@ -26,6 +26,9 @@ class PackCard extends StatefulWidget {
     this.heroTag,
     this.playback,
     this.activeDownload,
+    this.needsRedownload = false,
+    this.canRedownload = true,
+    this.onRedownload,
   });
 
   final PackItem pack;
@@ -37,6 +40,9 @@ class PackCard extends StatefulWidget {
   final String? heroTag;
   final PlaybackController? playback;
   final PullProgress? activeDownload;
+  final bool needsRedownload;
+  final bool canRedownload;
+  final VoidCallback? onRedownload;
 
   @override
   State<PackCard> createState() => _PackCardState();
@@ -315,7 +321,7 @@ class _PackCardState extends State<PackCard> {
                                           width: 26,
                                           height: 26,
                                           decoration: const BoxDecoration(
-                                            color: KaarbitTheme.textPrimary,
+                                            color: KaarbitTheme.accent,
                                             shape: BoxShape.circle,
                                           ),
                                           child: Icon(
@@ -417,19 +423,25 @@ class _PackCardState extends State<PackCard> {
                                           vertical: 2,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: KaarbitTheme.elevated,
+                                          color: pack.reputationTag == 'Trusted'
+                                              ? KaarbitTheme.ownedTintBg
+                                              : KaarbitTheme.tagBg,
                                           borderRadius:
                                               BorderRadius.circular(999),
                                           border: Border.all(
-                                            color: KaarbitTheme.hairlineSoft,
+                                            color: pack.reputationTag == 'Trusted'
+                                                ? KaarbitTheme.ownedGreen
+                                                    .withValues(alpha: 0.5)
+                                                : KaarbitTheme.accent
+                                                    .withValues(alpha: 0.4),
                                           ),
                                         ),
                                         child: Text(
                                           pack.reputationTag,
                                           style: TextStyle(
                                             color: pack.reputationTag == 'Trusted'
-                                                ? KaarbitTheme.ownedGreen
-                                                : KaarbitTheme.textMuted,
+                                                ? KaarbitTheme.ownedTintText
+                                                : KaarbitTheme.tagText,
                                             fontSize: 9.5,
                                             fontWeight: FontWeight.w600,
                                           ),
@@ -446,10 +458,10 @@ class _PackCardState extends State<PackCard> {
                                       vertical: 2,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: KaarbitTheme.surface,
+                                      color: KaarbitTheme.tagBgSubtle,
                                       borderRadius: BorderRadius.circular(6),
                                       border: Border.all(
-                                        color: KaarbitTheme.hairlineSoft,
+                                        color: KaarbitTheme.hairline,
                                       ),
                                     ),
                                     child: Text(
@@ -457,7 +469,7 @@ class _PackCardState extends State<PackCard> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                        color: KaarbitTheme.textMuted,
+                                        color: KaarbitTheme.tagText,
                                         fontSize: 10,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -481,18 +493,43 @@ class _PackCardState extends State<PackCard> {
                                   )
                                 else
                                   Expanded(
-                                    child: Text(
-                                      pack.isCreator
-                                          ? l10n.packCreatorAccess
-                                          : l10n.packInLibrary,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: pack.isCreator
-                                            ? KaarbitTheme.textPrimary
-                                            : KaarbitTheme.ownedGreen,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: pack.isCreator
+                                              ? KaarbitTheme.tagBg
+                                              : KaarbitTheme.ownedTintBg,
+                                          borderRadius: BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: pack.isCreator
+                                                ? KaarbitTheme.tagText
+                                                    .withValues(alpha: 0.45)
+                                                : KaarbitTheme.ownedGreen
+                                                    .withValues(alpha: 0.55),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          pack.isCreator
+                                              ? l10n.packCreatorAccess
+                                              : ((widget.needsRedownload ||
+                                                      pack.isArchived)
+                                                  ? 'Owned'
+                                                  : l10n.packInLibrary),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: pack.isCreator
+                                                ? KaarbitTheme.tagText
+                                                : KaarbitTheme.ownedTintText,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -508,7 +545,40 @@ class _PackCardState extends State<PackCard> {
                                 if (pack.seederOnline) const LivePulseDot(size: 6),
                               ],
                             ),
-                            if (pack.hasAccess)
+                            if (pack.hasAccess &&
+                                (widget.needsRedownload || pack.isArchived))
+                              SizedBox(
+                                width: double.infinity,
+                                height: 34,
+                                child: Tooltip(
+                                  message: widget.canRedownload
+                                      ? 'Restore & Re-download'
+                                      : 'Creator Offline',
+                                  child: ElevatedButton.icon(
+                                    key: Key('pack_card_redownload_${pack.packId}'),
+                                    onPressed: (!widget.canRedownload ||
+                                            isDownloading)
+                                        ? null
+                                        : (widget.onRedownload ??
+                                            widget.onPlayFull),
+                                    style: KaarbitTheme.primaryCtaStyle(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.cloud_download_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Re-download',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else if (pack.hasAccess)
                               SizedBox(
                                 width: double.infinity,
                                 height: 34,
@@ -652,22 +722,26 @@ class _OwnershipBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = isCreator ? KaarbitTheme.textPrimary : KaarbitTheme.ownedGreen;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: KaarbitTheme.canvas.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color),
+        color: isCreator ? KaarbitTheme.tagBg : KaarbitTheme.ownedGreen,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: isCreator
+              ? KaarbitTheme.tagText.withValues(alpha: 0.55)
+              : KaarbitTheme.ownedGreenDark,
+        ),
       ),
       child: Text(
         label,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-          color: color,
+          color: isCreator ? KaarbitTheme.tagText : KaarbitTheme.textOnAccent,
           fontSize: 9.5,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.3,
         ),
       ),
     );

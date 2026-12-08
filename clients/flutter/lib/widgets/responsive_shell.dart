@@ -536,13 +536,13 @@ class _SidebarNavTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
             color: selected
-                ? KaarbitTheme.elevated.withValues(alpha: 0.72)
+                ? KaarbitTheme.tagBg
                 : (hovered
-                    ? KaarbitTheme.elevated.withValues(alpha: 0.36)
+                    ? KaarbitTheme.elevated.withValues(alpha: 0.48)
                     : Colors.transparent),
             borderRadius: BorderRadius.circular(10),
             border: selected
-                ? Border.all(color: KaarbitTheme.border)
+                ? Border.all(color: KaarbitTheme.accent.withValues(alpha: 0.55))
                 : Border.all(color: Colors.transparent),
           ),
           child: Row(
@@ -580,7 +580,7 @@ class _SidebarNavTile extends StatelessWidget {
                   ),
                   decoration: BoxDecoration(
                     color: selected
-                        ? KaarbitTheme.textPrimary
+                        ? KaarbitTheme.accent
                         : KaarbitTheme.card,
                     borderRadius: BorderRadius.circular(999),
                   ),

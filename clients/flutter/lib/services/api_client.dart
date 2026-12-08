@@ -268,6 +268,18 @@ class RedownloadPackResult {
   }
 }
 
+class HostedSpotlightDownload {
+  const HostedSpotlightDownload({
+    required this.bytes,
+    required this.contentType,
+    required this.servingMode,
+  });
+
+  final List<int> bytes;
+  final String contentType;
+  final String servingMode;
+}
+
 class ApiClient {
   ApiClient({
     required this._prefs,
@@ -1430,6 +1442,57 @@ class ApiClient {
     });
     final json = await _getJson(uri);
     return SpotlightChartResponse.fromJson(json);
+  }
+
+  /// `GET /spotlight/hosted/{pack_id}?track_index={trackIndex}` — pulls a
+  /// KAARBIT_HOSTED Spotlight pack directly from KAARBIT's hosted endpoint
+  /// with streaming byte progress even when the creator's PC is offline.
+  Future<HostedSpotlightDownload> fetchHostedSpotlightPack({
+    required String packId,
+    int trackIndex = 0,
+    void Function(int receivedBytes, int totalBytes)? onProgress,
+  }) async {
+    final uri = _buildUri(
+      '/spotlight/hosted/${Uri.encodeComponent(packId)}',
+      <String, dynamic>{'track_index': '$trackIndex'},
+    );
+    try {
+      final req = http.Request('GET', uri)..headers.addAll(authHeaders);
+      final streamed = await _http.send(req).timeout(const Duration(seconds: 30));
+      final totalBytes = streamed.contentLength ?? 0;
+      final chunks = <int>[];
+      var received = 0;
+      await for (final chunk in streamed.stream) {
+        chunks.addAll(chunk);
+        received += chunk.length;
+        onProgress?.call(received, totalBytes > 0 ? totalBytes : received);
+      }
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+        final bodyText = utf8.decode(chunks, allowMalformed: true);
+        String detail = 'HTTP ${streamed.statusCode}';
+        try {
+          final parsed = jsonDecode(bodyText);
+          if (parsed is Map<String, dynamic>) {
+            detail = (parsed['detail'] as String?) ??
+                (parsed['error'] as String?) ??
+                detail;
+          }
+        } catch (_) {}
+        throw ApiException(detail, statusCode: streamed.statusCode);
+      }
+      final contentType = streamed.headers['content-type'] ?? 'application/octet-stream';
+      final servingMode =
+          streamed.headers['x-kaarbit-serving-mode'] ?? 'KAARBIT_HOSTED';
+      return HostedSpotlightDownload(
+        bytes: chunks,
+        contentType: contentType,
+        servingMode: servingMode,
+      );
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException('Network error: $e');
+    }
   }
 
   Future<CreatorSpotlightStatus> fetchCreatorSpotlightStatus() async {
