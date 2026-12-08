@@ -118,5 +118,7 @@
   "payoutBankStatusVerified": "認証済み",
   "payoutBankStatusNeedsUpdate": "要更新",
   "payoutVerifyBankBtn": "銀行口座を認証",
-  "payoutRequestBtn": "自動出金をリクエスト"
+  "payoutRequestBtn": "自動出金をリクエスト",
+  "spotlightViewFullChart": "フルチャートを見る",
+  "spotlightFullChartSubtitle": "KAARBITのライブ需要ランキング。プレビュー、ウィッシュリスト、詳細を確認できます。"
 }

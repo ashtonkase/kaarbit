@@ -389,4 +389,11 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get payoutRequestBtn => 'Auszahlung anfordern';
+
+  @override
+  String get spotlightViewFullChart => 'Vollständige Charts';
+
+  @override
+  String get spotlightFullChartSubtitle =>
+      'Live-Nachfrage-Charts auf KAARBIT. Vorschau abspielen, merken oder Details öffnen.';
 }

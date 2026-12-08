@@ -389,4 +389,11 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get payoutRequestBtn => 'Demander un virement';
+
+  @override
+  String get spotlightViewFullChart => 'Voir le classement complet';
+
+  @override
+  String get spotlightFullChartSubtitle =>
+      'Classements en direct selon la demande sur KAARBIT. Écoutez, ajoutez aux favoris ou inspectez.';
 }

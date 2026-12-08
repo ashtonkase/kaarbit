@@ -118,5 +118,7 @@
   "payoutBankStatusVerified": "VERIFIZIERT",
   "payoutBankStatusNeedsUpdate": "AKTUALISIERUNG NÖTIG",
   "payoutVerifyBankBtn": "Bankkonto verifizieren",
-  "payoutRequestBtn": "Auszahlung anfordern"
+  "payoutRequestBtn": "Auszahlung anfordern",
+  "spotlightViewFullChart": "Vollständige Charts",
+  "spotlightFullChartSubtitle": "Live-Nachfrage-Charts auf KAARBIT. Vorschau abspielen, merken oder Details öffnen."
 }

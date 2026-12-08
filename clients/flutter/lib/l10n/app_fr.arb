@@ -118,5 +118,7 @@
   "payoutBankStatusVerified": "VÉRIFIÉ",
   "payoutBankStatusNeedsUpdate": "MISE À JOUR REQUISE",
   "payoutVerifyBankBtn": "Vérifier le compte bancaire",
-  "payoutRequestBtn": "Demander un virement"
+  "payoutRequestBtn": "Demander un virement",
+  "spotlightViewFullChart": "Voir le classement complet",
+  "spotlightFullChartSubtitle": "Classements en direct selon la demande sur KAARBIT. Écoutez, ajoutez aux favoris ou inspectez."
 }

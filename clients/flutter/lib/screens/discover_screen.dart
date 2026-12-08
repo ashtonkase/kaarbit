@@ -18,6 +18,7 @@ import '../widgets/pack_card.dart';
 import '../widgets/spotlight_billboard.dart';
 import 'live_stores_screen.dart';
 import 'pack_detail_screen.dart';
+import 'spotlight_chart_screen.dart';
 import 'storefront_screen.dart';
 
 /// Netflix × Steam × Paula Scher editorial marketplace Discover screen.
@@ -107,6 +108,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
+  void _openSpotlightChart(BuildContext context, String initialCategory) {
+    Navigator.of(context).push(
+      KaarbitPageRoute<void>(
+        builder: (_) => SpotlightChartScreen(
+          appState: widget.appState,
+          initialCategory: initialCategory,
+        ),
+      ),
+    );
+  }
+
   String _shelfLabel(AppLocalizations l10n, DiscoveryShelf shelf) {
     return switch (shelf) {
       DiscoveryShelf.trending => l10n.shelfTrending,
@@ -177,23 +189,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       pack,
                       'spotlight-pack-cover-${pack.packId}',
                     ),
-                    onPlayPreview: (item) {
-                      final pack = PackItem(
-                        packId: item.packId,
-                        sellerId: item.artistId,
-                        storeId: item.artistId,
-                        storeName: item.artistName,
-                        title: item.title,
-                        artist: item.artistName,
-                        mediaType: item.mediaType,
-                        trailerPackId: item.trailerPackId,
-                        priceCents: item.priceCents,
-                        coverArtB64: item.coverArtB64,
-                        previewTrackRelPath: item.previewTrackRelPath,
-                        seederOnline: true,
-                      );
-                      state.playPack(pack, preview: true);
-                    },
+                    onPlayPreview: (item) => state.playPack(
+                      spotlightItemToPackItem(state, item, forPreview: true),
+                      preview: true,
+                    ),
+                    onOpenFullChart: () =>
+                        _openSpotlightChart(context, state.spotlightCategory),
                   ),
 
                   // Paula Scher Poster-Inspired Asymmetric Hero Showcase
@@ -230,6 +231,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                                     pk.packId,
                                     trailerPackId: pk.trailerPackId,
                                   ),
+                                ),
+                              ) ||
+                              state.spotlightItems.any(
+                                (sp) => pb.isCurrentPack(
+                                  sp.packId,
+                                  trailerPackId: sp.trailerPackId,
                                 ),
                               ));
                       if (cur == null ||

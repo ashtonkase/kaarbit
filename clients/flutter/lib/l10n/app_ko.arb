@@ -118,5 +118,7 @@
   "payoutBankStatusVerified": "인증됨",
   "payoutBankStatusNeedsUpdate": "업데이트 필요",
   "payoutVerifyBankBtn": "은행 계좌 인증",
-  "payoutRequestBtn": "자동 정산 요청"
+  "payoutRequestBtn": "자동 정산 요청",
+  "spotlightViewFullChart": "전체 차트 보기",
+  "spotlightFullChartSubtitle": "KAARBIT 실시간 인기 차트입니다. 미리보기, 위시리스트, 상세 정보를 확인하세요."
 }

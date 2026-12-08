@@ -389,4 +389,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get payoutRequestBtn => 'Solicitar pago automático';
+
+  @override
+  String get spotlightViewFullChart => 'Ver lista completa';
+
+  @override
+  String get spotlightFullChartSubtitle =>
+      'Clasificaciones en vivo por demanda en KAARBIT. Escucha avances, guarda o explora.';
 }

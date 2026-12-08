@@ -819,6 +819,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Request Autonomous Payout'**
   String get payoutRequestBtn;
+
+  /// No description provided for @spotlightViewFullChart.
+  ///
+  /// In en, this message translates to:
+  /// **'View Full Chart'**
+  String get spotlightViewFullChart;
+
+  /// No description provided for @spotlightFullChartSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Live demand rankings across KAARBIT. Preview, wishlist, or inspect any charted release.'**
+  String get spotlightFullChartSubtitle;
 }
 
 class _AppLocalizationsDelegate

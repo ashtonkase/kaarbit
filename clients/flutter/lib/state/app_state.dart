@@ -219,6 +219,8 @@ class AppState extends ChangeNotifier {
   // Pass 19: Spotlight, Milestones & Autonomous Payouts
   String _spotlightCategory = 'song';
   List<SpotlightChartItem> _spotlightItems = const <SpotlightChartItem>[];
+  final Map<String, List<SpotlightChartItem>> _spotlightCache =
+      <String, List<SpotlightChartItem>>{};
   CreatorSpotlightStatus _creatorSpotlightStatus = const CreatorSpotlightStatus();
   final List<CreatorMilestone> _uncelebratedMilestones = <CreatorMilestone>[];
   CreatorBankAccount _bankAccount = const CreatorBankAccount();
@@ -399,8 +401,14 @@ class AppState extends ChangeNotifier {
     final norm = packId.trim().toLowerCase();
     if (norm.isEmpty) return false;
     return _spotlightItems.any(
-      (it) => it.packId.trim().toLowerCase() == norm && it.isKaarbitHosted,
-    );
+          (it) => it.packId.trim().toLowerCase() == norm && it.isKaarbitHosted,
+        ) ||
+        _spotlightCache.values.any(
+          (list) => list.any(
+            (it) =>
+                it.packId.trim().toLowerCase() == norm && it.isKaarbitHosted,
+          ),
+        );
   }
 
   /// Returns true when the creator's store for [packId] is currently online.
@@ -3178,14 +3186,19 @@ class AppState extends ChangeNotifier {
     final norm = category == 'movie' ? 'movie' : 'song';
     if (_spotlightCategory == norm) return;
     _spotlightCategory = norm;
+    _spotlightItems = _spotlightCache[norm] ?? const <SpotlightChartItem>[];
     notifyListeners();
     await refreshSpotlight();
   }
 
   Future<void> refreshSpotlight({bool silent = false}) async {
+    final requestedCategory = _spotlightCategory;
     try {
-      final res = await api.fetchSpotlight(category: _spotlightCategory);
-      _spotlightItems = res.items;
+      final res = await api.fetchSpotlight(category: requestedCategory);
+      _spotlightCache[requestedCategory] = res.items;
+      if (_spotlightCategory == requestedCategory) {
+        _spotlightItems = res.items;
+      }
       if (!_disposed) {
         notifyListeners();
       }
@@ -3226,6 +3239,19 @@ class AppState extends ChangeNotifier {
               : it,
         )
         .toList(growable: false);
+    final cached = _spotlightCache[item.category];
+    if (cached != null) {
+      _spotlightCache[item.category] = cached
+          .map(
+            (it) => it.compositeKey == item.compositeKey
+                ? it.copyWith(
+                    isWishlisted: nextWishlisted,
+                    wishlistCount: nextCount,
+                  )
+                : it,
+          )
+          .toList(growable: false);
+    }
     notifyListeners();
 
     try {

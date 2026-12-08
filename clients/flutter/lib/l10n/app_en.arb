@@ -132,5 +132,7 @@
   "payoutBankStatusVerified": "VERIFIED",
   "payoutBankStatusNeedsUpdate": "NEEDS UPDATE",
   "payoutVerifyBankBtn": "Verify Bank Account",
-  "payoutRequestBtn": "Request Autonomous Payout"
+  "payoutRequestBtn": "Request Autonomous Payout",
+  "spotlightViewFullChart": "View Full Chart",
+  "spotlightFullChartSubtitle": "Live demand rankings across KAARBIT. Preview, wishlist, or inspect any charted release."
 }

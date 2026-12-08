@@ -371,4 +371,11 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get payoutRequestBtn => '自動出金をリクエスト';
+
+  @override
+  String get spotlightViewFullChart => 'フルチャートを見る';
+
+  @override
+  String get spotlightFullChartSubtitle =>
+      'KAARBITのライブ需要ランキング。プレビュー、ウィッシュリスト、詳細を確認できます。';
 }

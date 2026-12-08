@@ -118,5 +118,7 @@
   "payoutBankStatusVerified": "VERIFICADA",
   "payoutBankStatusNeedsUpdate": "REQUIERE ACTUALIZACIÓN",
   "payoutVerifyBankBtn": "Verificar cuenta bancaria",
-  "payoutRequestBtn": "Solicitar pago automático"
+  "payoutRequestBtn": "Solicitar pago automático",
+  "spotlightViewFullChart": "Ver lista completa",
+  "spotlightFullChartSubtitle": "Clasificaciones en vivo por demanda en KAARBIT. Escucha avances, guarda o explora."
 }

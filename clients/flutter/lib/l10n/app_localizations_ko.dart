@@ -372,4 +372,11 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get payoutRequestBtn => '자동 정산 요청';
+
+  @override
+  String get spotlightViewFullChart => '전체 차트 보기';
+
+  @override
+  String get spotlightFullChartSubtitle =>
+      'KAARBIT 실시간 인기 차트입니다. 미리보기, 위시리스트, 상세 정보를 확인하세요.';
 }
