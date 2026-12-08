@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,11 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/app_localizations_en.dart';
 import '../models/pack_item.dart';
+import '../services/playback_controller.dart';
 import '../theme/kaarbit_theme.dart';
 import '../theme/motion.dart';
 import 'cover_artwork.dart';
 
-class PackCard extends StatelessWidget {
+class PackCard extends StatefulWidget {
   const PackCard({
     super.key,
     required this.pack,
@@ -19,6 +22,7 @@ class PackCard extends StatelessWidget {
     required this.checkoutUrl,
     this.onTap,
     this.heroTag,
+    this.playback,
   });
 
   final PackItem pack;
@@ -28,12 +32,47 @@ class PackCard extends StatelessWidget {
   final String checkoutUrl;
   final VoidCallback? onTap;
   final String? heroTag;
+  final PlaybackController? playback;
+
+  @override
+  State<PackCard> createState() => _PackCardState();
+}
+
+class _PackCardState extends State<PackCard> {
+  bool _hoverExpanded = false;
+  Timer? _hoverIntentTimer;
+
+  @override
+  void dispose() {
+    _hoverIntentTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onPointerEnter() {
+    _hoverIntentTimer?.cancel();
+    _hoverIntentTimer = Timer(const Duration(milliseconds: 280), () {
+      if (mounted) {
+        setState(() => _hoverExpanded = true);
+      }
+    });
+  }
+
+  void _onPointerExit() {
+    _hoverIntentTimer?.cancel();
+    _hoverIntentTimer = null;
+    if (_hoverExpanded) {
+      setState(() => _hoverExpanded = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final pack = widget.pack;
+    final playback = widget.playback;
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
     final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations) ??
         AppLocalizationsEn();
+    final reduced = KaarbitMotion.isReducedMotion(context);
 
     Widget artwork = CoverArtwork(
       coverArtB64: pack.coverArtB64,
@@ -42,235 +81,486 @@ class PackCard extends StatelessWidget {
       borderRadius: 10,
       isVideo: pack.isVideo,
     );
-    if (heroTag != null && heroTag!.isNotEmpty) {
-      artwork = Hero(tag: heroTag!, child: artwork);
+    if (widget.heroTag != null && widget.heroTag!.isNotEmpty) {
+      artwork = Hero(tag: widget.heroTag!, child: artwork);
     }
 
-    return HoverLiftCard(
-      onTap: onTap,
-      borderRadius: 14,
-      backgroundColor: KaarbitTheme.card,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
-            child: Stack(
-              children: <Widget>[
-                artwork,
-                // Top-left: Media / Ownership badge
-                Positioned(
-                  top: 8,
-                  left: 8,
-                  child: pack.hasAccess
-                      ? _OwnershipBadge(
-                          isCreator: pack.isCreator,
-                          label: pack.isCreator
-                              ? l10n.packYourUpload
-                              : l10n.packOwned,
-                        )
-                      : Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: KaarbitTheme.canvas.withValues(alpha: 0.86),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: KaarbitTheme.border),
-                          ),
-                          child: Text(
-                            pack.isVideo ? 'VIDEO' : 'MUSIC',
-                            style: const TextStyle(
-                              color: KaarbitTheme.textPrimary,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.6,
-                            ),
-                          ),
-                        ),
-                ),
-                // Top-right: High-contrast Warm Mayonnaise DIRECT corner badge
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: KaarbitTheme.textPrimary,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Text(
-                      'DIRECT',
-                      style: TextStyle(
-                        color: KaarbitTheme.textOnAccent,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.6,
+    Widget buildCard(bool isThisPackCurrent, bool isThisPackPlaying, double progress) {
+      final elevated = _hoverExpanded || isThisPackCurrent;
+      final durationOrTrackPill = pack.isVideo
+          ? '60s • VIDEO'
+          : '${pack.fileCount} ${pack.fileCount == 1 ? 'TRACK' : 'TRACKS'}';
+
+      return MouseRegion(
+        cursor: widget.onTap != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        onEnter: (_) => _onPointerEnter(),
+        onExit: (_) => _onPointerExit(),
+        child: AnimatedScale(
+          scale: (!reduced && _hoverExpanded) ? 1.045 : 1.0,
+          duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          child: AnimatedContainer(
+            duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            decoration: BoxDecoration(
+              color: _hoverExpanded ? KaarbitTheme.elevated : KaarbitTheme.card,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: elevated
+                    ? KaarbitTheme.textPrimary.withValues(alpha: 0.72)
+                    : KaarbitTheme.border,
+                width: elevated ? 1.4 : 1.0,
+              ),
+              boxShadow: _hoverExpanded
+                  ? <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.56),
+                        blurRadius: 24,
+                        offset: const Offset(0, 12),
                       ),
-                    ),
-                  ),
-                ),
-              ],
+                      BoxShadow(
+                        color: KaarbitTheme.textPrimary.withValues(alpha: 0.08),
+                        blurRadius: 10,
+                        spreadRadius: 0.5,
+                      ),
+                    ]
+                  : <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.16),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
             ),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        pack.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: KaarbitTheme.textPrimary,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        pack.artist.isNotEmpty ? pack.artist : pack.storeName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: KaarbitTheme.textMuted,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: <Widget>[
-                      if (!pack.hasAccess)
-                        Expanded(
-                          child: Text(
-                            pack.formattedPrice,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KaarbitTheme.tabularMetric(fontSize: 14.5),
-                          ),
-                        )
-                      else
-                        Expanded(
-                          child: Text(
-                            pack.isCreator
-                                ? l10n.packCreatorAccess
-                                : l10n.packInLibrary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: pack.isCreator
-                                  ? KaarbitTheme.textPrimary
-                                  : KaarbitTheme.ownedGreen,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      if (pack.seederOnline) const LivePulseDot(size: 6),
-                    ],
-                  ),
-                  if (pack.hasAccess)
-                    SizedBox(
-                      width: double.infinity,
-                      height: 34,
-                      child: ElevatedButton.icon(
-                        onPressed: onPlayFull,
-                        style: KaarbitTheme.primaryCtaStyle(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                        label: Text(
-                          l10n.packPlay.toUpperCase(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    )
-                  else
-                    Row(
-                      children: <Widget>[
-                        SizedBox(
-                          height: 34,
-                          child: OutlinedButton.icon(
-                            onPressed: onPlayPreview,
-                            icon: const Icon(
-                              Icons.play_circle_outline_rounded,
-                              size: 14,
-                            ),
-                            label: Text(
-                              pack.isVideo ? '60s' : '30s',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                            style: OutlinedButton.styleFrom(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: SizedBox(
-                            height: 34,
-                            child: ElevatedButton(
-                              onPressed: onOpenCheckout,
-                              style: KaarbitTheme.primaryCtaStyle(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 8),
-                              ),
-                              child: Text(
-                                (isAndroid ? l10n.packStore : l10n.packBuy)
-                                    .toUpperCase(),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (!isAndroid) ...<Widget>[
-                          const SizedBox(width: 4),
-                          SizedBox(
-                            width: 30,
-                            height: 34,
-                            child: IconButton(
-                              tooltip: l10n.packCopyShareUrl,
-                              padding: EdgeInsets.zero,
-                              onPressed: () {
-                                Clipboard.setData(
-                                  ClipboardData(text: checkoutUrl),
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Store checkout link copied.'),
-                                    duration: Duration(seconds: 2),
+            clipBehavior: Clip.antiAlias,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                hoverColor: Colors.transparent,
+                onTap: widget.onTap,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+                      child: Stack(
+                        children: <Widget>[
+                          artwork,
+                          // Top-left: Media / Ownership badge
+                          Positioned(
+                            top: 8,
+                            left: 8,
+                            child: pack.hasAccess
+                                ? _OwnershipBadge(
+                                    isCreator: pack.isCreator,
+                                    label: pack.isCreator
+                                        ? l10n.packYourUpload
+                                        : l10n.packOwned,
+                                  )
+                                : Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: KaarbitTheme.canvas
+                                          .withValues(alpha: 0.86),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border:
+                                          Border.all(color: KaarbitTheme.border),
+                                    ),
+                                    child: Text(
+                                      pack.isVideo ? 'VIDEO' : 'MUSIC',
+                                      style: const TextStyle(
+                                        color: KaarbitTheme.textPrimary,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.6,
+                                      ),
+                                    ),
                                   ),
-                                );
-                              },
-                              icon: const Icon(Icons.link_rounded, size: 15),
+                          ),
+                          // Top-right: High-contrast Warm Mayonnaise DIRECT corner badge
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: KaarbitTheme.textPrimary,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: const Text(
+                                'DIRECT',
+                                style: TextStyle(
+                                  color: KaarbitTheme.textOnAccent,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ),
+                          ),
+                          // Live playing waveform + progress strip along bottom edge of artwork
+                          if (isThisPackCurrent)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: Container(
+                                key: Key('pack_card_live_strip_${pack.packId}'),
+                                padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                                color: KaarbitTheme.canvas.withValues(alpha: 0.88),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Row(
+                                      children: <Widget>[
+                                        KaarbitWaveformBars(
+                                          active: isThisPackPlaying,
+                                          barCount: 10,
+                                          height: 10,
+                                          color: KaarbitTheme.textPrimary,
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          isThisPackPlaying ? 'PLAYING' : 'PAUSED',
+                                          style: const TextStyle(
+                                            color: KaarbitTheme.textPrimary,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 0.6,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    LinearProgressIndicator(
+                                      value: progress.clamp(0.03, 1.0),
+                                      minHeight: 2.5,
+                                      backgroundColor: KaarbitTheme.elevated,
+                                      valueColor:
+                                          const AlwaysStoppedAnimation<Color>(
+                                        KaarbitTheme.scrubberFill,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          // Hover Quick-Action Overlay Bar
+                          Positioned(
+                            left: 6,
+                            right: 6,
+                            bottom: isThisPackCurrent ? 28 : 6,
+                            child: AnimatedOpacity(
+                              key: Key('pack_card_quick_actions_${pack.packId}'),
+                              opacity: (_hoverExpanded || isThisPackCurrent)
+                                  ? 1.0
+                                  : 0.0,
+                              duration: reduced
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 180),
+                              child: IgnorePointer(
+                                ignoring: !(_hoverExpanded || isThisPackCurrent),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: KaarbitTheme.canvas
+                                        .withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: KaarbitTheme.activeBorder,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: <Widget>[
+                                      InkWell(
+                                        key: Key(
+                                          'pack_card_quick_play_${pack.packId}',
+                                        ),
+                                        customBorder: const CircleBorder(),
+                                        onTap: isThisPackCurrent &&
+                                                playback != null
+                                            ? playback.togglePlayPause
+                                            : (pack.hasAccess
+                                                ? widget.onPlayFull
+                                                : widget.onPlayPreview),
+                                        child: Container(
+                                          width: 26,
+                                          height: 26,
+                                          decoration: const BoxDecoration(
+                                            color: KaarbitTheme.textPrimary,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            isThisPackPlaying
+                                                ? Icons.pause_rounded
+                                                : Icons.play_arrow_rounded,
+                                            size: 16,
+                                            color: KaarbitTheme.textOnAccent,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      InkWell(
+                                        key: Key(
+                                          'pack_card_quick_info_${pack.packId}',
+                                        ),
+                                        customBorder: const CircleBorder(),
+                                        onTap: widget.onTap,
+                                        child: Container(
+                                          width: 26,
+                                          height: 26,
+                                          decoration: BoxDecoration(
+                                            color: KaarbitTheme.elevated,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: KaarbitTheme.border,
+                                            ),
+                                          ),
+                                          child: const Icon(
+                                            Icons.info_outline_rounded,
+                                            size: 14,
+                                            color: KaarbitTheme.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      Text(
+                                        durationOrTrackPill,
+                                        style: KaarbitTheme.tabularMetric(
+                                          fontSize: 10,
+                                          color: KaarbitTheme.textMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ],
-                      ],
+                      ),
                     ),
-                ],
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  pack.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: KaarbitTheme.textPrimary,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.3,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  pack.artist.isNotEmpty
+                                      ? pack.artist
+                                      : pack.storeName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: KaarbitTheme.textMuted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: <Widget>[
+                                if (!pack.hasAccess)
+                                  Expanded(
+                                    child: Text(
+                                      pack.formattedPrice,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: KaarbitTheme.tabularMetric(
+                                        fontSize: 14.5,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Expanded(
+                                    child: Text(
+                                      pack.isCreator
+                                          ? l10n.packCreatorAccess
+                                          : l10n.packInLibrary,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: pack.isCreator
+                                            ? KaarbitTheme.textPrimary
+                                            : KaarbitTheme.ownedGreen,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                if (isThisPackPlaying)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 6),
+                                    child: KaarbitEqualizerBars(
+                                      active: true,
+                                      size: 13,
+                                      color: KaarbitTheme.textPrimary,
+                                    ),
+                                  ),
+                                if (pack.seederOnline) const LivePulseDot(size: 6),
+                              ],
+                            ),
+                            if (pack.hasAccess)
+                              SizedBox(
+                                width: double.infinity,
+                                height: 34,
+                                child: ElevatedButton.icon(
+                                  onPressed: widget.onPlayFull,
+                                  style: KaarbitTheme.primaryCtaStyle(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 17,
+                                  ),
+                                  label: Text(
+                                    l10n.packPlay.toUpperCase(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                            else
+                              Row(
+                                children: <Widget>[
+                                  SizedBox(
+                                    height: 34,
+                                    child: OutlinedButton.icon(
+                                      onPressed: widget.onPlayPreview,
+                                      icon: const Icon(
+                                        Icons.play_circle_outline_rounded,
+                                        size: 14,
+                                      ),
+                                      label: Text(
+                                        pack.isVideo ? '60s' : '30s',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 11.5),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: SizedBox(
+                                      height: 34,
+                                      child: ElevatedButton(
+                                        onPressed: widget.onOpenCheckout,
+                                        style: KaarbitTheme.primaryCtaStyle(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          (isAndroid
+                                                  ? l10n.packStore
+                                                  : l10n.packBuy)
+                                              .toUpperCase(),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  if (!isAndroid) ...<Widget>[
+                                    const SizedBox(width: 4),
+                                    SizedBox(
+                                      width: 30,
+                                      height: 34,
+                                      child: IconButton(
+                                        tooltip: l10n.packCopyShareUrl,
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () {
+                                          Clipboard.setData(
+                                            ClipboardData(
+                                              text: widget.checkoutUrl,
+                                            ),
+                                          );
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Store checkout link copied.',
+                                              ),
+                                              duration: Duration(seconds: 2),
+                                            ),
+                                          );
+                                        },
+                                        icon: const Icon(
+                                          Icons.link_rounded,
+                                          size: 15,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      );
+    }
+
+    if (playback == null) {
+      return buildCard(false, false, 0.0);
+    }
+
+    return ListenableBuilder(
+      listenable: playback,
+      builder: (context, _) {
+        final isCurrent = playback.isCurrentPack(
+          pack.packId,
+          trailerPackId: pack.trailerPackId,
+        );
+        final isPlaying = playback.isPlaying && isCurrent;
+        final totalMs = playback.effectiveDuration.inMilliseconds;
+        final progress = (isCurrent && totalMs > 0)
+            ? (playback.position.inMilliseconds / totalMs).clamp(0.0, 1.0)
+            : 0.0;
+        return buildCard(isCurrent, isPlaying, progress);
+      },
     );
   }
 }

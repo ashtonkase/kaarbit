@@ -24,6 +24,9 @@ class PlaybackItem {
     this.coverArtB64 = '',
     this.coverUrl = '',
     this.httpHeaders = const <String, String>{},
+    this.sourcePackId = '',
+    this.subtitle = '',
+    this.qualityLabel = 'DIRECT',
   });
 
   final String packId;
@@ -35,6 +38,16 @@ class PlaybackItem {
   final String coverArtB64;
   final String coverUrl;
   final Map<String, String> httpHeaders;
+  final String sourcePackId;
+  final String subtitle;
+  final String qualityLabel;
+
+  bool matchesPack(String targetPackId, {String trailerPackId = ''}) {
+    if (targetPackId.isEmpty) return false;
+    return packId == targetPackId ||
+        sourcePackId == targetPackId ||
+        (trailerPackId.isNotEmpty && packId == trailerPackId);
+  }
 }
 
 abstract class PlaybackBackend {
@@ -54,7 +67,14 @@ abstract class PlaybackBackend {
   Future<void> dispose();
 }
 
-class MediaKitPlaybackBackend implements PlaybackBackend {
+abstract interface class ExtendedPlaybackBackend {
+  Stream<Duration> get bufferStream;
+  Stream<bool> get bufferingStream;
+  Future<void> setRate(double rate);
+}
+
+class MediaKitPlaybackBackend
+    implements PlaybackBackend, ExtendedPlaybackBackend {
   MediaKitPlaybackBackend() : _player = Player() {
     _videoController = VideoController(_player);
   }
@@ -73,6 +93,12 @@ class MediaKitPlaybackBackend implements PlaybackBackend {
 
   @override
   Stream<String> get errorStream => _player.stream.error;
+
+  @override
+  Stream<Duration> get bufferStream => _player.stream.buffer;
+
+  @override
+  Stream<bool> get bufferingStream => _player.stream.buffering;
 
   @override
   VideoController? get videoController => _videoController;
@@ -96,6 +122,9 @@ class MediaKitPlaybackBackend implements PlaybackBackend {
 
   @override
   Future<void> setVolume(double volume) => _player.setVolume(volume * 100.0);
+
+  @override
+  Future<void> setRate(double rate) => _player.setRate(rate);
 
   @override
   Future<void> stop() => _player.stop();
@@ -132,10 +161,34 @@ class PlaybackController extends ChangeNotifier {
         }
       }),
     );
+    if (_backend is ExtendedPlaybackBackend) {
+      final ext = _backend as ExtendedPlaybackBackend;
+      _subscriptions.add(
+        ext.bufferStream.listen((buf) {
+          _buffered = buf;
+          notifyListeners();
+        }),
+      );
+      _subscriptions.add(
+        ext.bufferingStream.listen((buffering) {
+          if (_isBuffering != buffering) {
+            _isBuffering = buffering;
+            notifyListeners();
+          }
+        }),
+      );
+    }
   }
 
   static const Duration audioPreviewCap = Duration(seconds: 30);
   static const Duration videoPreviewCap = Duration(seconds: 60);
+  static const List<double> supportedRates = <double>[
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    2.0,
+  ];
 
   final PlaybackBackend _backend;
   final List<StreamSubscription<dynamic>> _subscriptions =
@@ -148,6 +201,9 @@ class PlaybackController extends ChangeNotifier {
   bool _isPlaying = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  Duration _buffered = Duration.zero;
+  bool _isBuffering = false;
+  double _playbackRate = 1.0;
   double _volume = 0.85;
   bool _isMuted = false;
   bool _shuffle = false;
@@ -157,6 +213,9 @@ class PlaybackController extends ChangeNotifier {
   bool _previewLimitReached = false;
   String? _lastError;
   bool _enforcingCap = false;
+  bool _disposed = false;
+  String _dismissedInlineMediaKey = '';
+  final Set<String> _activeInlineSurfaceIds = <String>{};
 
   PlaybackItem? get currentItem =>
       (_queueIndex >= 0 && _queueIndex < _queue.length)
@@ -167,6 +226,9 @@ class PlaybackController extends ChangeNotifier {
   bool get isPlaying => _isPlaying;
   Duration get position => _position;
   Duration get duration => _duration;
+  Duration get buffered => _buffered;
+  bool get isBuffering => _isBuffering;
+  double get playbackRate => _playbackRate;
   double get volume => _volume;
   bool get isMuted => _isMuted;
   bool get shuffle => _shuffle;
@@ -177,6 +239,19 @@ class PlaybackController extends ChangeNotifier {
   bool get previewLimitReached => _previewLimitReached;
   String? get lastError => _lastError;
   VideoController? get videoController => _backend.videoController;
+
+  bool get hasActiveInlineSurface =>
+      _activeInlineSurfaceIds.isNotEmpty && currentItem != null;
+  bool get isInlineDismissed =>
+      currentItem != null && _dismissedInlineMediaKey == _mediaKey(currentItem!);
+
+  String _mediaKey(PlaybackItem item) => '${item.packId}|${item.mediaUrl}';
+
+  bool isCurrentPack(String packId, {String trailerPackId = ''}) =>
+      currentItem?.matchesPack(packId, trailerPackId: trailerPackId) ?? false;
+
+  bool isPlayingPack(String packId, {String trailerPackId = ''}) =>
+      _isPlaying && isCurrentPack(packId, trailerPackId: trailerPackId);
 
   bool get hasPrevious =>
       _queue.isNotEmpty &&
@@ -295,6 +370,60 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void dismissInlinePlayer() {
+    _dismissedInlineMediaKey =
+        currentItem != null ? _mediaKey(currentItem!) : '';
+    _inlineVideoOpen = false;
+    notifyListeners();
+  }
+
+  void restoreInlinePlayer() {
+    _dismissedInlineMediaKey = '';
+    if (currentItem != null && currentItem!.isVideo) {
+      _inlineVideoOpen = true;
+    }
+    notifyListeners();
+  }
+
+  void setInlineSurfaceActive(String surfaceId, bool active) {
+    final changed = active
+        ? _activeInlineSurfaceIds.add(surfaceId)
+        : _activeInlineSurfaceIds.remove(surfaceId);
+    if (changed) {
+      scheduleMicrotask(() {
+        if (!_disposed) {
+          notifyListeners();
+        }
+      });
+    }
+  }
+
+  Future<void> setPlaybackRate(double rate) async {
+    _playbackRate = rate.clamp(0.5, 2.5);
+    if (_backend is ExtendedPlaybackBackend) {
+      await (_backend as ExtendedPlaybackBackend).setRate(_playbackRate);
+    }
+    notifyListeners();
+  }
+
+  Future<void> seekBy(Duration delta) async {
+    if (currentItem == null) return;
+    var target = _position + delta;
+    if (target < Duration.zero) {
+      target = Duration.zero;
+    }
+    final total = effectiveDuration;
+    if (total > Duration.zero && target > total) {
+      target = total;
+    }
+    await seek(target);
+  }
+
+  Future<void> retryCurrent() async {
+    if (currentItem == null) return;
+    await _openCurrent();
+  }
+
   Future<void> togglePlayPause() async {
     if (currentItem == null) return;
     if (_previewLimitReached) {
@@ -348,6 +477,10 @@ class PlaybackController extends ChangeNotifier {
     _inlineVideoOpen = false;
     _position = Duration.zero;
     _duration = Duration.zero;
+    _buffered = Duration.zero;
+    _isBuffering = false;
+    _dismissedInlineMediaKey = '';
+    _activeInlineSurfaceIds.clear();
     _previewLimitReached = false;
     _lastError = null;
     await _backend.stop();
@@ -371,10 +504,16 @@ class PlaybackController extends ChangeNotifier {
     _previewLimitReached = false;
     _position = Duration.zero;
     _duration = Duration.zero;
+    _buffered = Duration.zero;
+    _isBuffering = false;
+    _dismissedInlineMediaKey = '';
     _inlineVideoOpen = item.isVideo;
     notifyListeners();
     try {
       await _backend.setVolume(_isMuted ? 0.0 : _volume);
+      if (_playbackRate != 1.0 && _backend is ExtendedPlaybackBackend) {
+        await (_backend as ExtendedPlaybackBackend).setRate(_playbackRate);
+      }
       await _backend.open(
         item.mediaUrl,
         headers: item.httpHeaders.isEmpty ? null : item.httpHeaders,
@@ -432,6 +571,7 @@ class PlaybackController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _previewGuardTimer?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();

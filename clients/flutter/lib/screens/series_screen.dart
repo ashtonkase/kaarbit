@@ -4,7 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
+import '../theme/motion.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/kaarbit_cinema_video_player.dart';
+import '../widgets/kaarbit_inline_audio_player.dart';
 
 /// 1-to-1 mirror of `render_series_view` in `clients/desktop/src/ui_shell.cpp`.
 class SeriesScreen extends StatelessWidget {
@@ -101,22 +104,77 @@ class SeriesScreen extends StatelessWidget {
               ),
             ),
           ),
-          if (filtered.isEmpty)
+          SliverToBoxAdapter(
+            child: ListenableBuilder(
+              listenable: appState.playback,
+              builder: (context, _) {
+                final pb = appState.playback;
+                final cur = pb.currentItem;
+                final seriesIds = filtered.map((s) => s.id).toSet();
+                final playingSeriesEpisode = cur != null &&
+                    appState.discoverPacks.any(
+                      (pk) =>
+                          seriesIds.contains(pk.seriesId) &&
+                          pb.isCurrentPack(
+                            pk.packId,
+                            trailerPackId: pk.trailerPackId,
+                          ),
+                    );
+                if (cur == null ||
+                    pb.isInlineDismissed ||
+                    !playingSeriesEpisode) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                  child: cur.isVideo
+                      ? ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 360),
+                          child: KaarbitCinemaVideoPlayer(
+                            key: const Key('series_inline_player'),
+                            controller: pb,
+                            surfaceId: 'series_inline',
+                          ),
+                        )
+                      : KaarbitInlineAudioPlayer(
+                          key: const Key('series_inline_player'),
+                          controller: pb,
+                          surfaceId: 'series_inline',
+                        ),
+                );
+              },
+            ),
+          ),
+          if (appState.isBusy && filtered.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+              sliver: SliverGrid(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 260,
+                  crossAxisSpacing: 14,
+                  mainAxisSpacing: 14,
+                  mainAxisExtent: 340,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (_, _) => const KaarbitSkeletonCard(),
+                  childCount: 4,
+                ),
+              ),
+            )
+          else if (filtered.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
-                child: appState.isBusy
-                    ? const CircularProgressIndicator()
-                    : Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          appState.seriesList.isEmpty
-                              ? 'No active series right now.'
-                              : 'No series match the current filter. Create one in Manage Series!',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: KaarbitTheme.textMuted),
-                        ),
-                      ),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(
+                    appState.seriesList.isEmpty
+                        ? 'No active series right now.'
+                        : 'No series match the current filter. Create one in Manage Series!',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: KaarbitTheme.textMuted),
+                  ),
+                ),
               ),
             )
           else
@@ -148,17 +206,10 @@ class SeriesScreen extends StatelessWidget {
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
                         final item = filtered[index];
-                        return InkWell(
-                          borderRadius: BorderRadius.circular(14),
+                        return HoverLiftCard(
                           onTap: () => appState.inspectSeries(item),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: KaarbitTheme.card,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: KaarbitTheme.border),
-                            ),
-                            padding: const EdgeInsets.all(10),
-                            child: Column(
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: <Widget>[
                                 CoverArtwork(
@@ -221,7 +272,6 @@ class SeriesScreen extends StatelessWidget {
                                 ),
                               ],
                             ),
-                          ),
                         );
                       },
                       childCount: filtered.length,

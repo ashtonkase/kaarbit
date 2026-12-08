@@ -1862,8 +1862,10 @@ class AppState extends ChangeNotifier {
           playback.playItem(
             PlaybackItem(
               packId: pending.packId,
+              sourcePackId: pending.sourcePackId,
               title: pending.title,
               artist: pending.artist,
+              subtitle: pending.subtitle,
               mediaUrl: mediaPath,
               isVideo: isVideo,
               isPreview: pending.isPreview,
@@ -2114,8 +2116,10 @@ class AppState extends ChangeNotifier {
       final cover = _lookupCoverB64(t.packId);
       return PlaybackItem(
         packId: t.packId,
+        sourcePackId: t.packId,
         title: t.displayName,
         artist: t.artist.isNotEmpty ? t.artist : t.packTitle,
+        subtitle: t.packTitle,
         mediaUrl: t.fullPath,
         isVideo: t.isVideo,
         isPreview: false,
@@ -2149,6 +2153,10 @@ class AppState extends ChangeNotifier {
           ? pack.coverArtB64
           : _lookupCoverB64(pack.packId);
 
+      final subtitle = pack.seriesTitle.isNotEmpty
+          ? '${pack.seriesTitle} • Ep ${pack.episodeNumber > 0 ? pack.episodeNumber : 1}'
+          : pack.artist;
+
       // 1) Creator's own mounted pack: play trailer file or selected preview track directly.
       for (final mp in _mountedPacks) {
         if (mp.packId == pack.packId) {
@@ -2157,8 +2165,10 @@ class AppState extends ChangeNotifier {
             await playback.playItem(
               PlaybackItem(
                 packId: trailerId.isNotEmpty ? trailerId : pack.packId,
+                sourcePackId: pack.packId,
                 title: '${pack.title} (Preview)',
                 artist: pack.artist,
+                subtitle: subtitle,
                 mediaUrl: mp.trailerFilePath,
                 isVideo: mp.isMovie,
                 isPreview: true,
@@ -2180,8 +2190,10 @@ class AppState extends ChangeNotifier {
               await playback.playItem(
                 PlaybackItem(
                   packId: pack.packId,
+                  sourcePackId: pack.packId,
                   title: '${pack.title} (Preview)',
                   artist: pack.artist,
+                  subtitle: subtitle,
                   mediaUrl: full,
                   isVideo: mp.isMovie,
                   isPreview: true,
@@ -2208,8 +2220,10 @@ class AppState extends ChangeNotifier {
         await playback.playItem(
           PlaybackItem(
             packId: trailerId,
+            sourcePackId: pack.packId,
             title: '${pack.title} (Preview)',
             artist: pack.artist,
+            subtitle: subtitle,
             mediaUrl: cachedPreview.first.fullPath,
             isVideo: cachedPreview.first.isVideo,
             isPreview: true,
@@ -2219,7 +2233,7 @@ class AppState extends ChangeNotifier {
         return;
       }
 
-      // 3) Pull P2P preview chunk from seller's live node and auto-play on completion.
+      // 3) Pull direct preview chunk from seller's live node and auto-play on completion.
       if (api.isAuthenticated && pack.sellerId.isNotEmpty) {
         try {
           final pull = await api.pullTrailer(
@@ -2230,8 +2244,10 @@ class AppState extends ChangeNotifier {
           if (localNode.isConnected) {
             _pendingAutoPlay = _PendingAutoPlay(
               packId: trailerId,
+              sourcePackId: pack.packId,
               title: '${pack.title} (Preview)',
               artist: pack.artist,
+              subtitle: subtitle,
               coverArtB64: cover,
               isPreview: true,
               isVideo: pack.isVideo,
@@ -2472,16 +2488,20 @@ class AppState extends ChangeNotifier {
 class _PendingAutoPlay {
   const _PendingAutoPlay({
     required this.packId,
+    this.sourcePackId = '',
     required this.title,
     required this.artist,
+    this.subtitle = '',
     required this.coverArtB64,
     required this.isPreview,
     required this.isVideo,
   });
 
   final String packId;
+  final String sourcePackId;
   final String title;
   final String artist;
+  final String subtitle;
   final String coverArtB64;
   final bool isPreview;
   final bool isVideo;

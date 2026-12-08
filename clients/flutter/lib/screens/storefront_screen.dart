@@ -9,12 +9,15 @@ import '../models/pack_item.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/kaarbit_cinema_video_player.dart';
+import '../widgets/kaarbit_inline_audio_player.dart';
 import '../widgets/kaarbit_motion.dart';
+import '../widgets/netflix_rails.dart';
 import '../widgets/pack_card.dart';
 import 'pack_detail_screen.dart';
 
 /// Dedicated Clickable Creator Storefront Page featuring a Paula Scher
-/// monumental banner, live status badge, P2P ownership tagline, and the
+/// monumental banner, live status badge, direct ownership tagline, and the
 /// creator's full catalog of mounted packs & series.
 class StorefrontScreen extends StatefulWidget {
   const StorefrontScreen({
@@ -116,6 +119,12 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
             )
             .toList(growable: false);
         final packs = _resolveStorePacks(currentStore);
+        final pb = appState.playback;
+        final isStorePlaying = packs.any(
+          (pk) => pb.isPlayingPack(pk.packId, trailerPackId: pk.trailerPackId),
+        );
+        final featuredPack =
+            currentStore.featuredPack ?? (packs.isNotEmpty ? packs.first : null);
 
         return Scaffold(
           backgroundColor: KaarbitTheme.canvas,
@@ -158,7 +167,6 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
                   child: Container(
-                    padding: const EdgeInsets.all(28),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(color: KaarbitTheme.hairline),
@@ -172,23 +180,52 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                         ],
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
                       children: <Widget>[
-                        Wrap(
-                          spacing: 20,
-                          runSpacing: 16,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: <Widget>[
-                            StoreAvatar(
-                              storeName: currentStore.displayName,
-                              storeIconB64: currentStore.storeIconB64,
-                              avatarUrl: currentStore.avatarUrl,
-                              size: 76,
-                              showLiveDot: true,
-                              heroTag: widget.avatarHeroTag ??
-                                  'store-avatar-${currentStore.sellerId}',
+                        if (featuredPack != null &&
+                            (featuredPack.coverArtB64.isNotEmpty ||
+                                featuredPack.coverUrl.isNotEmpty))
+                          Positioned.fill(
+                            child: Opacity(
+                              opacity: 0.22,
+                              child: KenBurnsArtwork(
+                                child: CoverArtwork(
+                                  coverArtB64: featuredPack.coverArtB64,
+                                  coverUrl: featuredPack.coverUrl,
+                                  aspectRatio: null,
+                                  borderRadius: 0,
+                                  isVideo: featuredPack.isVideo,
+                                ),
+                              ),
                             ),
+                          ),
+                        Positioned.fill(
+                          child: AmbientHeroGlow(
+                            seed: currentStore.displayName,
+                            intensity: 0.10,
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Wrap(
+                                spacing: 20,
+                                runSpacing: 16,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: <Widget>[
+                                  StoreAvatar(
+                                    storeName: currentStore.displayName,
+                                    storeIconB64: currentStore.storeIconB64,
+                                    avatarUrl: currentStore.avatarUrl,
+                                    size: 76,
+                                    showLiveDot: true,
+                                    isPlaying: isStorePlaying,
+                                    heroTag: widget.avatarHeroTag ??
+                                        'store-avatar-${currentStore.sellerId}',
+                                  ),
                             ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 720),
                               child: Column(
@@ -319,6 +356,46 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                       ],
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+              // Localized Inline Audio / Video Player for this Storefront
+              SliverToBoxAdapter(
+                child: ListenableBuilder(
+                  listenable: pb,
+                  builder: (context, _) {
+                    final activeInlinePack = packs.where(
+                      (pk) => pb.isCurrentPack(
+                        pk.packId,
+                        trailerPackId: pk.trailerPackId,
+                      ),
+                    );
+                    if (pb.currentItem == null ||
+                        pb.isInlineDismissed ||
+                        activeInlinePack.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                      child: pb.currentItem!.isVideo
+                          ? ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 380),
+                              child: KaarbitCinemaVideoPlayer(
+                                key: const Key('storefront_inline_video_player'),
+                                controller: pb,
+                                surfaceId: 'storefront_$_targetId',
+                              ),
+                            )
+                          : KaarbitInlineAudioPlayer(
+                              key: const Key('storefront_inline_audio_player'),
+                              controller: pb,
+                              surfaceId: 'storefront_$_targetId',
+                            ),
+                    );
+                  },
                 ),
               ),
 
@@ -333,7 +410,23 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                 ),
               ),
 
-              if (packs.isEmpty)
+              if (appState.isBusy && packs.isEmpty)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                  sliver: SliverGrid(
+                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: 260,
+                      crossAxisSpacing: 16,
+                      mainAxisSpacing: 16,
+                      mainAxisExtent: 340,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (_, _) => const KaarbitSkeletonCard(),
+                      childCount: 4,
+                    ),
+                  ),
+                )
+              else if (packs.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
@@ -391,6 +484,7 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                               child: PackCard(
                                 pack: pack,
                                 heroTag: heroTag,
+                                playback: pb,
                                 checkoutUrl:
                                     appState.api.packShareUrl(pack.packId),
                                 onTap: () =>
@@ -423,85 +517,80 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                   ),
                 ),
                 SliverToBoxAdapter(
-                  child: SizedBox(
+                  child: NetflixHorizontalRail(
+                    railId: 'storefront_series_$_targetId',
                     height: 220,
-                    child: ListView.separated(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      scrollDirection: Axis.horizontal,
-                      itemCount: creatorSeries.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 14),
-                      itemBuilder: (context, idx) {
-                        final s = creatorSeries[idx];
-                        return SizedBox(
-                          width: 280,
-                          child: HoverLiftCard(
-                            onTap: () => appState.inspectSeries(s),
-                            padding: const EdgeInsets.all(14),
-                            child: Row(
-                              children: <Widget>[
-                                SizedBox(
-                                  width: 110,
-                                  child: CoverArtwork(
-                                    coverUrl: s.coverUrl,
-                                    aspectRatio: 1.0,
-                                    borderRadius: 10,
-                                    isVideo: s.isVideo,
-                                  ),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    itemCount: creatorSeries.length,
+                    itemBuilder: (context, idx) {
+                      final s = creatorSeries[idx];
+                      return SizedBox(
+                        width: 280,
+                        child: HoverLiftCard(
+                          onTap: () => appState.inspectSeries(s),
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            children: <Widget>[
+                              SizedBox(
+                                width: 110,
+                                child: CoverArtwork(
+                                  coverUrl: s.coverUrl,
+                                  aspectRatio: 1.0,
+                                  borderRadius: 10,
+                                  isVideo: s.isVideo,
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: <Widget>[
-                                      Text(
-                                        s.mediaType,
-                                        style: KaarbitTheme.editorialKicker(),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: <Widget>[
+                                    Text(
+                                      s.mediaType,
+                                      style: KaarbitTheme.editorialKicker(),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      s.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: KaarbitTheme.textPrimary,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
                                       ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        s.title,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: KaarbitTheme.textPrimary,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${s.episodeCount} ep • ${s.followerCount} followers',
+                                      style: const TextStyle(
+                                        color: KaarbitTheme.textMuted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    SizedBox(
+                                      height: 30,
+                                      child: OutlinedButton(
+                                        onPressed: () =>
+                                            appState.toggleSeriesFollow(s),
+                                        child: Text(
+                                          s.isFollowing
+                                              ? l10n.followingSeries
+                                              : l10n.followSeries,
+                                          style: const TextStyle(fontSize: 11.5),
                                         ),
                                       ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        '${s.episodeCount} ep • ${s.followerCount} followers',
-                                        style: const TextStyle(
-                                          color: KaarbitTheme.textMuted,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 10),
-                                      SizedBox(
-                                        height: 30,
-                                        child: OutlinedButton(
-                                          onPressed: () =>
-                                              appState.toggleSeriesFollow(s),
-                                          child: Text(
-                                            s.isFollowing
-                                                ? l10n.followingSeries
-                                                : l10n.followSeries,
-                                            style:
-                                                const TextStyle(fontSize: 11.5),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                        );
-                      },
-                    ),
+                        ),
+                      );
+                    },
                   ),
                 ),
                 const SliverToBoxAdapter(child: SizedBox(height: 28)),

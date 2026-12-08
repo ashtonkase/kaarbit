@@ -7,6 +7,8 @@ import '../models/ledger_models.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/kaarbit_cinema_video_player.dart';
+import '../widgets/kaarbit_inline_audio_player.dart';
 import '../widgets/kaarbit_motion.dart';
 import 'storefront_screen.dart';
 
@@ -93,7 +95,44 @@ class LiveStoresScreen extends StatelessWidget {
               ),
             ),
           ),
-          if (stores.isEmpty)
+          if (appState.playback.currentItem != null &&
+              !appState.playback.isInlineDismissed)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                child: appState.playback.currentItem!.isVideo
+                    ? ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 360),
+                        child: KaarbitCinemaVideoPlayer(
+                          key: const Key('live_stores_inline_player'),
+                          controller: appState.playback,
+                          surfaceId: 'live_stores',
+                        ),
+                      )
+                    : KaarbitInlineAudioPlayer(
+                        key: const Key('live_stores_inline_player'),
+                        controller: appState.playback,
+                        surfaceId: 'live_stores',
+                      ),
+              ),
+            ),
+          if (appState.isBusy && stores.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              sliver: SliverGrid(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 360,
+                  crossAxisSpacing: 16,
+                  mainAxisSpacing: 16,
+                  mainAxisExtent: 204,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (_, _) => const KaarbitSkeletonCard(compact: true),
+                  childCount: 4,
+                ),
+              ),
+            )
+          else if (stores.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
@@ -149,6 +188,12 @@ class LiveStoresScreen extends StatelessWidget {
                           key: Key('live_store_card_${st.storeId}'),
                           store: st,
                           avatarHeroTag: heroTag,
+                          isPlaying: st.packs.any(
+                            (pk) => appState.playback.isPlayingPack(
+                              pk.packId,
+                              trailerPackId: pk.trailerPackId,
+                            ),
+                          ),
                           onTap: () => _openStorefront(context, st, heroTag),
                         );
                       },
@@ -173,12 +218,14 @@ class LiveStoreCard extends StatelessWidget {
     required this.onTap,
     this.avatarHeroTag,
     this.compact = false,
+    this.isPlaying = false,
   });
 
   final OnlineStoreEntry store;
   final VoidCallback onTap;
   final String? avatarHeroTag;
   final bool compact;
+  final bool isPlaying;
 
   @override
   Widget build(BuildContext context) {
@@ -202,6 +249,7 @@ class LiveStoreCard extends StatelessWidget {
                 avatarUrl: store.avatarUrl,
                 size: compact ? 40 : 52,
                 showLiveDot: true,
+                isPlaying: isPlaying,
                 heroTag: avatarHeroTag,
               ),
               const SizedBox(width: 12),

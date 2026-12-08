@@ -6,6 +6,8 @@ import '../models/pack_item.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/kaarbit_cinema_video_player.dart';
+import '../widgets/kaarbit_inline_audio_player.dart';
 import '../widgets/kaarbit_motion.dart';
 import 'storefront_screen.dart';
 
@@ -605,6 +607,37 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
           ],
         ),
 
+        // Localized Inline Audio / Cinema Video Player
+        ListenableBuilder(
+          listenable: widget.appState.playback,
+          builder: (context, _) {
+            final pb = widget.appState.playback;
+            final cur = pb.currentItem;
+            if (cur == null ||
+                pb.isInlineDismissed ||
+                !pb.isCurrentPack(pk.packId, trailerPackId: pk.trailerPackId)) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 18),
+              child: cur.isVideo
+                  ? ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 380),
+                      child: KaarbitCinemaVideoPlayer(
+                        key: const Key('pack_detail_inline_video_player'),
+                        controller: pb,
+                        surfaceId: 'pack_detail_${pk.packId}',
+                      ),
+                    )
+                  : KaarbitInlineAudioPlayer(
+                      key: const Key('pack_detail_inline_audio_player'),
+                      controller: pb,
+                      surfaceId: 'pack_detail_${pk.packId}',
+                    ),
+            );
+          },
+        ),
+
         if (creatorNotes.isNotEmpty) ...<Widget>[
           const SizedBox(height: 24),
           Text(l10n.packCreatorNotesTitle, style: KaarbitTheme.editorialKicker()),
@@ -633,14 +666,16 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
           style: KaarbitTheme.editorialSection(fontSize: 18),
         ),
         const SizedBox(height: 10),
-        Container(
-          decoration: BoxDecoration(
-            color: KaarbitTheme.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: KaarbitTheme.hairline),
-          ),
-          child: Column(
-            children: List<Widget>.generate(trackCount, (i) {
+        ListenableBuilder(
+          listenable: widget.appState.playback,
+          builder: (context, _) => Container(
+            decoration: BoxDecoration(
+              color: KaarbitTheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: KaarbitTheme.hairline),
+            ),
+            child: Column(
+              children: List<Widget>.generate(trackCount, (i) {
               final trackTitle = i < widget.appState.localTracks.length &&
                       localTracks.isNotEmpty &&
                       i < localTracks.length
@@ -656,44 +691,90 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
               final matchingLocal = widget.appState.localTracks
                   .where((t) => t.packId == pk.packId)
                   .toList(growable: false);
+              final pb = widget.appState.playback;
+              final curItem = pb.currentItem;
+              final isRowActive = i < matchingLocal.length
+                  ? curItem?.mediaUrl == matchingLocal[i].fullPath
+                  : (i == 0 &&
+                      curItem != null &&
+                      pb.isCurrentPack(
+                        pk.packId,
+                        trailerPackId: pk.trailerPackId,
+                      ));
+              final isRowPlaying = isRowActive && pb.isPlaying;
 
               return Container(
+                key: Key('pack_detail_track_row_$i'),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
-                  border: i < trackCount - 1
-                      ? const Border(
-                          bottom: BorderSide(color: KaarbitTheme.hairlineSoft),
-                        )
-                      : null,
+                  color: isRowActive
+                      ? KaarbitTheme.textPrimary.withValues(alpha: 0.10)
+                      : Colors.transparent,
+                  border: Border(
+                    left: BorderSide(
+                      color: isRowActive
+                          ? KaarbitTheme.textPrimary
+                          : Colors.transparent,
+                      width: 3,
+                    ),
+                    bottom: i < trackCount - 1
+                        ? const BorderSide(color: KaarbitTheme.hairlineSoft)
+                        : BorderSide.none,
+                  ),
                 ),
                 child: Row(
                   children: <Widget>[
                     SizedBox(
                       width: 32,
-                      child: Text(
-                        '${i + 1}'.padLeft(2, '0'),
-                        style: KaarbitTheme.tabularMetric(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: KaarbitTheme.textMuted,
-                        ),
-                      ),
+                      child: isRowActive
+                          ? KaarbitEqualizerBars(
+                              active: isRowPlaying,
+                              size: 14,
+                              color: KaarbitTheme.textPrimary,
+                            )
+                          : Text(
+                              '${i + 1}'.padLeft(2, '0'),
+                              style: KaarbitTheme.tabularMetric(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: KaarbitTheme.textMuted,
+                              ),
+                            ),
                     ),
                     Expanded(
                       child: Text(
                         trackTitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: KaarbitTheme.textPrimary,
                           fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
+                          fontWeight:
+                              isRowActive ? FontWeight.w800 : FontWeight.w600,
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    if (i < matchingLocal.length)
+                    if (isRowActive)
+                      IconButton(
+                        key: Key('pack_detail_track_toggle_$i'),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        tooltip: isRowPlaying ? 'Pause' : 'Play',
+                        onPressed: pb.togglePlayPause,
+                        icon: Icon(
+                          isRowPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 18,
+                          color: KaarbitTheme.textPrimary,
+                        ),
+                      )
+                    else if (i < matchingLocal.length)
                       TextButton.icon(
                         onPressed: () => widget.appState.playLocalTracks(
                           matchingLocal,
@@ -721,6 +802,7 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
               );
             }),
           ),
+        ),
         ),
       ],
     );

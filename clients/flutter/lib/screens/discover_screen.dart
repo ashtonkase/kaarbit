@@ -11,6 +11,9 @@ import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/kaarbit_cinema_video_player.dart';
+import '../widgets/kaarbit_inline_audio_player.dart';
+import '../widgets/netflix_rails.dart';
 import '../widgets/pack_card.dart';
 import 'live_stores_screen.dart';
 import 'pack_detail_screen.dart';
@@ -180,6 +183,52 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ),
                   ),
 
+                  // Localized Inline Audio / Video Player for Discover
+                  ListenableBuilder(
+                    listenable: state.playback,
+                    builder: (context, _) {
+                      final pb = state.playback;
+                      final cur = pb.currentItem;
+                      final matchesDiscover = cur != null &&
+                          (discoverPacks.any(
+                                (pk) => pb.isCurrentPack(
+                                  pk.packId,
+                                  trailerPackId: pk.trailerPackId,
+                                ),
+                              ) ||
+                              liveStores.any(
+                                (st) => st.packs.any(
+                                  (pk) => pb.isCurrentPack(
+                                    pk.packId,
+                                    trailerPackId: pk.trailerPackId,
+                                  ),
+                                ),
+                              ));
+                      if (cur == null ||
+                          pb.isInlineDismissed ||
+                          !matchesDiscover) {
+                        return const SizedBox.shrink();
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 14),
+                        child: cur.isVideo
+                            ? ConstrainedBox(
+                                constraints: const BoxConstraints(maxHeight: 380),
+                                child: KaarbitCinemaVideoPlayer(
+                                  key: const Key('discover_inline_video_player'),
+                                  controller: pb,
+                                  surfaceId: 'discover_inline',
+                                ),
+                              )
+                            : KaarbitInlineAudioPlayer(
+                                key: const Key('discover_inline_audio_player'),
+                                controller: pb,
+                                surfaceId: 'discover_inline',
+                              ),
+                      );
+                    },
+                  ),
+
                   // Horizontal Rail 1: LIVE STORES
                   if (liveStores.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 16),
@@ -190,31 +239,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       onTrailingTap: () => state.setTab(NavTab.liveStores),
                     ),
                     const SizedBox(height: 8),
-                    SizedBox(
+                    NetflixHorizontalRail(
+                      railId: 'discover_live_stores',
                       height: 148,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: liveStores.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 14),
-                        itemBuilder: (context, idx) {
-                          final st = liveStores[idx];
-                          final heroTag = 'store-avatar-${st.sellerId}';
-                          return StaggeredEntrance(
-                            index: idx,
-                            child: SizedBox(
-                              width: 310,
-                              child: LiveStoreCard(
-                                key: Key('discover_live_store_${st.storeId}'),
-                                store: st,
-                                compact: true,
-                                avatarHeroTag: heroTag,
-                                onTap: () =>
-                                    _openStorefront(context, st, heroTag),
+                      itemCount: liveStores.length,
+                      itemBuilder: (context, idx) {
+                        final st = liveStores[idx];
+                        final heroTag = 'store-avatar-${st.sellerId}';
+                        return StaggeredEntrance(
+                          index: idx,
+                          child: SizedBox(
+                            width: 310,
+                            child: LiveStoreCard(
+                              key: Key('discover_live_store_${st.storeId}'),
+                              store: st,
+                              compact: true,
+                              avatarHeroTag: heroTag,
+                              isPlaying: st.packs.any(
+                                (pk) => state.playback.isPlayingPack(
+                                  pk.packId,
+                                  trailerPackId: pk.trailerPackId,
+                                ),
                               ),
+                              onTap: () =>
+                                  _openStorefront(context, st, heroTag),
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        );
+                      },
                     ),
                   ],
 
@@ -227,70 +279,66 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       onTrailingTap: () => state.setTab(NavTab.series),
                     ),
                     const SizedBox(height: 10),
-                    SizedBox(
+                    NetflixHorizontalRail(
+                      railId: 'discover_series',
                       height: 144,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: seriesList.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 14),
-                        itemBuilder: (context, idx) {
-                          final s = seriesList[idx];
-                          return SizedBox(
-                            width: 310,
-                            child: HoverLiftCard(
-                              onTap: () => state.inspectSeries(s),
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
-                                children: <Widget>[
-                                  SizedBox(
-                                    width: 108,
-                                    child: CoverArtwork(
-                                      coverUrl: s.coverUrl,
-                                      aspectRatio: 1.0,
-                                      borderRadius: 10,
-                                      isVideo: s.isVideo,
-                                    ),
+                      itemCount: seriesList.length,
+                      itemBuilder: (context, idx) {
+                        final s = seriesList[idx];
+                        return SizedBox(
+                          width: 310,
+                          child: HoverLiftCard(
+                            onTap: () => state.inspectSeries(s),
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: <Widget>[
+                                SizedBox(
+                                  width: 108,
+                                  child: CoverArtwork(
+                                    coverUrl: s.coverUrl,
+                                    aspectRatio: 1.0,
+                                    borderRadius: 10,
+                                    isVideo: s.isVideo,
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: <Widget>[
-                                        Text(
-                                          'SERIES • ${s.mediaType}',
-                                          style: KaarbitTheme.editorialKicker(),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: <Widget>[
+                                      Text(
+                                        'SERIES • ${s.mediaType}',
+                                        style: KaarbitTheme.editorialKicker(),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        s.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textPrimary,
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w800,
                                         ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          s.title,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: KaarbitTheme.textPrimary,
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w800,
-                                          ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${s.episodeCount} ep • ${s.followerCount} followers',
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textMuted,
+                                          fontSize: 12,
                                         ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          '${s.episodeCount} ep • ${s.followerCount} followers',
-                                          style: const TextStyle(
-                                            color: KaarbitTheme.textMuted,
-                                            fontSize: 12,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        );
+                      },
                     ),
                   ],
 
@@ -424,8 +472,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           if (isSeriesShelf)
             _buildSeriesSliver(context, state, l10n)
           else if (state.isBusy && discoverPacks.isEmpty)
-            const SliverFillRemaining(
-              child: Center(child: CircularProgressIndicator()),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
+              sliver: SliverGrid(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 260,
+                  crossAxisSpacing: 16,
+                  mainAxisSpacing: 16,
+                  mainAxisExtent: 340,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (_, _) => const KaarbitSkeletonCard(),
+                  childCount: 6,
+                ),
+              ),
             )
           else if (discoverPacks.isNotEmpty)
             SliverPadding(
@@ -464,6 +524,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           child: PackCard(
                             pack: pack,
                             heroTag: heroTag,
+                            playback: state.playback,
                             checkoutUrl: state.api.packShareUrl(pack.packId),
                             onTap: () =>
                                 _openPackDetail(context, pack, heroTag),
@@ -792,10 +853,13 @@ class _EditorialHeroShowcase extends StatelessWidget {
                 runSpacing: 8,
                 children: <Widget>[
                   ElevatedButton.icon(
-                    onPressed: () => onInspectPack(featPack),
+                    onPressed: () => appState.playPack(
+                      featPack,
+                      preview: !featPack.hasAccess,
+                    ),
                     style: KaarbitTheme.darkOnCreamStyle(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
+                        horizontal: 14,
                         vertical: 10,
                       ),
                     ),
@@ -803,7 +867,17 @@ class _EditorialHeroShowcase extends StatelessWidget {
                       Icons.play_arrow_rounded,
                       size: 16,
                     ),
-                    label: const Text('PREVIEW & INSPECT'),
+                    label: Text(featPack.hasAccess ? 'PLAY' : 'PREVIEW'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => onInspectPack(featPack),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: KaarbitTheme.textOnAccent,
+                      side: const BorderSide(
+                        color: KaarbitTheme.textOnAccent,
+                      ),
+                    ),
+                    child: const Text('INSPECT'),
                   ),
                   if (featStore != null)
                     OutlinedButton.icon(
@@ -867,7 +941,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
           ],
         );
 
-        final Widget artworkPanel = featPack != null
+        final Widget rawArtwork = featPack != null
             ? Hero(
                 tag: 'featured-pack-cover-${featPack.packId}',
                 child: CoverArtwork(
@@ -889,6 +963,54 @@ class _EditorialHeroShowcase extends StatelessWidget {
                     aspectRatio: null,
                     borderRadius: 0,
                   ));
+
+        final Widget artworkPanel = Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            KenBurnsArtwork(
+              enabled: featPack != null || featSeries != null,
+              child: rawArtwork,
+            ),
+            AmbientHeroGlow(
+              seed: featPack?.title ?? featSeries?.title ?? 'kaarbit',
+              intensity: 0.14,
+            ),
+            if (featPack != null)
+              Positioned(
+                right: 12,
+                bottom: 12,
+                child: ListenableBuilder(
+                  listenable: appState.playback,
+                  builder: (context, _) {
+                    final pb = appState.playback;
+                    return Material(
+                      color: KaarbitTheme.canvas.withValues(alpha: 0.78),
+                      shape: const CircleBorder(
+                        side: BorderSide(color: KaarbitTheme.activeBorder),
+                      ),
+                      child: IconButton(
+                        key: const Key('discover_hero_mute_pill'),
+                        tooltip: pb.isMuted ? 'Unmute' : 'Mute',
+                        iconSize: 18,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: pb.toggleMute,
+                        icon: Icon(
+                          pb.isMuted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          color: KaarbitTheme.textPrimary,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        );
 
         if (!isWide) {
           return Container(

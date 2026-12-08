@@ -6,6 +6,9 @@ import '../models/series_item.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import 'cover_artwork.dart';
+import 'kaarbit_cinema_video_player.dart';
+import 'kaarbit_inline_audio_player.dart';
+import 'kaarbit_motion.dart';
 
 /// Slide-over Detail Drawer mirroring `render_detail_drawer` in `ui_shell.cpp`.
 class DetailInspectorDrawer extends StatelessWidget {
@@ -238,6 +241,32 @@ class DetailInspectorDrawer extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 14),
+        ListenableBuilder(
+          listenable: appState.playback,
+          builder: (context, _) {
+            final pb = appState.playback;
+            final cur = pb.currentItem;
+            if (cur == null ||
+                pb.isInlineDismissed ||
+                !pb.isCurrentPack(pk.packId, trailerPackId: pk.trailerPackId)) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: cur.isVideo
+                  ? KaarbitCinemaVideoPlayer(
+                      key: const Key('drawer_inline_video_player'),
+                      controller: pb,
+                      surfaceId: 'drawer_${pk.packId}',
+                    )
+                  : KaarbitInlineAudioPlayer(
+                      key: const Key('drawer_inline_audio_player'),
+                      controller: pb,
+                      surfaceId: 'drawer_${pk.packId}',
+                    ),
+            );
+          },
+        ),
         if (pk.hasAccess) ...<Widget>[
           if (pk.isArchived)
             ElevatedButton(
@@ -313,58 +342,109 @@ class DetailInspectorDrawer extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         for (var i = 0; i < trackCount; i++)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: <Widget>[
-                SizedBox(
-                  width: 26,
-                  child: Text(
-                    '${i + 1}'.padLeft(2, '0'),
-                    style: const TextStyle(
-                      color: KaarbitTheme.textMuted,
-                      fontSize: 12,
-                    ),
-                  ),
+          Builder(
+            builder: (context) {
+              final pb = appState.playback;
+              final cur = pb.currentItem;
+              final isRowActive = i < localTracks.length
+                  ? cur?.mediaUrl == localTracks[i].fullPath
+                  : (i == 0 &&
+                      cur != null &&
+                      pb.isCurrentPack(
+                        pk.packId,
+                        trailerPackId: pk.trailerPackId,
+                      ));
+              final isRowPlaying = isRowActive && pb.isPlaying;
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isRowActive
+                      ? KaarbitTheme.textPrimary.withValues(alpha: 0.10)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                Expanded(
-                  child: Text(
-                    i < localTracks.length
-                        ? localTracks[i].displayName
-                        : (i < pk.trackNames.length
-                            ? pk.trackNames[i]
-                            : (i == 0 && pk.fileName.isNotEmpty
-                                ? pk.fileName
-                                : 'Track ${i + 1}')),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
-                  ),
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: 26,
+                      child: isRowActive
+                          ? KaarbitEqualizerBars(
+                              active: isRowPlaying,
+                              size: 13,
+                              color: KaarbitTheme.textPrimary,
+                            )
+                          : Text(
+                              '${i + 1}'.padLeft(2, '0'),
+                              style: const TextStyle(
+                                color: KaarbitTheme.textMuted,
+                                fontSize: 12,
+                              ),
+                            ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        i < localTracks.length
+                            ? localTracks[i].displayName
+                            : (i < pk.trackNames.length
+                                ? pk.trackNames[i]
+                                : (i == 0 && pk.fileName.isNotEmpty
+                                    ? pk.fileName
+                                    : 'Track ${i + 1}')),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: KaarbitTheme.textPrimary,
+                          fontWeight:
+                              isRowActive ? FontWeight.w700 : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (isRowActive)
+                      IconButton(
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        onPressed: pb.togglePlayPause,
+                        icon: Icon(
+                          isRowPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 16,
+                          color: KaarbitTheme.textPrimary,
+                        ),
+                      )
+                    else if (i < localTracks.length)
+                      TextButton(
+                        onPressed: () => appState.playLocalTracks(
+                          localTracks,
+                          startIndex: i,
+                        ),
+                        child: const Text('Play', style: TextStyle(fontSize: 12)),
+                      )
+                    else if (pk.trailerPackId.isNotEmpty)
+                      TextButton(
+                        onPressed: () => appState.playPack(pk, preview: true),
+                        child: Text(
+                          pk.isVideo ? '60s' : '30s',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      )
+                    else
+                      const Text(
+                        'Locked',
+                        style: TextStyle(
+                          color: KaarbitTheme.textMuted,
+                          fontSize: 11,
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                if (i < localTracks.length)
-                  TextButton(
-                    onPressed: () => appState.playLocalTracks(
-                      localTracks,
-                      startIndex: i,
-                    ),
-                    child: const Text('Play', style: TextStyle(fontSize: 12)),
-                  )
-                else if (pk.trailerPackId.isNotEmpty)
-                  TextButton(
-                    onPressed: () => appState.playPack(pk, preview: true),
-                    child: Text(
-                      pk.isVideo ? '60s' : '30s',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  )
-                else
-                  const Text(
-                    'Locked',
-                    style: TextStyle(color: KaarbitTheme.textMuted, fontSize: 11),
-                  ),
-              ],
-            ),
+              );
+            },
           ),
       ],
     );

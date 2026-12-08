@@ -6,6 +6,7 @@ import '../services/playback_controller.dart';
 import '../theme/kaarbit_theme.dart';
 import '../theme/motion.dart';
 import 'cover_artwork.dart';
+import 'kaarbit_cinema_video_player.dart';
 
 /// Fixed-height (`84px`) Bottom Transport Bar mirroring `render_now_playing_bar`
 /// in `clients/desktop/src/ui_shell.cpp`:
@@ -34,6 +35,98 @@ class DesktopPlayerBar extends StatelessWidget {
             .clamp(0, maxMs.toInt())
             .toDouble();
         final repeatMode = controller.repeatMode;
+
+        if (controller.hasActiveInlineSurface && item != null) {
+          return Container(
+            key: const Key('docked_bar_inline_handoff'),
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: const BoxDecoration(
+              color: KaarbitTheme.surface,
+              border: Border(top: BorderSide(color: KaarbitTheme.border)),
+            ),
+            child: Row(
+              children: <Widget>[
+                KaarbitEqualizerBars(
+                  active: controller.isPlaying,
+                  size: 14,
+                  color: KaarbitTheme.textPrimary,
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: KaarbitTheme.elevated,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: KaarbitTheme.border),
+                  ),
+                  child: const Text(
+                    'Playing in this view',
+                    style: TextStyle(
+                      color: KaarbitTheme.textPrimary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '${item.title}  •  ${item.artist}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: KaarbitTheme.textMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                _CompactTransportIcon(
+                  tooltip: controller.isPlaying ? 'Pause' : 'Play',
+                  icon: controller.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                  color: KaarbitTheme.textPrimary,
+                  onPressed: controller.togglePlayPause,
+                ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  height: 26,
+                  child: OutlinedButton(
+                    onPressed: () => showQueueDialog(context, controller),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 26),
+                    ),
+                    child: Text(
+                      controller.queue.isEmpty
+                          ? 'Queue'
+                          : 'Queue (${controller.queue.length})',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  height: 26,
+                  child: OutlinedButton(
+                    key: const Key('docked_bar_dock_here_btn'),
+                    onPressed: controller.dismissInlinePlayer,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 26),
+                    ),
+                    child: const Text(
+                      'Dock Here',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
 
         return Container(
           height: 84,
@@ -626,6 +719,53 @@ class MobileMiniPlayer extends StatelessWidget {
                 .clamp(0.0, 1.0)
             : 0.0;
 
+        if (controller.hasActiveInlineSurface && item != null) {
+          return Material(
+            color: KaarbitTheme.surface,
+            child: Container(
+              key: const Key('mobile_mini_player_handoff'),
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: KaarbitTheme.border)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  KaarbitEqualizerBars(
+                    active: controller.isPlaying,
+                    size: 13,
+                    color: KaarbitTheme.textPrimary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Playing in this view • ${item.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: KaarbitTheme.textMuted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: controller.togglePlayPause,
+                    icon: Icon(
+                      controller.isPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      size: 18,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
         return Material(
           color: KaarbitTheme.surface,
           child: InkWell(
@@ -746,6 +886,10 @@ Future<void> showExpandedPlayer(
   BuildContext context,
   PlaybackController controller,
 ) {
+  final current = controller.currentItem;
+  if (current != null && current.isVideo) {
+    return openCinemaFullscreen(context, controller);
+  }
   return showDialog<void>(
     context: context,
     builder: (ctx) => Dialog(

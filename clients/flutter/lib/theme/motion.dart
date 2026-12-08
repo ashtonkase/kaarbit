@@ -447,6 +447,8 @@ class StoreAvatar extends StatelessWidget {
     this.avatarUrl = '',
     this.size = 48,
     this.showLiveDot = true,
+    this.showPulseRing = true,
+    this.isPlaying = false,
     this.heroTag,
   });
 
@@ -455,6 +457,8 @@ class StoreAvatar extends StatelessWidget {
   final String avatarUrl;
   final double size;
   final bool showLiveDot;
+  final bool showPulseRing;
+  final bool isPlaying;
   final String? heroTag;
 
   String get _initials {
@@ -505,7 +509,7 @@ class StoreAvatar extends StatelessWidget {
       avatarBody = Hero(tag: heroTag!, child: avatarBody);
     }
 
-    if (!showLiveDot) return avatarBody;
+    if (!showLiveDot && !isPlaying) return avatarBody;
 
     return SizedBox(
       width: size + 4,
@@ -513,18 +517,589 @@ class StoreAvatar extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: <Widget>[
-          avatarBody,
-          Positioned(
-            right: -2,
-            bottom: -2,
-            child: Container(
-              padding: const EdgeInsets.all(2),
-              decoration: const BoxDecoration(
-                color: KaarbitTheme.surface,
-                shape: BoxShape.circle,
+          if (showLiveDot && showPulseRing)
+            Positioned.fill(
+              child: _AvatarPulseRing(
+                size: size,
+                borderRadius: size * 0.26,
+                color: isPlaying
+                    ? KaarbitTheme.textPrimary
+                    : KaarbitTheme.ownedGreen,
               ),
-              child: LivePulseDot(size: size >= 56 ? 9 : 7),
             ),
+          avatarBody,
+          if (showLiveDot)
+            Positioned(
+              right: -2,
+              bottom: -2,
+              child: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: const BoxDecoration(
+                  color: KaarbitTheme.surface,
+                  shape: BoxShape.circle,
+                ),
+                child: LivePulseDot(size: size >= 56 ? 9 : 7),
+              ),
+            ),
+          if (isPlaying)
+            Positioned(
+              right: -4,
+              top: -4,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                decoration: BoxDecoration(
+                  color: KaarbitTheme.canvas,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: KaarbitTheme.activeBorder),
+                ),
+                child: const KaarbitEqualizerBars(
+                  active: true,
+                  size: 11,
+                  color: KaarbitTheme.textPrimary,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AvatarPulseRing extends StatefulWidget {
+  const _AvatarPulseRing({
+    required this.size,
+    required this.borderRadius,
+    required this.color,
+  });
+
+  final double size;
+  final double borderRadius;
+  final Color color;
+
+  @override
+  State<_AvatarPulseRing> createState() => _AvatarPulseRingState();
+}
+
+class _AvatarPulseRingState extends State<_AvatarPulseRing>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: KaarbitMotion.livePulseDuration,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (KaarbitMotion.shouldRepeatPulse(context)) {
+      if (!_controller.isAnimating) {
+        _controller.repeat(reverse: true);
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value;
+        return Transform.scale(
+          scale: 1.0 + (0.08 * t),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(widget.borderRadius + 2),
+              border: Border.all(
+                color: widget.color.withValues(alpha: 0.35 * (1.0 - t * 0.5)),
+                width: 1.5,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Animated 3-bar Warm Mayonnaise (#F4EEDB) equalizer icon for active tracks & avatars.
+class KaarbitEqualizerBars extends StatefulWidget {
+  const KaarbitEqualizerBars({
+    super.key,
+    required this.active,
+    this.size = 16,
+    this.color = KaarbitTheme.textPrimary,
+  });
+
+  final bool active;
+  final double size;
+  final Color color;
+
+  @override
+  State<KaarbitEqualizerBars> createState() => _KaarbitEqualizerBarsState();
+}
+
+class _KaarbitEqualizerBarsState extends State<KaarbitEqualizerBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 780),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant KaarbitEqualizerBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _syncAnimation();
+    }
+  }
+
+  void _syncAnimation() {
+    if (widget.active && KaarbitMotion.shouldRepeatPulse(context)) {
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.25;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final barWidth = (widget.size * 0.18).clamp(2.0, 4.5);
+    final gap = (widget.size * 0.12).clamp(1.2, 3.0);
+    return SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final phase = _controller.value * 2 * math.pi;
+          double heightFor(double offset, double staticFrac) {
+            if (!widget.active) return widget.size * staticFrac;
+            if (!KaarbitMotion.shouldRepeatPulse(context)) {
+              return widget.size * staticFrac;
+            }
+            final wave = (math.sin(phase + offset) + 1.0) * 0.5;
+            return widget.size * (0.28 + wave * 0.68);
+          }
+
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              _EqBar(width: barWidth, height: heightFor(0.0, 0.55), color: widget.color),
+              SizedBox(width: gap),
+              _EqBar(width: barWidth, height: heightFor(2.1, 0.90), color: widget.color),
+              SizedBox(width: gap),
+              _EqBar(width: barWidth, height: heightFor(4.2, 0.45), color: widget.color),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _EqBar extends StatelessWidget {
+  const _EqBar({
+    required this.width,
+    required this.height,
+    required this.color,
+  });
+
+  final double width;
+  final double height;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(999),
+      ),
+    );
+  }
+}
+
+/// Multi-bar animated waveform strip for inline audio players & previewing cards.
+class KaarbitWaveformBars extends StatefulWidget {
+  const KaarbitWaveformBars({
+    super.key,
+    required this.active,
+    this.barCount = 12,
+    this.height = 20,
+    this.color = KaarbitTheme.textPrimary,
+  });
+
+  final bool active;
+  final int barCount;
+  final double height;
+  final Color color;
+
+  @override
+  State<KaarbitWaveformBars> createState() => _KaarbitWaveformBarsState();
+}
+
+class _KaarbitWaveformBarsState extends State<KaarbitWaveformBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 920),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant KaarbitWaveformBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _sync();
+    }
+  }
+
+  void _sync() {
+    if (widget.active && KaarbitMotion.shouldRepeatPulse(context)) {
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.2;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: widget.height,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final animate = widget.active && KaarbitMotion.shouldRepeatPulse(context);
+          final phase = _controller.value * 2 * math.pi;
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: List<Widget>.generate(widget.barCount, (i) {
+              final staticNorm = 0.25 + ((i * 7) % 5) * 0.14;
+              final norm = animate
+                  ? 0.22 + ((math.sin(phase + i * 0.7) + 1.0) * 0.38)
+                  : (widget.active ? staticNorm : 0.22);
+              return Padding(
+                padding: EdgeInsets.only(right: i == widget.barCount - 1 ? 0 : 2.5),
+                child: Container(
+                  width: 2.5,
+                  height: (widget.height * norm).clamp(3.0, widget.height),
+                  decoration: BoxDecoration(
+                    color: widget.color.withValues(alpha: widget.active ? 0.9 : 0.35),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              );
+            }),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Subtle Ken Burns zoom/pan (`1.00 -> 1.06` over `14s`) for living hero banners.
+class KenBurnsArtwork extends StatefulWidget {
+  const KenBurnsArtwork({
+    super.key,
+    required this.child,
+    this.enabled = true,
+  });
+
+  final Widget child;
+  final bool enabled;
+
+  @override
+  State<KenBurnsArtwork> createState() => _KenBurnsArtworkState();
+}
+
+class _KenBurnsArtworkState extends State<KenBurnsArtwork>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 14),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant KenBurnsArtwork oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled != widget.enabled) {
+      _sync();
+    }
+  }
+
+  void _sync() {
+    final canAnimate = widget.enabled &&
+        TickerMode.valuesOf(context).enabled &&
+        KaarbitMotion.shouldRepeatPulse(context);
+    if (canAnimate) {
+      if (!_controller.isAnimating) {
+        _controller.repeat(reverse: true);
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled || KaarbitMotion.isReducedMotion(context)) {
+      return widget.child;
+    }
+    return ClipRect(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final t = Curves.easeInOutSine.transform(_controller.value);
+          final scale = 1.0 + (0.06 * t);
+          final dx = -6.0 + (12.0 * t);
+          final dy = -3.0 + (6.0 * t);
+          return Transform.translate(
+            offset: Offset(dx, dy),
+            child: Transform.scale(
+              scale: scale,
+              child: child,
+            ),
+          );
+        },
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Ultra-dark radial ambient vignette behind active heroes without violating #0E1012.
+class AmbientHeroGlow extends StatelessWidget {
+  const AmbientHeroGlow({
+    super.key,
+    this.seed = '',
+    this.intensity = 0.14,
+  });
+
+  final String seed;
+  final double intensity;
+
+  @override
+  Widget build(BuildContext context) {
+    final hash = seed.isEmpty ? 0 : seed.hashCode.abs();
+    final warmShift = (hash % 3) * 0.02;
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0.35, -0.2),
+            radius: 1.05,
+            colors: <Color>[
+              KaarbitTheme.textPrimary.withValues(alpha: intensity + warmShift),
+              KaarbitTheme.elevated.withValues(alpha: 0.42),
+              KaarbitTheme.canvas.withValues(alpha: 0.0),
+            ],
+            stops: const <double>[0.0, 0.48, 1.0],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Dark-gray shimmer skeleton (`#1B1E23` -> `#262A31`) respecting reduced motion.
+class KaarbitShimmerSkeleton extends StatefulWidget {
+  const KaarbitShimmerSkeleton({
+    super.key,
+    this.width,
+    this.height,
+    this.borderRadius = 10,
+  });
+
+  final double? width;
+  final double? height;
+  final double borderRadius;
+
+  @override
+  State<KaarbitShimmerSkeleton> createState() => _KaarbitShimmerSkeletonState();
+}
+
+class _KaarbitShimmerSkeletonState extends State<KaarbitShimmerSkeleton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (KaarbitMotion.shouldRepeatPulse(context)) {
+      if (!_controller.isAnimating) {
+        _controller.repeat();
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      _controller.value = 0.5;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value * 2.0 - 1.0;
+        return Container(
+          width: widget.width,
+          height: widget.height,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(widget.borderRadius),
+            gradient: LinearGradient(
+              begin: Alignment(-1.0 + t, -0.2),
+              end: Alignment(1.0 + t, 0.2),
+              colors: const <Color>[
+                KaarbitTheme.card,
+                KaarbitTheme.elevated,
+                KaarbitTheme.card,
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Skeleton placeholder card for Discover, Storefront, Live Stores, and Series loading states.
+class KaarbitSkeletonCard extends StatelessWidget {
+  const KaarbitSkeletonCard({
+    super.key,
+    this.compact = false,
+  });
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.all(compact ? 12 : 10),
+      decoration: BoxDecoration(
+        color: KaarbitTheme.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: KaarbitTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (!compact)
+            const AspectRatio(
+              aspectRatio: 1.0,
+              child: KaarbitShimmerSkeleton(borderRadius: 10),
+            ),
+          SizedBox(height: compact ? 4 : 10),
+          const KaarbitShimmerSkeleton(height: 14, width: 140, borderRadius: 6),
+          const SizedBox(height: 6),
+          const KaarbitShimmerSkeleton(height: 11, width: 96, borderRadius: 6),
+          const Spacer(),
+          const KaarbitShimmerSkeleton(
+            height: 32,
+            width: double.infinity,
+            borderRadius: 8,
           ),
         ],
       ),
