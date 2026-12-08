@@ -29,6 +29,19 @@ struct ServerConfig {
     std::string cors_origin;
     std::string client_download_url;
     std::string store_web_html_path;
+    std::string kaarbit_hosted_dir{"data/kaarbit_hosted"};
+    std::int32_t spotlight_top_songs{20};
+    std::int32_t spotlight_top_movies{10};
+    std::int64_t spotlight_grace_seconds{48LL * 3600LL};
+    std::string resend_api_key;
+    std::string resend_from_email{"milestones@kaarbit.ng"};
+    std::string resend_api_base_url{"https://api.resend.com"};
+    std::string paystack_api_base_url{"https://api.paystack.co"};
+    std::int64_t payout_worker_interval_ms{5000};
+    std::int64_t payout_submitting_timeout_seconds{60};
+    std::int64_t payout_reconcile_interval_seconds{900};
+    std::int64_t payout_reconcile_min_age_seconds{600};
+    bool enable_background_workers{true};
 };
 
 } // namespace control_plane

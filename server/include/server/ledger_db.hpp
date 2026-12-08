@@ -468,6 +468,196 @@ struct MarkNotificationsReadResult {
     std::int32_t unread_count{0};
 };
 
+// --- Pass 19: Spotlight Charts, Milestones & Autonomous Payouts ---
+
+struct WishlistMutationResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    bool wishlisted{false};
+    bool newly_added{false};
+    std::int64_t wishlist_count{0};
+    std::string seller_id;
+};
+
+struct WishlistItemRecord {
+    std::string item_type;
+    std::string pack_id;
+    std::int32_t track_index{0};
+    std::string created_at_utc;
+};
+
+struct UserWishlistsResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<WishlistItemRecord> items;
+};
+
+struct SpotlightSignalResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    bool recorded{false};
+    bool deduplicated{false};
+};
+
+struct SpotlightChartItemRecord {
+    std::string id;
+    std::string category;
+    std::int32_t rank{0};
+    std::optional<std::int32_t> previous_rank;
+    std::int32_t rank_delta{0};
+    bool is_new{false};
+    std::string pack_id;
+    std::int32_t track_index{0};
+    std::string title;
+    std::string album_title;
+    std::string artist_id;
+    std::string artist_name;
+    std::string media_type{"MUSIC"};
+    std::int64_t price_cents{0};
+    std::string cover_art_b64;
+    std::string trailer_pack_id;
+    std::string preview_track_rel_path;
+    double demand_score{0.0};
+    std::string serving_mode{"CREATOR_DIRECT"};
+    std::string hosted_path;
+    std::int64_t wishlist_count{0};
+    bool is_wishlisted{false};
+    std::string entered_at_utc;
+    std::string grace_expires_at_utc;
+    std::string updated_at_utc;
+};
+
+struct SpotlightChartQueryResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string category{"song"};
+    std::int32_t cap{20};
+    std::vector<SpotlightChartItemRecord> items;
+};
+
+struct SpotlightRecomputeResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<SpotlightChartItemRecord> charting_songs;
+    std::vector<SpotlightChartItemRecord> charting_movies;
+    std::int32_t newly_hosted_count{0};
+    std::int32_t evicted_count{0};
+};
+
+struct CreatorSpotlightTrackStatus {
+    std::string category;
+    std::string pack_id;
+    std::int32_t track_index{0};
+    std::string title;
+    double demand_score{0.0};
+    double threshold_score{1.0};
+    double gap_to_top_n{1.0};
+    std::int32_t current_rank{0};
+    std::int32_t cap{20};
+    std::string serving_mode{"CREATOR_DIRECT"};
+    std::int64_t wishlist_count{0};
+};
+
+struct CreatorSpotlightStatusResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::string creator_id;
+    std::vector<CreatorSpotlightTrackStatus> items;
+};
+
+struct MilestoneRecord {
+    std::string id;
+    std::string creator_id;
+    std::string milestone_key;
+    std::string metadata_json{"{}"};
+    std::string unlocked_at_utc;
+    std::string celebrated_at_utc;
+    std::string emailed_at_utc;
+};
+
+struct UnlockMilestoneResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    bool newly_unlocked{false};
+    MilestoneRecord milestone;
+};
+
+struct MilestonesListResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    std::vector<MilestoneRecord> milestones;
+};
+
+struct CreatorMilestoneStats {
+    bool ok{false};
+    std::string error_message;
+    std::int64_t verified_sales_count{0};
+    std::int64_t paid_payout_count{0};
+    std::int64_t total_wishlist_count{0};
+    std::int64_t total_payable_cents{0};
+};
+
+struct CreatorBankAccountRecord {
+    std::string id;
+    std::string creator_id;
+    std::string bank_code;
+    std::string account_number;
+    std::string account_name;
+    std::string recipient_code;
+    std::string status{"UNCONFIGURED"};
+    std::string updated_at_utc;
+};
+
+struct CreatorBankAccountResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    CreatorBankAccountRecord account;
+};
+
+struct PayoutRecord {
+    std::string id;
+    std::string creator_id;
+    std::int64_t amount_kobo{0};
+    std::int64_t amount_cents{0};
+    std::string currency{"NGN"};
+    std::string reference;
+    std::string transfer_code;
+    std::string status{"QUEUED"};
+    std::int32_t attempts{0};
+    bool funds_locked{false};
+    std::string next_retry_at_utc;
+    std::string failure_reason;
+    std::string created_at_utc;
+    std::string updated_at_utc;
+    std::string recipient_code;
+};
+
+struct PayoutMutationResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    bool idempotent_replay{false};
+    PayoutRecord payout;
+    std::int64_t payable_cents{0};
+    std::int64_t payout_hold_cents{0};
+    bool bank_needs_update{false};
+};
+
+struct PayoutsListResult {
+    LedgerStatus status{LedgerStatus::DatabaseError};
+    std::string error_message;
+    CreatorBankAccountRecord bank_account;
+    std::int64_t payable_cents{0};
+    std::int64_t payout_hold_cents{0};
+    std::vector<PayoutRecord> payouts;
+};
+
+struct ClaimedPayoutResult {
+    bool found{false};
+    bool ok{true};
+    std::string error_message;
+    PayoutRecord payout;
+};
+
 inline double compute_bayesian_rating(double avg_rating, std::int32_t rating_count) noexcept {
     if (rating_count <= 0) {
         return 0.0;
@@ -680,6 +870,123 @@ public:
     boost::asio::awaitable<MarkNotificationsReadResult> mark_notifications_read(
         std::string user_id,
         std::string notification_id = {});
+
+    // --- Pass 19: Spotlight Charts, Milestones & Autonomous Payouts ---
+
+    boost::asio::awaitable<WishlistMutationResult> add_wishlist(
+        std::string user_id,
+        std::string item_type,
+        std::string pack_id,
+        std::int32_t track_index = 0);
+
+    boost::asio::awaitable<WishlistMutationResult> remove_wishlist(
+        std::string user_id,
+        std::string pack_id,
+        std::int32_t track_index = 0);
+
+    boost::asio::awaitable<UserWishlistsResult> list_user_wishlists(
+        std::string user_id);
+
+    boost::asio::awaitable<SpotlightSignalResult> record_spotlight_signal(
+        std::string signal_type,
+        std::string user_id,
+        std::string pack_id,
+        std::int32_t track_index,
+        std::int32_t weight);
+
+    boost::asio::awaitable<SpotlightRecomputeResult> recompute_spotlight_charts(
+        std::string hosted_dir,
+        std::int32_t top_songs,
+        std::int32_t top_movies,
+        std::int64_t grace_seconds);
+
+    boost::asio::awaitable<SpotlightChartQueryResult> get_spotlight_chart(
+        std::string category,
+        std::string viewer_user_id = {},
+        std::int32_t cap = 20);
+
+    boost::asio::awaitable<std::optional<std::string>> get_hosted_spotlight_path(
+        std::string pack_id,
+        std::int32_t track_index = 0);
+
+    boost::asio::awaitable<CreatorSpotlightStatusResult> get_creator_spotlight_status(
+        std::string creator_id,
+        std::int32_t top_songs = 20,
+        std::int32_t top_movies = 10);
+
+    boost::asio::awaitable<UnlockMilestoneResult> try_unlock_milestone(
+        std::string creator_id,
+        std::string milestone_key,
+        std::string metadata_json = "{}");
+
+    boost::asio::awaitable<MilestonesListResult> get_uncelebrated_milestones(
+        std::string creator_id);
+
+    boost::asio::awaitable<LedgerStatus> mark_milestone_celebrated(
+        std::string milestone_id,
+        std::string creator_id);
+
+    boost::asio::awaitable<bool> mark_milestone_emailed(std::string milestone_id);
+
+    boost::asio::awaitable<CreatorMilestoneStats> get_creator_milestone_stats(
+        std::string creator_id);
+
+    boost::asio::awaitable<CreatorBankAccountResult> upsert_creator_bank_account(
+        std::string creator_id,
+        std::string bank_code,
+        std::string account_number,
+        std::string account_name,
+        std::string recipient_code,
+        std::string status = "VERIFIED");
+
+    boost::asio::awaitable<CreatorBankAccountResult> get_creator_bank_account(
+        std::string creator_id);
+
+    boost::asio::awaitable<PayoutMutationResult> queue_payout(
+        std::string creator_id,
+        std::int64_t amount_kobo,
+        std::int64_t amount_cents,
+        std::string currency = "NGN");
+
+    boost::asio::awaitable<PayoutsListResult> list_creator_payouts(
+        std::string creator_id);
+
+    boost::asio::awaitable<ClaimedPayoutResult> claim_next_queued_payout_for_submit(
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<bool> approve_paystack_transfer(
+        std::string reference,
+        std::int64_t amount_kobo);
+
+    boost::asio::awaitable<bool> mark_payout_pending(
+        std::string payout_id,
+        std::string transfer_code);
+
+    boost::asio::awaitable<bool> defer_payout_for_liquidity(
+        std::string payout_id,
+        std::string reason);
+
+    boost::asio::awaitable<PayoutMutationResult> settle_payout_paid(
+        std::string reference,
+        std::string transfer_code,
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<PayoutMutationResult> handle_payout_failed(
+        std::string reference,
+        std::string reason,
+        bool is_invalid_account,
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<PayoutMutationResult> handle_payout_reversed(
+        std::string reference,
+        std::string reason,
+        std::string fx_rate_ngn);
+
+    boost::asio::awaitable<std::vector<PayoutRecord>> list_stuck_submitting_payouts(
+        std::int64_t timeout_seconds);
+
+    boost::asio::awaitable<std::vector<PayoutRecord>> list_stale_pending_payouts(
+        std::int64_t min_age_seconds);
 
     std::span<const std::uint8_t, 32> ed25519_public_key() const noexcept {
         return ed25519_public_key_;

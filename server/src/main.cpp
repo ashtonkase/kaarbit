@@ -43,6 +43,15 @@ std::uint16_t parse_port_or(const std::string& raw, std::uint16_t fallback) noex
     return value;
 }
 
+std::int64_t parse_i64_or(const std::string& raw, std::int64_t fallback) noexcept {
+    std::int64_t value = fallback;
+    const auto [ptr, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+    if (ec != std::errc{} || ptr != raw.data() + raw.size()) {
+        return fallback;
+    }
+    return value;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -87,6 +96,27 @@ int main(int argc, char** argv) {
             "KAARBIT_CLIENT_DOWNLOAD_URL",
             "https://github.com/kaarbit/kaarbit/releases/latest");
         config.store_web_html_path = get_env_or("KAARBIT_STORE_WEB_PATH", "");
+        config.kaarbit_hosted_dir = get_env_or("KAARBIT_HOSTED_DIR", "data/kaarbit_hosted");
+        config.spotlight_top_songs = static_cast<std::int32_t>(
+            parse_i64_or(get_env_or("KAARBIT_SPOTLIGHT_TOP_SONGS", "20"), 20));
+        config.spotlight_top_movies = static_cast<std::int32_t>(
+            parse_i64_or(get_env_or("KAARBIT_SPOTLIGHT_TOP_MOVIES", "10"), 10));
+        config.spotlight_grace_seconds =
+            parse_i64_or(get_env_or("KAARBIT_SPOTLIGHT_GRACE_SECONDS", "172800"), 172800);
+        config.resend_api_key = get_env_or("RESEND_API_KEY", "");
+        config.resend_from_email = get_env_or("RESEND_FROM_EMAIL", "milestones@kaarbit.ng");
+        config.resend_api_base_url =
+            get_env_or("KAARBIT_RESEND_API_BASE_URL", "https://api.resend.com");
+        config.paystack_api_base_url =
+            get_env_or("KAARBIT_PAYSTACK_API_BASE_URL", "https://api.paystack.co");
+        config.payout_worker_interval_ms =
+            parse_i64_or(get_env_or("KAARBIT_PAYOUT_WORKER_INTERVAL_MS", "5000"), 5000);
+        config.payout_submitting_timeout_seconds =
+            parse_i64_or(get_env_or("KAARBIT_PAYOUT_SUBMITTING_TIMEOUT_SEC", "60"), 60);
+        config.payout_reconcile_interval_seconds =
+            parse_i64_or(get_env_or("KAARBIT_PAYOUT_RECONCILE_INTERVAL_SEC", "900"), 900);
+        config.payout_reconcile_min_age_seconds =
+            parse_i64_or(get_env_or("KAARBIT_PAYOUT_RECONCILE_MIN_AGE_SEC", "600"), 600);
         {
             const std::string trust_proxy = get_env_or("KAARBIT_TRUST_PROXY", "");
             config.trust_forwarded_for = (trust_proxy == "1" || trust_proxy == "true");

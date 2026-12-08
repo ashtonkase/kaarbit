@@ -2150,4 +2150,145 @@ std::size_t PresenceService::notify_wallet_credited(
     return targets.size();
 }
 
+namespace ws_pass19_detail {
+
+struct WsMilestoneUnlockedEvent {
+    std::string type;
+    std::string id;
+    std::string creator_id;
+    std::string milestone_key;
+    std::string headline;
+    std::string subtitle;
+    std::string metadata_json;
+    std::string unlocked_at_utc;
+};
+
+struct WsPayoutEvent {
+    std::string type;
+    std::string payout_id;
+    std::string creator_id;
+    std::string status;
+    std::string reference;
+    std::string message;
+};
+
+struct WsSpotlightUpdatedEvent {
+    std::string type;
+    std::string category;
+};
+
+} // namespace ws_pass19_detail
+
+std::size_t PresenceService::notify_milestone_unlocked(
+    const std::string& creator_id,
+    const std::string& milestone_id,
+    const std::string& milestone_key,
+    const std::string& headline,
+    const std::string& subtitle,
+    const std::string& metadata_json,
+    const std::string& unlocked_at_utc) {
+    if (creator_id.empty()) {
+        return 0U;
+    }
+
+    const std::string json_payload = to_json_string(ws_pass19_detail::WsMilestoneUnlockedEvent{
+        .type = "milestone_unlocked",
+        .id = milestone_id,
+        .creator_id = creator_id,
+        .milestone_key = milestone_key,
+        .headline = headline,
+        .subtitle = subtitle,
+        .metadata_json = metadata_json,
+        .unlocked_at_utc = unlocked_at_utc,
+    });
+
+    std::vector<std::shared_ptr<WsSession>> targets;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (locked->peer_id_copy() == creator_id || locked->seller_id_copy() == creator_id) {
+                targets.push_back(std::move(locked));
+            }
+            ++it;
+        }
+    }
+
+    for (const auto& s : targets) {
+        s->enqueue_text(json_payload);
+    }
+    return targets.size();
+}
+
+std::size_t PresenceService::notify_payout_event(
+    const std::string& creator_id,
+    const std::string& payout_id,
+    const std::string& status,
+    const std::string& reference,
+    const std::string& message) {
+    if (creator_id.empty()) {
+        return 0U;
+    }
+
+    const std::string json_payload = to_json_string(ws_pass19_detail::WsPayoutEvent{
+        .type = "payout_updated",
+        .payout_id = payout_id,
+        .creator_id = creator_id,
+        .status = status,
+        .reference = reference,
+        .message = message,
+    });
+
+    std::vector<std::shared_ptr<WsSession>> targets;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            if (locked->peer_id_copy() == creator_id || locked->seller_id_copy() == creator_id) {
+                targets.push_back(std::move(locked));
+            }
+            ++it;
+        }
+    }
+
+    for (const auto& s : targets) {
+        s->enqueue_text(json_payload);
+    }
+    return targets.size();
+}
+
+std::size_t PresenceService::broadcast_spotlight_updated(const std::string& category) {
+    const std::string json_payload = to_json_string(ws_pass19_detail::WsSpotlightUpdatedEvent{
+        .type = "spotlight_updated",
+        .category = category,
+    });
+
+    std::vector<std::shared_ptr<WsSession>> targets;
+    {
+        std::lock_guard lock(sessions_mutex_);
+        for (auto it = active_sessions_.begin(); it != active_sessions_.end();) {
+            auto locked = it->second.lock();
+            if (!locked) {
+                it = active_sessions_.erase(it);
+                continue;
+            }
+            targets.push_back(std::move(locked));
+            ++it;
+        }
+    }
+
+    for (const auto& s : targets) {
+        s->enqueue_text(json_payload);
+    }
+    return targets.size();
+}
+
 } // namespace control_plane

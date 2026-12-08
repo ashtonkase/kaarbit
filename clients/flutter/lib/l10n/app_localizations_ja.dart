@@ -329,4 +329,46 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get sessionResetNotice => 'セッションがリセットされました — もう一度サインインしてください。';
+
+  @override
+  String get spotlightTitle => 'SPOTLIGHT チャート';
+
+  @override
+  String get spotlightUpdatedLive => 'ライブ更新';
+
+  @override
+  String get spotlightSongsTab => 'ソング (Top 20)';
+
+  @override
+  String get spotlightMoviesTab => 'ムービー (Top 10)';
+
+  @override
+  String get spotlightHostedBadge => 'KAARBIT HOSTED';
+
+  @override
+  String get spotlightEmpty => 'まだSpotlightエントリがありません。ウィッシュリストやプレビューで押し上げましょう。';
+
+  @override
+  String get spotlightRankMeterTitle => 'SPOTLIGHT ランク & 無料ホスティング';
+
+  @override
+  String get copySpotlightLink => 'Spotlightリンクをコピー';
+
+  @override
+  String get celebrationSaveCard => 'シェアカードを保存 (PNG)';
+
+  @override
+  String get celebrationDismiss => '続ける';
+
+  @override
+  String get payoutBankStatusVerified => '認証済み';
+
+  @override
+  String get payoutBankStatusNeedsUpdate => '要更新';
+
+  @override
+  String get payoutVerifyBankBtn => '銀行口座を認証';
+
+  @override
+  String get payoutRequestBtn => '自動出金をリクエスト';
 }

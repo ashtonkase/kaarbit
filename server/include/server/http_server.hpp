@@ -4,6 +4,8 @@
 #include "server/config.hpp"
 #include "server/geoip.hpp"
 #include "server/ledger_db.hpp"
+#include "server/milestone_service.hpp"
+#include "server/payout_engine.hpp"
 #include "server/router.hpp"
 #include "server/ws_presence.hpp"
 
@@ -55,7 +57,9 @@ public:
               config_.enable_redis,
               config_.ed25519_public_key,
               ban_cache_)),
-          router_(config_, ledger_db_, presence_, ban_cache_, geoip_, started_at_) {}
+          milestone_service_(ioc.get_executor(), config_, ledger_db_, presence_),
+          payout_engine_(ioc.get_executor(), config_, ledger_db_, presence_, milestone_service_),
+          router_(config_, ledger_db_, presence_, ban_cache_, geoip_, started_at_, &milestone_service_, &payout_engine_) {}
 
     void start() {
         namespace asio = boost::asio;
@@ -76,6 +80,7 @@ public:
         bound_port_ = acceptor_.local_endpoint().port();
 
         presence_->start();
+        payout_engine_.start();
 
         asio::co_spawn(
             ioc_.get_executor(),
@@ -106,6 +111,7 @@ public:
     void stop() {
         boost::system::error_code ec;
         acceptor_.close(ec);
+        payout_engine_.stop();
         presence_->stop();
     }
 
@@ -115,6 +121,14 @@ public:
 
     LedgerDb& ledger_db() noexcept {
         return ledger_db_;
+    }
+
+    MilestoneService& milestone_service() noexcept {
+        return milestone_service_;
+    }
+
+    PayoutEngine& payout_engine() noexcept {
+        return payout_engine_;
     }
 
     const ServerConfig& config() const noexcept {
@@ -272,6 +286,8 @@ private:
     GeoIpService geoip_;
     LedgerDb ledger_db_;
     std::shared_ptr<PresenceService> presence_;
+    MilestoneService milestone_service_;
+    PayoutEngine payout_engine_;
     Router router_;
 };
 

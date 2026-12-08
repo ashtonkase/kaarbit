@@ -15,6 +15,7 @@ import '../widgets/kaarbit_cinema_video_player.dart';
 import '../widgets/kaarbit_inline_audio_player.dart';
 import '../widgets/netflix_rails.dart';
 import '../widgets/pack_card.dart';
+import '../widgets/spotlight_billboard.dart';
 import 'live_stores_screen.dart';
 import 'pack_detail_screen.dart';
 import 'storefront_screen.dart';
@@ -167,6 +168,33 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ),
                     const SizedBox(height: 14),
                   ],
+
+                  // SPOTLIGHT CHARTS Billboard (pinned at top of Discover)
+                  SpotlightBillboard(
+                    appState: state,
+                    onInspectPack: (pack) => _openPackDetail(
+                      context,
+                      pack,
+                      'spotlight-pack-cover-${pack.packId}',
+                    ),
+                    onPlayPreview: (item) {
+                      final pack = PackItem(
+                        packId: item.packId,
+                        sellerId: item.artistId,
+                        storeId: item.artistId,
+                        storeName: item.artistName,
+                        title: item.title,
+                        artist: item.artistName,
+                        mediaType: item.mediaType,
+                        trailerPackId: item.trailerPackId,
+                        priceCents: item.priceCents,
+                        coverArtB64: item.coverArtB64,
+                        previewTrackRelPath: item.previewTrackRelPath,
+                        seederOnline: true,
+                      );
+                      state.playPack(pack, preview: true);
+                    },
+                  ),
 
                   // Paula Scher Poster-Inspired Asymmetric Hero Showcase
                   _EditorialHeroShowcase(

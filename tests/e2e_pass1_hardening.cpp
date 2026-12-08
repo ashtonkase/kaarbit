@@ -125,15 +125,20 @@ asio::awaitable<http::response<http::string_body>> send_http_request(
 
 asio::awaitable<pass1_test_detail::WsEventFrame> read_ws_event(
     websocket::stream<beast::tcp_stream>& ws) {
-    beast::flat_buffer buf;
-    auto [ec, n] = co_await ws.async_read(buf, asio::as_tuple(asio::use_awaitable));
-    (void)n;
-    require(!ec, "WS read failed while waiting for notification");
-    pass1_test_detail::WsEventFrame ev{};
-    const std::string raw = beast::buffers_to_string(buf.data());
-    const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, raw);
-    require(!parse_err, "Failed to parse WS event JSON: " + raw);
-    co_return ev;
+    for (;;) {
+        beast::flat_buffer buf;
+        auto [ec, n] = co_await ws.async_read(buf, asio::as_tuple(asio::use_awaitable));
+        (void)n;
+        require(!ec, "WS read failed while waiting for notification");
+        pass1_test_detail::WsEventFrame ev{};
+        const std::string raw = beast::buffers_to_string(buf.data());
+        const auto parse_err = glz::read<glz::opts{.error_on_unknown_keys = false}>(ev, raw);
+        require(!parse_err, "Failed to parse WS event JSON: " + raw);
+        if (ev.type == "milestone_unlocked" || ev.type == "spotlight_updated") {
+            continue;
+        }
+        co_return ev;
+    }
 }
 
 asio::awaitable<void> run_control_plane_pass1_checks(control_plane::ControlPlaneServer& server) {

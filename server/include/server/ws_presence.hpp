@@ -268,6 +268,24 @@ public:
         const std::string& currency,
         std::int64_t original_amount_minor);
 
+    std::size_t notify_milestone_unlocked(
+        const std::string& creator_id,
+        const std::string& milestone_id,
+        const std::string& milestone_key,
+        const std::string& headline,
+        const std::string& subtitle,
+        const std::string& metadata_json,
+        const std::string& unlocked_at_utc);
+
+    std::size_t notify_payout_event(
+        const std::string& creator_id,
+        const std::string& payout_id,
+        const std::string& status,
+        const std::string& reference,
+        const std::string& message);
+
+    std::size_t broadcast_spotlight_updated(const std::string& category);
+
 private:
     struct RelayKeyEntry {
         std::string seller_id;

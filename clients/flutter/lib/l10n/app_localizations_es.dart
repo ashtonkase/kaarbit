@@ -346,4 +346,47 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get sessionResetNotice =>
       'Sesión restablecida — inicia sesión de nuevo.';
+
+  @override
+  String get spotlightTitle => 'LISTAS SPOTLIGHT';
+
+  @override
+  String get spotlightUpdatedLive => 'EN VIVO';
+
+  @override
+  String get spotlightSongsTab => 'Canciones (Top 20)';
+
+  @override
+  String get spotlightMoviesTab => 'Películas (Top 10)';
+
+  @override
+  String get spotlightHostedBadge => 'KAARBIT HOSTED';
+
+  @override
+  String get spotlightEmpty =>
+      'Aún no hay entradas en Spotlight. Guarda en favoritos o reproduce avances.';
+
+  @override
+  String get spotlightRankMeterTitle => 'RANGO SPOTLIGHT Y HOSTING GRATIS';
+
+  @override
+  String get copySpotlightLink => 'Copiar enlace Spotlight';
+
+  @override
+  String get celebrationSaveCard => 'Guardar tarjeta (PNG)';
+
+  @override
+  String get celebrationDismiss => 'Continuar';
+
+  @override
+  String get payoutBankStatusVerified => 'VERIFICADA';
+
+  @override
+  String get payoutBankStatusNeedsUpdate => 'REQUIERE ACTUALIZACIÓN';
+
+  @override
+  String get payoutVerifyBankBtn => 'Verificar cuenta bancaria';
+
+  @override
+  String get payoutRequestBtn => 'Solicitar pago automático';
 }

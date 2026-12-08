@@ -735,6 +735,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Session reset — please sign in again.'**
   String get sessionResetNotice;
+
+  /// No description provided for @spotlightTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'SPOTLIGHT CHARTS'**
+  String get spotlightTitle;
+
+  /// No description provided for @spotlightUpdatedLive.
+  ///
+  /// In en, this message translates to:
+  /// **'UPDATED LIVE'**
+  String get spotlightUpdatedLive;
+
+  /// No description provided for @spotlightSongsTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Songs (Top 20)'**
+  String get spotlightSongsTab;
+
+  /// No description provided for @spotlightMoviesTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Movies (Top 10)'**
+  String get spotlightMoviesTab;
+
+  /// No description provided for @spotlightHostedBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'KAARBIT HOSTED'**
+  String get spotlightHostedBadge;
+
+  /// No description provided for @spotlightEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No Spotlight entries yet. Wishlist or preview drops to push tracks onto the charts.'**
+  String get spotlightEmpty;
+
+  /// No description provided for @spotlightRankMeterTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'SPOTLIGHT RANK & FREE HOSTING'**
+  String get spotlightRankMeterTitle;
+
+  /// No description provided for @copySpotlightLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Spotlight Link'**
+  String get copySpotlightLink;
+
+  /// No description provided for @celebrationSaveCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Share Card (PNG)'**
+  String get celebrationSaveCard;
+
+  /// No description provided for @celebrationDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get celebrationDismiss;
+
+  /// No description provided for @payoutBankStatusVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'VERIFIED'**
+  String get payoutBankStatusVerified;
+
+  /// No description provided for @payoutBankStatusNeedsUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'NEEDS UPDATE'**
+  String get payoutBankStatusNeedsUpdate;
+
+  /// No description provided for @payoutVerifyBankBtn.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify Bank Account'**
+  String get payoutVerifyBankBtn;
+
+  /// No description provided for @payoutRequestBtn.
+  ///
+  /// In en, this message translates to:
+  /// **'Request Autonomous Payout'**
+  String get payoutRequestBtn;
 }
 
 class _AppLocalizationsDelegate

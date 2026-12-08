@@ -574,7 +574,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
               ),
               const SizedBox(height: 14),
 
-              // Split View: Left Publish Form / Right Mounted Packs Table
+              // Split View: Left Publish Form / Right Spotlight Rank + Mounted Packs Table
               Expanded(
                 child: isWide
                     ? Row(
@@ -582,11 +582,24 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                         children: <Widget>[
                           Expanded(child: _buildMountForm(context, state)),
                           const SizedBox(width: 14),
-                          Expanded(child: _buildMountedPacksTable(context, state)),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                _buildSpotlightRankMeterCard(context, state, l10n),
+                                const SizedBox(height: 12),
+                                Expanded(
+                                  child: _buildMountedPacksTable(context, state),
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
                       )
                     : ListView(
                         children: <Widget>[
+                          _buildSpotlightRankMeterCard(context, state, l10n),
+                          const SizedBox(height: 14),
                           _buildMountForm(context, state, scrollable: false),
                           const SizedBox(height: 14),
                           _buildMountedPacksTable(
@@ -601,6 +614,128 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildSpotlightRankMeterCard(
+    BuildContext context,
+    AppState state,
+    AppLocalizations l10n,
+  ) {
+    final items = state.creatorSpotlightStatus.items;
+    final topTrack = items.isNotEmpty ? items.first : null;
+    final sharePackId = topTrack?.packId.isNotEmpty == true
+        ? topTrack!.packId
+        : (state.mountedPacks.isNotEmpty
+            ? state.mountedPacks.first.packId
+            : state.lastPublishedPackId);
+    final spotlightUrl = sharePackId.isNotEmpty
+        ? 'https://store.kaarbit.ng/?spotlight=1&pack=$sharePackId'
+        : 'https://store.kaarbit.ng/';
+
+    final String statusText;
+    if (topTrack == null) {
+      statusText = 'Publish a pack and share your link to unlock Free KAARBIT Hosting on Top Charts.';
+    } else if (topTrack.isCharting) {
+      statusText =
+          '"${topTrack.title}" is #${topTrack.currentRank.toString().padLeft(2, '0')} • Free KAARBIT Hosting Active';
+    } else {
+      statusText =
+          '"${topTrack.title}" needs ${topTrack.gapToTopN.toStringAsFixed(1)} more demand pts to enter Top ${topTrack.cap} & unlock Free KAARBIT Hosting';
+    }
+
+    return Container(
+      key: const Key('publish_spotlight_rank_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF161512),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: KaarbitTheme.border),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          SizedBox(
+            width: 520,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(
+                      l10n.spotlightRankMeterTitle,
+                      style: KaarbitTheme.editorialKicker(
+                        color: KaarbitTheme.textPrimary,
+                      ),
+                    ),
+                    if (topTrack?.isKaarbitHosted == true) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: KaarbitTheme.textPrimary,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          l10n.spotlightHostedBadge,
+                          style: const TextStyle(
+                            color: KaarbitTheme.textOnAccent,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  statusText,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: KaarbitTheme.textMuted,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: topTrack?.progressRatio ?? 0.0,
+                    minHeight: 6,
+                    backgroundColor: KaarbitTheme.card,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      topTrack?.isCharting == true
+                          ? KaarbitTheme.ownedGreen
+                          : KaarbitTheme.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          OutlinedButton.icon(
+            key: const Key('copy_spotlight_link_btn'),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: spotlightUrl));
+              setState(() {
+                _feedbackIsError = false;
+                _feedback = 'Copied Spotlight link: $spotlightUrl';
+              });
+            },
+            icon: const Icon(Icons.link_rounded, size: 16),
+            label: Text(l10n.copySpotlightLink),
+          ),
+        ],
+      ),
     );
   }
 

@@ -104,5 +104,19 @@
   "settingsLanguageLabel": "Idioma de exibição",
   "settingsPayWithPaystack": "Pagar com Paystack",
   "settingsSaveHandle": "Salvar nome",
-  "sessionResetNotice": "Sessão redefinida — entre novamente."
+  "sessionResetNotice": "Sessão redefinida — entre novamente.",
+  "spotlightTitle": "PARADAS SPOTLIGHT",
+  "spotlightUpdatedLive": "AO VIVO",
+  "spotlightSongsTab": "Músicas (Top 20)",
+  "spotlightMoviesTab": "Filmes (Top 10)",
+  "spotlightHostedBadge": "KAARBIT HOSTED",
+  "spotlightEmpty": "Nenhuma entrada no Spotlight ainda. Adicione aos favoritos ou reproduza prévias.",
+  "spotlightRankMeterTitle": "RANK SPOTLIGHT E HOSPEDAGEM GRÁTIS",
+  "copySpotlightLink": "Copiar link Spotlight",
+  "celebrationSaveCard": "Salvar cartão (PNG)",
+  "celebrationDismiss": "Continuar",
+  "payoutBankStatusVerified": "VERIFICADA",
+  "payoutBankStatusNeedsUpdate": "PRECISA ATUALIZAR",
+  "payoutVerifyBankBtn": "Verificar conta bancária",
+  "payoutRequestBtn": "Solicitar pagamento automático"
 }

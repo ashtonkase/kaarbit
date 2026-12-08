@@ -118,5 +118,19 @@
   "settingsLanguageLabel": "Display Language",
   "settingsPayWithPaystack": "Pay with Paystack",
   "settingsSaveHandle": "Save Handle",
-  "sessionResetNotice": "Session reset — please sign in again."
+  "sessionResetNotice": "Session reset — please sign in again.",
+  "spotlightTitle": "SPOTLIGHT CHARTS",
+  "spotlightUpdatedLive": "UPDATED LIVE",
+  "spotlightSongsTab": "Songs (Top 20)",
+  "spotlightMoviesTab": "Movies (Top 10)",
+  "spotlightHostedBadge": "KAARBIT HOSTED",
+  "spotlightEmpty": "No Spotlight entries yet. Wishlist or preview drops to push tracks onto the charts.",
+  "spotlightRankMeterTitle": "SPOTLIGHT RANK & FREE HOSTING",
+  "copySpotlightLink": "Copy Spotlight Link",
+  "celebrationSaveCard": "Save Share Card (PNG)",
+  "celebrationDismiss": "Continue",
+  "payoutBankStatusVerified": "VERIFIED",
+  "payoutBankStatusNeedsUpdate": "NEEDS UPDATE",
+  "payoutVerifyBankBtn": "Verify Bank Account",
+  "payoutRequestBtn": "Request Autonomous Payout"
 }

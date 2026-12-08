@@ -712,6 +712,171 @@
       .nav-controls { flex: 1 1 100%; order: 3; }
       .grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
     }
+
+    /* Spotlight Billboard (Pass 19) */
+    .spotlight-billboard {
+      margin: 18px 0 22px 0;
+      background: #161512;
+      border: 1px solid rgba(244, 238, 219, 0.16);
+      border-top: 3px solid #F4EEDB;
+      border-left: 4px solid #F4EEDB;
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    }
+
+    .spotlight-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .spotlight-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .spotlight-title {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 900;
+      letter-spacing: -0.6px;
+      color: #F4EEDB;
+      text-transform: uppercase;
+    }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(244, 238, 219, 0.10);
+      border: 1px solid rgba(244, 238, 219, 0.30);
+      color: #F4EEDB;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 1px;
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #34D399;
+      box-shadow: 0 0 8px #34D399;
+    }
+
+    .spotlight-rows {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 10px;
+    }
+
+    .spotlight-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #1B1A16;
+      border: 1px solid rgba(244, 238, 219, 0.10);
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .spotlight-row:hover {
+      border-color: rgba(244, 238, 219, 0.36);
+      background: #22201B;
+    }
+
+    .spotlight-rank {
+      font-size: 30px;
+      font-weight: 900;
+      line-height: 0.95;
+      letter-spacing: -1.4px;
+      color: #F4EEDB;
+      min-width: 38px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .spotlight-info {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .spotlight-item-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: #F4EEDB;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .spotlight-item-sub {
+      font-size: 12px;
+      color: #B8B2A2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+
+    .spotlight-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 5px;
+    }
+
+    .move-pill {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      color: #6EE7B7;
+      letter-spacing: 0.4px;
+    }
+
+    .hosted-pill {
+      font-size: 10px;
+      font-weight: 900;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #F4EEDB;
+      color: #0E1012;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+    }
+
+    .wishlist-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(244, 238, 219, 0.22);
+      background: #141619;
+      color: #F4EEDB;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .wishlist-btn.active {
+      background: #F4EEDB;
+      color: #0E1012;
+      border-color: #F4EEDB;
+    }
   </style>
 </head>
 <body>
@@ -751,6 +916,22 @@
         <p class="hero-sub">Discover verified music &amp; films, pay seamlessly in NGN via Paystack, and stream or pull lossless files in KAARBIT Desktop.</p>
       </div>
       <div id="apiOriginBadge" class="meta-count"></div>
+    </section>
+
+    <section id="spotlightBillboard" class="spotlight-billboard" aria-label="Spotlight Charts">
+      <div class="spotlight-head">
+        <div class="spotlight-title-wrap">
+          <h2 class="spotlight-title">SPOTLIGHT CHARTS</h2>
+          <span class="live-pill"><span class="live-dot"></span>UPDATED LIVE</span>
+        </div>
+        <div class="segmented" role="group" aria-label="Spotlight category">
+          <button class="seg-btn active" data-spotlight-cat="song" type="button">Songs (Top 20)</button>
+          <button class="seg-btn" data-spotlight-cat="movie" type="button">Movies (Top 10)</button>
+        </div>
+      </div>
+      <div id="spotlightRows" class="spotlight-rows">
+        <div class="meta-count">Loading live Spotlight Charts...</div>
+      </div>
     </section>
 
     <div class="discovery-bar">
@@ -846,6 +1027,8 @@
         session: loadSession(),
         pendingPurchaseItem: null,
         selectedItem: null,
+        spotlightCategory: 'song',
+        spotlightItems: [],
       };
 
       function loadSession() {
@@ -1623,7 +1806,112 @@
         document.body.removeChild(ta);
       }
 
+      async function fetchSpotlight() {
+        const container = document.getElementById('spotlightRows');
+        try {
+          const viewer = state.session ? `&user_id=${encodeURIComponent(state.session.accountId)}` : '';
+          const res = await fetch(apiUrl(`/spotlight?category=${encodeURIComponent(state.spotlightCategory)}${viewer}`));
+          if (!res.ok) throw new Error('Spotlight unavailable');
+          const data = await res.json();
+          state.spotlightItems = Array.isArray(data.items) ? data.items : [];
+          renderSpotlight();
+        } catch (_) {
+          if (container) {
+            container.innerHTML = '<div class="meta-count">No Spotlight entries yet. Wishlist or play previews to push tracks onto the charts.</div>';
+          }
+        }
+      }
+
+      function renderSpotlight() {
+        const container = document.getElementById('spotlightRows');
+        if (!container) return;
+        if (!state.spotlightItems.length) {
+          container.innerHTML = '<div class="meta-count">No Spotlight entries yet. Wishlist or purchase drops to launch the live Top Charts.</div>';
+          return;
+        }
+        container.innerHTML = state.spotlightItems.map((it) => {
+          const rankStr = String(it.rank || 0).padStart(2, '0');
+          const moveLabel = it.rank === 1
+            ? '#1'
+            : (it.is_new ? 'NEW' : (it.rank_delta > 0 ? `&#9650; +${it.rank_delta}` : ''));
+          const moveHtml = moveLabel ? `<span class="move-pill">${moveLabel}</span>` : '';
+          const hostedHtml = it.serving_mode === 'KAARBIT_HOSTED'
+            ? '<span class="hosted-pill">KAARBIT HOSTED</span>'
+            : '';
+          const activeClass = it.is_wishlisted ? ' active' : '';
+          return `
+            <div class="spotlight-row" data-spotlight-pack="${escapeHtml(it.pack_id)}">
+              <div class="spotlight-rank">${rankStr}</div>
+              <div class="spotlight-info">
+                <div class="spotlight-item-title">${escapeHtml(it.title || 'Untitled')}</div>
+                <div class="spotlight-item-sub">${escapeHtml(it.artist_name || 'Creator')} &bull; ${formatUsd(it.price_cents || 0)}</div>
+                <div class="spotlight-badges">${moveHtml}${hostedHtml}</div>
+              </div>
+              <button class="wishlist-btn${activeClass}" type="button"
+                data-wl-pack="${escapeHtml(it.pack_id)}"
+                data-wl-track="${Number(it.track_index || 0)}"
+                data-wl-type="${escapeHtml(it.category || 'song')}"
+                data-wl-active="${it.is_wishlisted ? '1' : '0'}">
+                &#9829; ${Number(it.wishlist_count || 0)}
+              </button>
+            </div>
+          `;
+        }).join('');
+      }
+
+      async function toggleSpotlightWishlist(packId, trackIndex, itemType, currentlyActive) {
+        if (!state.session) {
+          openAccountModal('Sign in to wishlist drops and boost Spotlight Charts.');
+          return;
+        }
+        try {
+          const method = currentlyActive ? 'DELETE' : 'POST';
+          await fetch(apiUrl('/wishlist'), {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              user_id: state.session.accountId,
+              item_type: itemType,
+              pack_id: packId,
+              track_index: trackIndex,
+            }),
+          });
+          await fetchSpotlight();
+        } catch (_) {}
+      }
+
       function bindEvents() {
+        document.querySelectorAll('[data-spotlight-cat]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            document.querySelectorAll('[data-spotlight-cat]').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            state.spotlightCategory = btn.getAttribute('data-spotlight-cat') || 'song';
+            fetchSpotlight();
+          });
+        });
+
+        const spotlightRows = document.getElementById('spotlightRows');
+        if (spotlightRows) {
+          spotlightRows.addEventListener('click', (e) => {
+            const wlBtn = e.target.closest('.wishlist-btn[data-wl-pack]');
+            if (wlBtn) {
+              e.stopPropagation();
+              toggleSpotlightWishlist(
+                wlBtn.getAttribute('data-wl-pack') || '',
+                Number(wlBtn.getAttribute('data-wl-track') || 0),
+                wlBtn.getAttribute('data-wl-type') || 'song',
+                wlBtn.getAttribute('data-wl-active') === '1'
+              );
+              return;
+            }
+            const row = e.target.closest('.spotlight-row[data-spotlight-pack]');
+            if (row) {
+              const pid = row.getAttribute('data-spotlight-pack');
+              const matched = state.items.find((it) => it && it.pack_id === pid);
+              if (matched) openDetailModal(matched);
+            }
+          });
+        }
         document.querySelectorAll('.seg-btn[data-media]').forEach((btn) => {
           btn.addEventListener('click', () => {
             document.querySelectorAll('.seg-btn[data-media]').forEach((b) => b.classList.remove('active'));
@@ -1743,7 +2031,7 @@
         renderAccountButton();
         bindEvents();
         await fetchPublicConfig();
-        await fetchDiscovery();
+        await Promise.all([fetchSpotlight(), fetchDiscovery()]);
 
         const params = new URLSearchParams(window.location.search);
         const sharedPackId = (params.get('pack') || '').trim();

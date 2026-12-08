@@ -5,6 +5,8 @@
 #include "server/crypto.hpp"
 #include "server/geoip.hpp"
 #include "server/ledger_db.hpp"
+#include "server/milestone_service.hpp"
+#include "server/payout_engine.hpp"
 #include "server/ws_presence.hpp"
 
 #include <boost/asio/awaitable.hpp>
@@ -232,6 +234,7 @@ struct BuyRequest {
     std::int64_t amount_cents{0};
     std::string fx_rate_ngn;
     std::string pack_title;
+    std::int32_t track_index{0};
 };
 
 struct BuyResponse {
@@ -545,6 +548,127 @@ struct AdminTelemetryResponse {
     std::vector<ActiveIpBanRecord> active_ip_bans;
 };
 
+// --- Pass 19 Payloads ---
+
+struct WishlistRequest {
+    std::string user_id;
+    std::string item_type{"song"};
+    std::string pack_id;
+    std::int32_t track_index{0};
+};
+
+struct WishlistResponse {
+    std::string status{"ok"};
+    bool wishlisted{false};
+    std::int64_t wishlist_count{0};
+    std::string pack_id;
+    std::int32_t track_index{0};
+};
+
+struct UserWishlistsResponse {
+    std::string user_id;
+    std::vector<WishlistItemRecord> items;
+};
+
+struct PreviewCompleteRequest {
+    std::string user_id;
+    std::string item_type{"song"};
+    std::string pack_id;
+    std::int32_t track_index{0};
+    std::int32_t duration_seconds{30};
+};
+
+struct SpotlightSignalResponse {
+    std::string status{"ok"};
+    bool recorded{false};
+    bool deduplicated{false};
+};
+
+struct SpotlightChartResponse {
+    std::string category{"song"};
+    std::int32_t cap{20};
+    std::vector<SpotlightChartItemRecord> items;
+};
+
+struct CreatorSpotlightStatusResponse {
+    std::string creator_id;
+    std::vector<CreatorSpotlightTrackStatus> items;
+};
+
+struct MilestoneApiItem {
+    std::string id;
+    std::string creator_id;
+    std::string milestone_key;
+    std::string headline;
+    std::string subtitle;
+    std::string metadata_json;
+    std::string unlocked_at_utc;
+};
+
+struct UncelebratedMilestonesResponse {
+    std::string creator_id;
+    std::vector<MilestoneApiItem> milestones;
+};
+
+struct CelebrateMilestoneResponse {
+    std::string status{"celebrated"};
+    std::string milestone_id;
+};
+
+struct VerifyBankAccountRequest {
+    std::string creator_id;
+    std::string bank_code;
+    std::string account_number;
+};
+
+struct VerifyBankAccountResponse {
+    std::string status{"ok"};
+    CreatorBankAccountRecord bank_account;
+};
+
+struct QueuePayoutRequest {
+    std::string creator_id;
+    std::int64_t amount_cents{0};
+    std::int64_t amount_kobo{0};
+    std::string currency{"NGN"};
+};
+
+struct QueuePayoutResponse {
+    std::string status{"ok"};
+    PayoutRecord payout;
+};
+
+struct PayoutsDashboardResponse {
+    std::string creator_id;
+    CreatorBankAccountRecord bank_account;
+    std::int64_t payable_cents{0};
+    std::int64_t payout_hold_cents{0};
+    std::vector<PayoutRecord> payouts;
+};
+
+struct PaystackApproveTransferRequest {
+    std::string reference;
+    std::int64_t amount{0};
+};
+
+struct PaystackApproveTransferResponse {
+    std::string status{"approved"};
+    std::string reference;
+};
+
+struct PaystackTransferWebhookData {
+    std::string reference;
+    std::string transfer_code;
+    std::string status;
+    std::string reason;
+    std::string gateway_response;
+};
+
+struct PaystackTransferWebhookRequest {
+    std::string event;
+    PaystackTransferWebhookData data{};
+};
+
 class Router {
 public:
     Router(
@@ -553,7 +677,9 @@ public:
         std::shared_ptr<PresenceService> presence,
         std::shared_ptr<BanCache> ban_cache,
         const GeoIpService& geoip,
-        std::chrono::steady_clock::time_point started_at);
+        std::chrono::steady_clock::time_point started_at,
+        MilestoneService* milestone_service = nullptr,
+        PayoutEngine* payout_engine = nullptr);
 
     boost::asio::awaitable<HttpResponse> dispatch(
         const HttpRequest& req,
@@ -626,12 +752,34 @@ private:
     boost::asio::awaitable<HttpResponse> handle_admin_resolve_report(const HttpRequest& req);
     boost::asio::awaitable<HttpResponse> handle_admin_telemetry(const HttpRequest& req);
 
+    // --- Pass 19 Handlers ---
+    boost::asio::awaitable<HttpResponse> handle_add_wishlist(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_remove_wishlist(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_list_wishlist(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_spotlight_preview_complete(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_spotlight(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_hosted_spotlight(
+        const HttpRequest& req,
+        std::string_view pack_id);
+    boost::asio::awaitable<HttpResponse> handle_creator_spotlight_status(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_uncelebrated_milestones(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_celebrate_milestone(
+        const HttpRequest& req,
+        std::string_view milestone_id);
+    boost::asio::awaitable<HttpResponse> handle_verify_bank_account(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_get_bank_account(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_queue_payout(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_list_payouts(const HttpRequest& req);
+    boost::asio::awaitable<HttpResponse> handle_paystack_approve_transfer(const HttpRequest& req);
+
     const ServerConfig& config_;
     LedgerDb& ledger_db_;
     std::shared_ptr<PresenceService> presence_;
     std::shared_ptr<BanCache> ban_cache_;
     const GeoIpService& geoip_;
     std::chrono::steady_clock::time_point started_at_;
+    MilestoneService* milestone_service_{nullptr};
+    PayoutEngine* payout_engine_{nullptr};
     std::string cors_origin_;
 };
 

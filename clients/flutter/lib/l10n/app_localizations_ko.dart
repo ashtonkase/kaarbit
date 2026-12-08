@@ -330,4 +330,46 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get sessionResetNotice => '세션이 초기화되었습니다 — 다시 로그인해 주세요.';
+
+  @override
+  String get spotlightTitle => 'SPOTLIGHT 차트';
+
+  @override
+  String get spotlightUpdatedLive => '실시간 업데이트';
+
+  @override
+  String get spotlightSongsTab => '노래 (Top 20)';
+
+  @override
+  String get spotlightMoviesTab => '영화 (Top 10)';
+
+  @override
+  String get spotlightHostedBadge => 'KAARBIT HOSTED';
+
+  @override
+  String get spotlightEmpty => '아직 Spotlight 항목이 없습니다. 위시리스트나 미리보기로 차트에 올려보세요.';
+
+  @override
+  String get spotlightRankMeterTitle => 'SPOTLIGHT 순위 및 무료 호스팅';
+
+  @override
+  String get copySpotlightLink => 'Spotlight 링크 복사';
+
+  @override
+  String get celebrationSaveCard => '공유 카드 저장 (PNG)';
+
+  @override
+  String get celebrationDismiss => '계속';
+
+  @override
+  String get payoutBankStatusVerified => '인증됨';
+
+  @override
+  String get payoutBankStatusNeedsUpdate => '업데이트 필요';
+
+  @override
+  String get payoutVerifyBankBtn => '은행 계좌 인증';
+
+  @override
+  String get payoutRequestBtn => '자동 정산 요청';
 }

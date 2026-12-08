@@ -422,13 +422,17 @@ Router::Router(
     std::shared_ptr<PresenceService> presence,
     std::shared_ptr<BanCache> ban_cache,
     const GeoIpService& geoip,
-    std::chrono::steady_clock::time_point started_at)
+    std::chrono::steady_clock::time_point started_at,
+    MilestoneService* milestone_service,
+    PayoutEngine* payout_engine)
     : config_(config),
       ledger_db_(ledger_db),
       presence_(std::move(presence)),
       ban_cache_(std::move(ban_cache)),
       geoip_(geoip),
-      started_at_(started_at) {
+      started_at_(started_at),
+      milestone_service_(milestone_service),
+      payout_engine_(payout_engine) {
     if (!config_.cors_origin.empty()) {
         cors_origin_ = config_.cors_origin;
     } else {
@@ -439,7 +443,7 @@ Router::Router(
 
 void Router::apply_cors_headers(HttpResponse& res) const {
     res.set(http::field::access_control_allow_origin, cors_origin_);
-    res.set(http::field::access_control_allow_methods, "GET, POST, PUT, OPTIONS");
+    res.set(http::field::access_control_allow_methods, "GET, POST, PUT, DELETE, OPTIONS");
     res.set(http::field::access_control_allow_headers, "Content-Type, Authorization, X-Admin-Key, X-User-Id");
     if (cors_origin_ != "*") {
         res.set(http::field::vary, "Origin");
@@ -476,7 +480,7 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
     };
 
     // Static zero-allocation std::string_view dispatch table.
-    static constexpr std::array<RouteEntry, 45> kRoutes = {{
+    static constexpr std::array<RouteEntry, 59> kRoutes = {{
         {http::verb::get, "/", &Router::handle_store_web_ui},
         {http::verb::get, "/store", &Router::handle_store_web_ui},
         {http::verb::get, "/store/", &Router::handle_store_web_ui},
@@ -489,6 +493,20 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
         {http::verb::post, "/stores/close", &Router::handle_store_close},
         {http::verb::post, "/webhook/paddle", &Router::handle_paddle_webhook},
         {http::verb::post, "/webhook/paystack", &Router::handle_paystack_webhook},
+        {http::verb::post, "/webhooks/paystack", &Router::handle_paystack_webhook},
+        {http::verb::post, "/internal/paystack/approve-transfer", &Router::handle_paystack_approve_transfer},
+        {http::verb::post, "/wishlist", &Router::handle_add_wishlist},
+        {http::verb::delete_, "/wishlist", &Router::handle_remove_wishlist},
+        {http::verb::get, "/wishlist", &Router::handle_list_wishlist},
+        {http::verb::post, "/spotlight/preview-complete", &Router::handle_spotlight_preview_complete},
+        {http::verb::post, "/spotlight/signal", &Router::handle_spotlight_preview_complete},
+        {http::verb::get, "/spotlight", &Router::handle_get_spotlight},
+        {http::verb::get, "/creator/spotlight-status", &Router::handle_creator_spotlight_status},
+        {http::verb::get, "/creator/milestones/uncelebrated", &Router::handle_get_uncelebrated_milestones},
+        {http::verb::post, "/payouts/bank-account", &Router::handle_verify_bank_account},
+        {http::verb::get, "/payouts/bank-account", &Router::handle_get_bank_account},
+        {http::verb::post, "/payouts/request", &Router::handle_queue_payout},
+        {http::verb::get, "/payouts", &Router::handle_list_payouts},
         {http::verb::get, "/checkout/paystack", &Router::handle_paystack_checkout},
         {http::verb::get, "/stores/online", &Router::handle_stores_online},
         {http::verb::get, "/stores/live", &Router::handle_stores_live},
@@ -666,6 +684,39 @@ asio::awaitable<HttpResponse> Router::dispatch_impl(
             if (!store_or_seller.empty() && action == "packs") {
                 if (method == http::verb::get) {
                     co_return co_await handle_store_packs(req, store_or_seller);
+                }
+                co_return make_error_response(
+                    http::status::method_not_allowed,
+                    req,
+                    "method_not_allowed",
+                    "HTTP method is not supported for this route");
+            }
+        }
+    }
+
+    if (path.starts_with("/spotlight/hosted/")) {
+        const std::string_view pack_id = path.substr(std::string_view("/spotlight/hosted/").size());
+        if (!pack_id.empty()) {
+            if (method == http::verb::get) {
+                co_return co_await handle_get_hosted_spotlight(req, pack_id);
+            }
+            co_return make_error_response(
+                http::status::method_not_allowed,
+                req,
+                "method_not_allowed",
+                "HTTP method is not supported for this route");
+        }
+    }
+
+    if (path.starts_with("/creator/milestones/")) {
+        const std::string_view rest = path.substr(std::string_view("/creator/milestones/").size());
+        const std::size_t slash = rest.find('/');
+        if (slash != std::string_view::npos) {
+            const std::string_view milestone_id = rest.substr(0, slash);
+            const std::string_view action = rest.substr(slash + 1U);
+            if (!milestone_id.empty() && action == "celebrate") {
+                if (method == http::verb::post) {
+                    co_return co_await handle_celebrate_milestone(req, milestone_id);
                 }
                 co_return make_error_response(
                     http::status::method_not_allowed,
@@ -992,13 +1043,36 @@ asio::awaitable<HttpResponse> Router::handle_paddle_webhook(const HttpRequest& r
 }
 
 asio::awaitable<HttpResponse> Router::handle_paystack_webhook(const HttpRequest& req) {
-    const std::string_view sig_header = find_header_value(req, "x-paystack-signature");
+    std::string_view sig_header = find_header_value(req, "Paystack-Signature");
+    if (sig_header.empty()) {
+        sig_header = find_header_value(req, "x-paystack-signature");
+    }
     if (!verify_paystack_signature(sig_header, config_.paystack_secret_key, req.body())) {
         co_return make_error_response(
             http::status::unauthorized,
             req,
             "invalid_signature",
-            "x-paystack-signature HMAC-SHA512 verification failed");
+            "Paystack-Signature HMAC-SHA512 verification failed");
+    }
+
+    // Enforce 300s replay window when a webhook timestamp header is provided.
+    std::string_view ts_header = find_header_value(req, "X-Paystack-Timestamp");
+    if (ts_header.empty()) {
+        ts_header = find_header_value(req, "X-Webhook-Timestamp");
+    }
+    if (!ts_header.empty()) {
+        const std::string_view ts_sv = trim_ascii(ts_header);
+        std::int64_t ts_val = 0;
+        const auto [ptr, ec] = std::from_chars(ts_sv.data(), ts_sv.data() + ts_sv.size(), ts_val);
+        const std::int64_t now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (ec != std::errc{} || ptr != ts_sv.data() + ts_sv.size() || std::abs(now_unix - ts_val) > 300LL) {
+            co_return make_error_response(
+                http::status::bad_request,
+                req,
+                "stale_webhook",
+                "Paystack webhook timestamp is outside the 300s replay window");
+        }
     }
 
     PaystackEventEnvelope envelope{};
@@ -1008,6 +1082,43 @@ asio::awaitable<HttpResponse> Router::handle_paystack_webhook(const HttpRequest&
             req,
             "invalid_json",
             "Malformed Paystack webhook JSON body");
+    }
+
+    if (envelope.event == "transfer.success" ||
+        envelope.event == "transfer.failed" ||
+        envelope.event == "transfer.reversed") {
+        PaystackTransferWebhookRequest tr{};
+        if (glz::read<glz::opts{.error_on_unknown_keys = false}>(tr, req.body()) ||
+            tr.data.reference.empty()) {
+            co_return make_error_response(
+                http::status::bad_request,
+                req,
+                "invalid_json",
+                "Malformed Paystack transfer webhook payload");
+        }
+        const std::string reason = !tr.data.gateway_response.empty()
+            ? tr.data.gateway_response
+            : tr.data.reason;
+        std::string status_label = "ignored";
+        if (payout_engine_ != nullptr) {
+            const auto tr_res = co_await payout_engine_->handle_transfer_webhook(
+                envelope.event,
+                tr.data.reference,
+                tr.data.transfer_code,
+                reason,
+                false);
+            if (tr_res.status != LedgerStatus::NotFound) {
+                status_label = "processed";
+            }
+        }
+        co_return make_json_response(
+            http::status::ok,
+            req,
+            PaystackWebhookResponse{
+                .status = status_label,
+                .event = envelope.event,
+                .reference = tr.data.reference,
+            });
     }
 
     if (envelope.event != "charge.success") {
@@ -2130,6 +2241,27 @@ asio::awaitable<HttpResponse> Router::handle_buy(const HttpRequest& req) {
                     pack_title,
                     result.receipt.amount_cents,
                     1);
+            }
+            {
+                const auto sig_res = co_await ledger_db_.record_spotlight_signal(
+                    "purchase",
+                    payload.buyer_id,
+                    payload.pack_id,
+                    std::max<std::int32_t>(0, payload.track_index),
+                    10);
+                (void)sig_res;
+                const auto recompute = co_await ledger_db_.recompute_spotlight_charts(
+                    config_.kaarbit_hosted_dir,
+                    config_.spotlight_top_songs,
+                    config_.spotlight_top_movies,
+                    config_.spotlight_grace_seconds);
+                if (milestone_service_ != nullptr) {
+                    (void)co_await milestone_service_->evaluate_after_purchase(payload.seller_id);
+                    (void)co_await milestone_service_->evaluate_after_spotlight_recompute(recompute);
+                }
+                if (presence_) {
+                    (void)presence_->broadcast_spotlight_updated("all");
+                }
             }
             co_return make_json_response(
                 http::status::ok,

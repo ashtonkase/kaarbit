@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/app_localizations.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/action_modals.dart';
@@ -20,13 +21,17 @@ class PayoutsScreen extends StatefulWidget {
 }
 
 class _PayoutsScreenState extends State<PayoutsScreen> {
+  final _bankCodeCtrl = TextEditingController(text: '058');
   final _bankAccountCtrl = TextEditingController();
   final _amountCtrl = TextEditingController();
+  bool _verifyingBank = false;
+  bool _requestingPayout = false;
   String? _feedback;
   bool _feedbackIsError = false;
 
   @override
   void dispose() {
+    _bankCodeCtrl.dispose();
     _bankAccountCtrl.dispose();
     _amountCtrl.dispose();
     super.dispose();
@@ -59,10 +64,55 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
     }
   }
 
-  void _submitPayoutRequest() {
+  Future<void> _verifyBankAccount() async {
+    final code = _bankCodeCtrl.text.trim();
+    final acct = _bankAccountCtrl.text.trim();
+    if (code.isEmpty || acct.isEmpty) {
+      setState(() {
+        _feedbackIsError = true;
+        _feedback = 'Enter both a bank code and NUBAN account number.';
+      });
+      return;
+    }
+    setState(() {
+      _verifyingBank = true;
+      _feedback = null;
+    });
+    try {
+      final saved = await widget.appState.verifyBankAccount(
+        bankCode: code,
+        accountNumber: acct,
+      );
+      if (!mounted) return;
+      setState(() {
+        _feedbackIsError = false;
+        _feedback =
+            'Bank account verified: ${saved.accountName} (${saved.recipientCode}).';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _feedbackIsError = true;
+        _feedback = e.toString();
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _verifyingBank = false);
+      }
+    }
+  }
+
+  Future<void> _submitPayoutRequest() async {
     final payableCents = widget.appState.walletBalance?.sellerPayableCents ?? 0;
     final reqUsd = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     final reqCents = (reqUsd * 100.0).round();
+    if (!widget.appState.bankAccount.isVerified) {
+      setState(() {
+        _feedbackIsError = true;
+        _feedback = 'Verify your bank account before requesting an autonomous payout.';
+      });
+      return;
+    }
     if (payableCents <= 0) {
       setState(() {
         _feedbackIsError = true;
@@ -78,25 +128,41 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
       });
       return;
     }
-    if (_bankAccountCtrl.text.trim().isEmpty) {
+    setState(() {
+      _requestingPayout = true;
+      _feedback = null;
+    });
+    try {
+      final rec = await widget.appState.requestAutonomousPayout(
+        amountCents: reqCents,
+      );
+      if (!mounted) return;
+      setState(() {
+        _feedbackIsError = false;
+        _feedback =
+            'Autonomous payout queued (${rec.reference}) for ${KaarbitTheme.formatUsdCents(reqCents)}.';
+      });
+    } catch (e) {
+      if (!mounted) return;
       setState(() {
         _feedbackIsError = true;
-        _feedback = 'Enter a payout destination / bank account reference.';
+        _feedback = e.toString();
       });
-      return;
+    } finally {
+      if (mounted) {
+        setState(() => _requestingPayout = false);
+      }
     }
-    setState(() {
-      _feedbackIsError = false;
-      _feedback =
-          'Payout settlement is processed via the Control Plane NRS ledger batch for ${KaarbitTheme.formatUsdCents(reqCents)} (destination recorded locally).';
-    });
   }
 
   @override
   Widget build(BuildContext context) {
     final state = widget.appState;
+    final l10n = AppLocalizations.of(context);
     final sales = state.sellerSales;
     final invoices = state.buyerInvoices;
+    final bank = state.bankAccount;
+    final payouts = state.autonomousPayouts;
     final payableCents = state.walletBalance?.sellerPayableCents ??
         sales.totalSellerPayableCents;
 
@@ -186,7 +252,7 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
         ),
         const SizedBox(height: 14),
 
-        // Creator Payout Request Panel
+        // Autonomous Bank Account Verification & Payout Request Panel
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -197,46 +263,121 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
-                  const Expanded(
-                    child: Text(
-                      'Creator Payable & Payout Request',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const Text(
+                        'Autonomous Paystack Payouts',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 10),
+                      Container(
+                        key: const Key('payout_bank_status_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: bank.isVerified
+                              ? KaarbitTheme.ownedGreen.withValues(alpha: 0.16)
+                              : (bank.needsUpdate
+                                  ? KaarbitTheme.dangerRed.withValues(alpha: 0.18)
+                                  : KaarbitTheme.card),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: bank.isVerified
+                                ? KaarbitTheme.ownedGreen
+                                : (bank.needsUpdate
+                                    ? KaarbitTheme.dangerRed
+                                    : KaarbitTheme.border),
+                          ),
+                        ),
+                        child: Text(
+                          bank.isVerified
+                              ? l10n.payoutBankStatusVerified
+                              : (bank.needsUpdate
+                                  ? l10n.payoutBankStatusNeedsUpdate
+                                  : 'UNCONFIGURED'),
+                          style: TextStyle(
+                            color: bank.isVerified
+                                ? KaarbitTheme.ownedGreen
+                                : (bank.needsUpdate
+                                    ? KaarbitTheme.dangerRed
+                                    : KaarbitTheme.textMuted),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   Text(
-                    KaarbitTheme.formatUsdCents(payableCents),
+                    'Payable: ${KaarbitTheme.formatUsdCents(payableCents)}'
+                    '${state.payoutHoldCents > 0 ? '  •  Hold: ${KaarbitTheme.formatUsdCents(state.payoutHoldCents)}' : ''}',
                     style: const TextStyle(
                       color: KaarbitTheme.ownedGreen,
-                      fontSize: 18,
+                      fontSize: 15,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              if (bank.accountName.isNotEmpty || bank.recipientCode.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 6),
+                Text(
+                  '${bank.accountName} • ${bank.accountNumber} (${bank.recipientCode})',
+                  style: const TextStyle(
+                    color: KaarbitTheme.textMuted,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
               Wrap(
                 spacing: 10,
                 runSpacing: 10,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
                   SizedBox(
-                    width: 260,
+                    width: 110,
                     child: TextField(
-                      controller: _bankAccountCtrl,
+                      key: const Key('payout_bank_code_field'),
+                      controller: _bankCodeCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Payout Destination / Bank Account',
-                        hintText: 'Bank / Paystack Recipient',
+                        labelText: 'Bank Code',
+                        hintText: '058',
                       ),
                     ),
                   ),
                   SizedBox(
-                    width: 150,
+                    width: 190,
                     child: TextField(
+                      key: const Key('payout_account_number_field'),
+                      controller: _bankAccountCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'NUBAN Account #',
+                        hintText: '0123456789',
+                      ),
+                    ),
+                  ),
+                  OutlinedButton(
+                    key: const Key('payout_verify_bank_btn'),
+                    onPressed: _verifyingBank ? null : _verifyBankAccount,
+                    child: Text(l10n.payoutVerifyBankBtn),
+                  ),
+                  SizedBox(
+                    width: 140,
+                    child: TextField(
+                      key: const Key('payout_amount_field'),
                       controller: _amountCtrl,
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
@@ -247,11 +388,73 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
                     ),
                   ),
                   ElevatedButton(
-                    onPressed: _submitPayoutRequest,
-                    child: const Text('Request Payout'),
+                    key: const Key('payout_request_btn'),
+                    onPressed: _requestingPayout ? null : _submitPayoutRequest,
+                    child: Text(l10n.payoutRequestBtn),
                   ),
                 ],
               ),
+              if (payouts.isNotEmpty) ...<Widget>[
+                const Divider(height: 22),
+                Text(
+                  'AUTONOMOUS PAYOUT QUEUE & HISTORY (${payouts.length})',
+                  style: const TextStyle(
+                    color: KaarbitTheme.textPrimary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    headingRowHeight: 34,
+                    dataRowMinHeight: 38,
+                    dataRowMaxHeight: 44,
+                    columns: const <DataColumn>[
+                      DataColumn(label: Text('Status')),
+                      DataColumn(label: Text('Reference')),
+                      DataColumn(label: Text('Amount')),
+                      DataColumn(label: Text('Attempts')),
+                      DataColumn(label: Text('Details')),
+                    ],
+                    rows: payouts.map((p) {
+                      final Color stColor = switch (p.status) {
+                        'PAID' => KaarbitTheme.ownedGreen,
+                        'FAILED' || 'REVERSED' => KaarbitTheme.dangerRed,
+                        'PENDING' || 'SUBMITTING' => KaarbitTheme.warningAmber,
+                        _ => KaarbitTheme.textPrimary,
+                      };
+                      return DataRow(
+                        cells: <DataCell>[
+                          DataCell(
+                            Text(
+                              p.status,
+                              style: TextStyle(
+                                color: stColor,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                          DataCell(Text(p.reference)),
+                          DataCell(
+                            Text(KaarbitTheme.formatUsdCents(p.amountCents)),
+                          ),
+                          DataCell(Text('${p.attempts}')),
+                          DataCell(
+                            Text(
+                              p.failureReason.isNotEmpty
+                                  ? p.failureReason
+                                  : p.updatedAtUtc,
+                            ),
+                          ),
+                        ],
+                      );
+                    }).toList(growable: false),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

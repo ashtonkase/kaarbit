@@ -394,6 +394,34 @@ if(WIN32)
     add_test(NAME e2e_pass18_preview_clip_and_watermark COMMAND e2e_pass18_preview_clip_and_watermark)
 endif()
 
+add_executable(e2e_pass19_spotlight_and_milestones
+    e2e_pass19_spotlight_and_milestones.cpp
+)
+
+target_link_libraries(e2e_pass19_spotlight_and_milestones
+    PRIVATE
+        server_core
+        PostgreSQL::PostgreSQL
+        glaze::glaze
+        project_options
+)
+
+add_test(NAME e2e_pass19_spotlight_and_milestones COMMAND e2e_pass19_spotlight_and_milestones)
+
+add_executable(e2e_pass19_autonomous_payouts
+    e2e_pass19_autonomous_payouts.cpp
+)
+
+target_link_libraries(e2e_pass19_autonomous_payouts
+    PRIVATE
+        server_core
+        PostgreSQL::PostgreSQL
+        glaze::glaze
+        project_options
+)
+
+add_test(NAME e2e_pass19_autonomous_payouts COMMAND e2e_pass19_autonomous_payouts)
+
 if(MSVC AND KAARBIT_ENABLE_ASAN)
     get_filename_component(_msvc_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     set_tests_properties(
@@ -409,6 +437,8 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
         e2e_pass6_web_storefront
         e2e_pass7b_series_and_notifications
         e2e_pass7c_library_ownership
+        e2e_pass19_spotlight_and_milestones
+        e2e_pass19_autonomous_payouts
         PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

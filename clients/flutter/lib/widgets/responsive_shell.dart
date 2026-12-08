@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import 'detail_drawer.dart';
 import 'kaarbit_motion.dart';
+import 'milestone_celebration_overlay.dart';
 import 'notice_banner.dart';
 import 'notifications_panel.dart';
 import 'player_bar.dart';
@@ -90,6 +91,7 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
             ],
           ),
           DetailInspectorDrawer(appState: state),
+          MilestoneCelebrationOverlay(appState: state),
         ],
       ),
     );
@@ -174,6 +176,7 @@ class _ResponsiveShellState extends State<ResponsiveShell> {
             ],
           ),
           DetailInspectorDrawer(appState: state),
+          MilestoneCelebrationOverlay(appState: state),
         ],
       ),
       bottomNavigationBar: NavigationBar(

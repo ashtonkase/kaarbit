@@ -9,9 +9,12 @@ import '../models/auth_session.dart';
 import '../models/drop_notification.dart';
 import '../models/ledger_models.dart';
 import '../models/library_item.dart';
+import '../models/milestone_models.dart';
 import '../models/network_notice.dart';
 import '../models/pack_item.dart';
+import '../models/payout_models.dart';
 import '../models/series_item.dart';
+import '../models/spotlight_models.dart';
 import '../models/wallet_balance.dart';
 
 class ApiException implements Exception {
@@ -1393,6 +1396,165 @@ class ApiClient {
     } catch (e) {
       throw ApiException('Network error: $e');
     }
+  }
+
+  Future<Map<String, dynamic>> _deleteJson(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await _http
+          .delete(
+            Uri.parse('$_baseUrl$path'),
+            headers: authHeaders,
+            body: jsonEncode(body),
+          )
+          .timeout(_timeout);
+      return _decodeResponse(res);
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException('Network error: $e');
+    }
+  }
+
+  // --- Pass 19: Spotlight Charts, Milestones & Autonomous Payouts ---
+
+  Future<SpotlightChartResponse> fetchSpotlight({
+    String category = 'song',
+  }) async {
+    final uid = currentUserId;
+    final uri = _buildUri('/spotlight', <String, dynamic>{
+      'category': category,
+      if (uid.isNotEmpty) 'user_id': uid,
+    });
+    final json = await _getJson(uri);
+    return SpotlightChartResponse.fromJson(json);
+  }
+
+  Future<CreatorSpotlightStatus> fetchCreatorSpotlightStatus() async {
+    final uid = _requireUserId();
+    final json = await _getJson(
+      _buildUri('/creator/spotlight-status', <String, dynamic>{
+        'creator_id': uid,
+      }),
+    );
+    return CreatorSpotlightStatus.fromJson(json);
+  }
+
+  Future<int> addWishlist({
+    required String packId,
+    required String itemType,
+    int trackIndex = 0,
+  }) async {
+    final uid = _requireUserId();
+    final json = await _postJson('/wishlist', <String, dynamic>{
+      'user_id': uid,
+      'item_type': itemType,
+      'pack_id': packId,
+      'track_index': trackIndex,
+    });
+    return (json['wishlist_count'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<int> removeWishlist({
+    required String packId,
+    int trackIndex = 0,
+  }) async {
+    final uid = _requireUserId();
+    final json = await _deleteJson('/wishlist', <String, dynamic>{
+      'user_id': uid,
+      'pack_id': packId,
+      'track_index': trackIndex,
+    });
+    return (json['wishlist_count'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<void> recordPreviewComplete({
+    required String packId,
+    required String itemType,
+    int trackIndex = 0,
+    int durationSeconds = 30,
+  }) async {
+    final uid = currentUserId;
+    if (uid.isEmpty || packId.isEmpty) return;
+    await _postJson('/spotlight/preview-complete', <String, dynamic>{
+      'user_id': uid,
+      'item_type': itemType,
+      'pack_id': packId,
+      'track_index': trackIndex,
+      'duration_seconds': durationSeconds,
+    });
+  }
+
+  Future<List<CreatorMilestone>> fetchUncelebratedMilestones() async {
+    final uid = _requireUserId();
+    final json = await _getJson(
+      _buildUri('/creator/milestones/uncelebrated', <String, dynamic>{
+        'creator_id': uid,
+      }),
+    );
+    final raw = json['milestones'];
+    if (raw is! List) return const <CreatorMilestone>[];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(CreatorMilestone.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<void> markMilestoneCelebrated(String milestoneId) async {
+    final uid = _requireUserId();
+    await _postJson(
+      '/creator/milestones/${Uri.encodeComponent(milestoneId)}/celebrate?creator_id=${Uri.encodeQueryComponent(uid)}',
+      <String, dynamic>{'creator_id': uid},
+    );
+  }
+
+  Future<CreatorBankAccount> verifyBankAccount({
+    required String bankCode,
+    required String accountNumber,
+  }) async {
+    final uid = _requireUserId();
+    final json = await _postJson('/payouts/bank-account', <String, dynamic>{
+      'creator_id': uid,
+      'bank_code': bankCode.trim(),
+      'account_number': accountNumber.trim(),
+    });
+    final acct = json['bank_account'];
+    return acct is Map<String, dynamic>
+        ? CreatorBankAccount.fromJson(acct)
+        : const CreatorBankAccount();
+  }
+
+  Future<PayoutsDashboardData> fetchPayoutsDashboard() async {
+    final uid = _requireUserId();
+    final json = await _getJson(
+      _buildUri('/payouts', <String, dynamic>{'creator_id': uid}),
+    );
+    return PayoutsDashboardData.fromJson(json);
+  }
+
+  Future<AutonomousPayoutRecord> requestAutonomousPayout({
+    required int amountCents,
+  }) async {
+    final uid = _requireUserId();
+    final json = await _postJson('/payouts/request', <String, dynamic>{
+      'creator_id': uid,
+      'amount_cents': amountCents,
+      'currency': 'NGN',
+    });
+    final payoutJson = json['payout'];
+    return payoutJson is Map<String, dynamic>
+        ? AutonomousPayoutRecord.fromJson(payoutJson)
+        : AutonomousPayoutRecord(
+            id: '',
+            creatorId: uid,
+            amountKobo: 0,
+            amountCents: amountCents,
+            currency: 'NGN',
+            reference: '',
+            status: 'QUEUED',
+          );
   }
 
   Map<String, dynamic> _decodeResponse(http.Response res) {

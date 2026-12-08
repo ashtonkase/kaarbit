@@ -6,12 +6,20 @@ find_package(PostgreSQL REQUIRED)
 find_package(unofficial-sodium CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
 find_package(maxminddb CONFIG REQUIRED)
+find_package(blake3 CONFIG REQUIRED)
 
 add_library(server_core STATIC
     src/router.cpp
+    src/router_pass19.cpp
     src/ws_presence.cpp
     src/redis_src.cpp
     src/ledger_db.cpp
+    src/spotlight_milestones_db.cpp
+    src/payouts_db.cpp
+    src/async_http_client.cpp
+    src/resend_client.cpp
+    src/milestone_service.cpp
+    src/payout_engine.cpp
     src/paddle_webhook.cpp
     src/geoip.cpp
     src/ban_cache.cpp
@@ -39,6 +47,7 @@ target_link_libraries(server_core
         PostgreSQL::PostgreSQL
         unofficial-sodium::sodium
         glaze::glaze
+        BLAKE3::blake3
     PRIVATE
         maxminddb::maxminddb
 )

@@ -11,12 +11,15 @@ import '../models/drop_notification.dart';
 import '../models/ledger_models.dart';
 import '../models/library_item.dart';
 import '../models/local_media_track.dart';
+import '../models/milestone_models.dart';
 import '../models/mounted_pack.dart';
 import '../models/network_notice.dart';
 import '../models/node_models.dart';
 import '../models/pack_item.dart';
+import '../models/payout_models.dart';
 import '../models/relay_models.dart';
 import '../models/series_item.dart';
+import '../models/spotlight_models.dart';
 import '../models/wallet_balance.dart';
 import '../services/api_client.dart';
 import '../services/local_media_scanner.dart';
@@ -211,6 +214,16 @@ class AppState extends ChangeNotifier {
   final Map<String, double> _packPlaybackProgress = <String, double>{};
   final List<String> _continuePlayingPackIds = <String>[];
 
+  // Pass 19: Spotlight, Milestones & Autonomous Payouts
+  String _spotlightCategory = 'song';
+  List<SpotlightChartItem> _spotlightItems = const <SpotlightChartItem>[];
+  CreatorSpotlightStatus _creatorSpotlightStatus = const CreatorSpotlightStatus();
+  final List<CreatorMilestone> _uncelebratedMilestones = <CreatorMilestone>[];
+  CreatorBankAccount _bankAccount = const CreatorBankAccount();
+  List<AutonomousPayoutRecord> _autonomousPayouts = const <AutonomousPayoutRecord>[];
+  int _payoutHoldCents = 0;
+  final Set<String> _reportedPreviewPackIds = <String>{};
+
   // Getters
   NavTab get currentTab => _currentTab;
   Locale get locale => _locale;
@@ -316,6 +329,18 @@ class AppState extends ChangeNotifier {
   double progressForPack(String packId) =>
       _packPlaybackProgress[packId] ?? 0.0;
 
+  // Pass 19 Getters
+  String get spotlightCategory => _spotlightCategory;
+  List<SpotlightChartItem> get spotlightItems => _spotlightItems;
+  CreatorSpotlightStatus get creatorSpotlightStatus => _creatorSpotlightStatus;
+  List<CreatorMilestone> get uncelebratedMilestones =>
+      List<CreatorMilestone>.unmodifiable(_uncelebratedMilestones);
+  CreatorMilestone? get activeCelebrationMilestone =>
+      _uncelebratedMilestones.isEmpty ? null : _uncelebratedMilestones.first;
+  CreatorBankAccount get bankAccount => _bankAccount;
+  List<AutonomousPayoutRecord> get autonomousPayouts => _autonomousPayouts;
+  int get payoutHoldCents => _payoutHoldCents;
+
   void setActiveStorefrontId(String id) {
     _activeStorefrontId = id.trim();
   }
@@ -408,6 +433,9 @@ class AppState extends ChangeNotifier {
       rescanRelayCache();
     }
     await refreshAll(syncLocalNode: resolvePlatformDirs || localNode.isConnected);
+    if (api.isAuthenticated) {
+      unawaited(refreshUncelebratedMilestones(silent: true));
+    }
     if (api.isAuthenticated && !localNode.isConnected && resolvePlatformDirs) {
       unawaited(
         presence.ensureConnected(
@@ -529,10 +557,12 @@ class AppState extends ChangeNotifier {
       case NavTab.publishPack:
         refreshSeries(silent: true);
         refreshAccount(silent: true);
+        refreshCreatorSpotlightStatus(silent: true);
         break;
       case NavTab.payouts:
         refreshSalesAndInvoices(silent: true);
         refreshAccount(silent: true);
+        refreshPayoutsDashboard(silent: true);
         break;
       case NavTab.relay:
         rescanRelayCache();
@@ -765,6 +795,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     try {
+      unawaited(refreshSpotlight(silent: true));
       final onlineStores = await api.fetchLiveStores();
       final result = await api.fetchDiscovery(
         shelf: _discoveryShelf.apiValue,
@@ -2712,6 +2743,18 @@ class AppState extends ChangeNotifier {
       refreshLibrary(silent: true);
     } else if (type == 'admin_message') {
       refreshNotices(silent: true);
+    } else if (type == 'milestone_unlocked') {
+      final m = CreatorMilestone.fromJson(ev);
+      if (m.id.isNotEmpty &&
+          !_uncelebratedMilestones.any((existing) => existing.id == m.id)) {
+        _uncelebratedMilestones.add(m);
+        notifyListeners();
+      }
+    } else if (type == 'spotlight_updated') {
+      refreshSpotlight(silent: true);
+    } else if (type == 'payout_updated') {
+      refreshPayoutsDashboard(silent: true);
+      refreshAccount(silent: true);
     }
   }
 
@@ -2731,6 +2774,165 @@ class AppState extends ChangeNotifier {
     } else {
       _packPlaybackProgress.putIfAbsent(cur.packId, () => 0.12);
     }
+    if (cur.isPreview && api.isAuthenticated) {
+      final targetId = cur.sourcePackId.isNotEmpty ? cur.sourcePackId : cur.packId;
+      final reqSecs = cur.isVideo ? 120 : 30;
+      if (playback.position.inSeconds >= reqSecs &&
+          _reportedPreviewPackIds.add(targetId)) {
+        unawaited(
+          api
+              .recordPreviewComplete(
+                packId: targetId,
+                itemType: cur.isVideo ? 'movie' : 'song',
+                durationSeconds: playback.position.inSeconds,
+              )
+              .catchError((_) {}),
+        );
+      }
+    }
+  }
+
+  // --- Pass 19: Spotlight, Milestones & Autonomous Payouts ---
+
+  Future<void> setSpotlightCategory(String category) async {
+    final norm = category == 'movie' ? 'movie' : 'song';
+    if (_spotlightCategory == norm) return;
+    _spotlightCategory = norm;
+    notifyListeners();
+    await refreshSpotlight();
+  }
+
+  Future<void> refreshSpotlight({bool silent = false}) async {
+    try {
+      final res = await api.fetchSpotlight(category: _spotlightCategory);
+      _spotlightItems = res.items;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    } catch (_) {
+      if (!silent && !_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> refreshCreatorSpotlightStatus({bool silent = false}) async {
+    if (!api.isAuthenticated) return;
+    try {
+      _creatorSpotlightStatus = await api.fetchCreatorSpotlightStatus();
+      if (!_disposed) {
+        notifyListeners();
+      }
+    } catch (_) {
+      if (!silent && !_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> toggleWishlist(SpotlightChartItem item) async {
+    if (!api.isAuthenticated) return;
+    final nextWishlisted = !item.isWishlisted;
+    final nextCount = nextWishlisted
+        ? item.wishlistCount + 1
+        : (item.wishlistCount > 0 ? item.wishlistCount - 1 : 0);
+    _spotlightItems = _spotlightItems
+        .map(
+          (it) => it.compositeKey == item.compositeKey
+              ? it.copyWith(
+                  isWishlisted: nextWishlisted,
+                  wishlistCount: nextCount,
+                )
+              : it,
+        )
+        .toList(growable: false);
+    notifyListeners();
+
+    try {
+      if (nextWishlisted) {
+        await api.addWishlist(
+          packId: item.packId,
+          itemType: item.category,
+          trackIndex: item.trackIndex,
+        );
+      } else {
+        await api.removeWishlist(
+          packId: item.packId,
+          trackIndex: item.trackIndex,
+        );
+      }
+      await refreshSpotlight(silent: true);
+    } catch (_) {
+      await refreshSpotlight(silent: true);
+    }
+  }
+
+  Future<void> refreshUncelebratedMilestones({bool silent = false}) async {
+    if (!api.isAuthenticated) return;
+    try {
+      final items = await api.fetchUncelebratedMilestones();
+      for (final m in items) {
+        if (m.id.isNotEmpty &&
+            !_uncelebratedMilestones.any((existing) => existing.id == m.id)) {
+          _uncelebratedMilestones.add(m);
+        }
+      }
+      if (!_disposed && (_uncelebratedMilestones.isNotEmpty || !silent)) {
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> celebrateActiveMilestone() async {
+    final active = activeCelebrationMilestone;
+    if (active == null) return;
+    _uncelebratedMilestones.removeWhere((m) => m.id == active.id);
+    notifyListeners();
+    try {
+      if (active.id.isNotEmpty) {
+        await api.markMilestoneCelebrated(active.id);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> refreshPayoutsDashboard({bool silent = false}) async {
+    if (!api.isAuthenticated) return;
+    try {
+      final data = await api.fetchPayoutsDashboard();
+      _bankAccount = data.bankAccount;
+      _autonomousPayouts = data.payouts;
+      _payoutHoldCents = data.payoutHoldCents;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    } catch (_) {
+      if (!silent && !_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<CreatorBankAccount> verifyBankAccount({
+    required String bankCode,
+    required String accountNumber,
+  }) async {
+    final acct = await api.verifyBankAccount(
+      bankCode: bankCode,
+      accountNumber: accountNumber,
+    );
+    _bankAccount = acct;
+    notifyListeners();
+    return acct;
+  }
+
+  Future<AutonomousPayoutRecord> requestAutonomousPayout({
+    required int amountCents,
+  }) async {
+    final rec = await api.requestAutonomousPayout(amountCents: amountCents);
+    await refreshPayoutsDashboard(silent: true);
+    await refreshAccount(silent: true);
+    notifyListeners();
+    return rec;
   }
 
   @override
