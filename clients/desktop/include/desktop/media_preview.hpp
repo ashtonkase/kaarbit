@@ -7,7 +7,8 @@
 namespace desktop {
 
 inline constexpr double kMaxMusicPreviewSeconds = 30.0;
-inline constexpr double kMaxMovieTrailerSeconds = 60.0;
+inline constexpr double kMaxVideoPreviewSeconds = 120.0;
+inline constexpr double kMaxMovieTrailerSeconds = kMaxVideoPreviewSeconds;
 
 bool probe_media_duration_seconds(
     const std::filesystem::path& input_path,
@@ -26,7 +27,21 @@ bool trim_movie_trailer_60s(
     const std::filesystem::path& output_trailer_path,
     bool& out_was_trimmed,
     std::string& out_error,
-    double max_seconds = kMaxMovieTrailerSeconds,
+    double max_seconds = kMaxVideoPreviewSeconds,
     const std::atomic<bool>* cancel_flag = nullptr);
+
+bool clip_video_preview_120s(
+    const std::filesystem::path& source_video_path,
+    const std::filesystem::path& output_preview_path,
+    bool& out_was_trimmed,
+    std::string& out_error,
+    double max_seconds = kMaxVideoPreviewSeconds,
+    const std::atomic<bool>* cancel_flag = nullptr);
+
+bool verify_media_watermark_with_ffmpeg(
+    const std::filesystem::path& media_path,
+    std::string& out_receipt_id_uuid,
+    std::string& out_method,
+    std::string& out_error);
 
 } // namespace desktop

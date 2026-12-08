@@ -319,7 +319,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
         setState(() {
           _feedbackIsError = false;
           _feedback = mountedPack.isMovie
-              ? 'Movie + 60s-capped Trailer mounted & published.'
+              ? 'Movie + 120s-capped Preview mounted & published.'
               : 'Music pack + 30s preview mounted & published.';
           _packIdCtrl.text = ApiClient.generateUuidV4();
           _scannedFiles = const <PackMediaFile>[];
@@ -839,7 +839,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
         // Trailer (for MOVIE) or Preview Track (for multi-track MUSIC)
         if (isMovie) ...<Widget>[
           const Text(
-            'Mandatory Trailer Video (.mp4/.mov/.mkv/.webm, auto-capped to 60s)',
+            'Mandatory Preview / Trailer Video (.mp4/.mov/.mkv/.webm/.m4v, auto-capped to 120s max)',
             style: TextStyle(color: KaarbitTheme.warningAmber, fontSize: 12),
           ),
           const SizedBox(height: 4),

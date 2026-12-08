@@ -393,15 +393,15 @@ bool unpack_bundle_to_dir(
             }
         }
 
-        const bool need_relay_wav_wm =
-            !watermark_receipt_id_if_relay.empty() && lowercase_ext(final_path) == ".wav";
+        const bool need_relay_media_wm =
+            !watermark_receipt_id_if_relay.empty() && is_supported_watermark_media_extension(final_path);
 
-        if (need_relay_wav_wm) {
-            const auto tmp_plain = std::filesystem::path(final_path.string() + ".tmp_plain.wav");
+        if (need_relay_media_wm) {
+            const auto tmp_plain = std::filesystem::path(final_path.string() + ".tmp_plain" + lowercase_ext(final_path));
             {
                 std::ofstream ofs(tmp_plain, std::ios::binary | std::ios::trunc);
                 if (!ofs) {
-                    out_error = "Failed to open temp WAV for relay extraction: " + tmp_plain.string();
+                    out_error = "Failed to open temp media for relay extraction: " + tmp_plain.string();
                     return false;
                 }
                 if (!copy_stream_exact(ifs, ofs, entry.size_bytes, io_buf, out_error)) {
@@ -410,7 +410,7 @@ bool unpack_bundle_to_dir(
                 }
             }
             std::string wm_err;
-            if (!embed_wav_watermark(tmp_plain, final_path, watermark_receipt_id_if_relay, wm_err)) {
+            if (!embed_media_watermark(tmp_plain, final_path, watermark_receipt_id_if_relay, wm_err)) {
                 std::filesystem::remove(tmp_plain, ec);
                 out_error = "Relay local watermark embedding failed for " + entry.relative_path + ": " + wm_err;
                 return false;

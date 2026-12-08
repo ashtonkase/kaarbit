@@ -103,9 +103,9 @@ std::string lowercase_ext(const std::filesystem::path& p) {
 }
 
 bool is_supported_media_file(const std::filesystem::path& p) {
-    static constexpr std::array<std::string_view, 14> kSupported = {
+    static constexpr std::array<std::string_view, 15> kSupported = {
         ".wav", ".flac", ".mp3", ".ogg", ".aac", ".m4a",
-        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm", ".avi",
+        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
     };
     const std::string ext = lowercase_ext(p);
     for (const auto candidate : kSupported) {
@@ -1381,26 +1381,36 @@ bool DesktopController::seller_mount_pack_internal(
 
     std::string effective_preview_track_rel_path;
     // Generate / cap preview asset BEFORE publishing & mounting:
-    // - MOVIE: cap trailer to <= 60s via libavformat stream-copy (+faststart)
-    // - MUSIC: generate <= 30s preview from creator-selected track (or Track 1)
+    // - MOVIE: hard-cap video preview to <= 120s via libavformat stream-copy (+faststart)
+    // - MUSIC: generate <= 30s audio preview (or <= 120s if a video file is chosen)
     if (media_type == "MOVIE") {
-        report_stage("Validating & capping 60s video trailer...");
+        report_stage("Validating & clipping 120s max video preview...");
         std::string tr_ext = lowercase_ext(req.trailer_file_path);
         if (tr_ext.empty()) {
             tr_ext = ".mp4";
         }
         preview_file_path = seller_previews_dir / (trailer_pack_id + tr_ext);
-        if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
+        bool needs_clip = publish_to_server || !std::filesystem::exists(preview_file_path, ec);
+        if (!needs_clip) {
+            double existing_dur = 0.0;
+            std::string dur_err;
+            if (!probe_media_duration_seconds(preview_file_path, existing_dur, dur_err) ||
+                existing_dur <= 0.0 ||
+                existing_dur > kMaxVideoPreviewSeconds + 1.0) {
+                needs_clip = true;
+            }
+        }
+        if (needs_clip) {
             bool was_trimmed = false;
             std::string trim_err;
-            if (!trim_movie_trailer_60s(
+            if (!clip_video_preview_120s(
                     req.trailer_file_path,
                     preview_file_path,
                     was_trimmed,
                     trim_err,
-                    kMaxMovieTrailerSeconds,
+                    kMaxVideoPreviewSeconds,
                     cancel_flag)) {
-                out_error = "Failed to cap movie trailer to 60s: " + trim_err;
+                out_error = "Failed to cap video preview to 120s: " + trim_err;
                 return false;
             }
         }
@@ -1424,24 +1434,42 @@ bool DesktopController::seller_mount_pack_internal(
         }
         if (!src_audio.empty() && std::filesystem::exists(src_audio, ec)) {
             const std::string src_ext = lowercase_ext(src_audio);
-            const std::string prev_ext = (src_ext == ".wav" || src_ext == ".mp3" || src_ext == ".flac" ||
-                                          src_ext == ".ogg" || src_ext == ".aac" || src_ext == ".m4a")
-                ? src_ext
-                : std::string(".wav");
-            preview_file_path = seller_previews_dir / (trailer_pack_id + prev_ext);
-            if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
-                std::string prev_err;
-                if (!generate_music_preview_30s(
-                        src_audio,
-                        preview_file_path,
-                        prev_err,
-                        kMaxMusicPreviewSeconds,
-                        cancel_flag)) {
-                    if (check_cancelled()) {
-                        return false;
+            if (is_video_extension(src_audio)) {
+                preview_file_path = seller_previews_dir / (trailer_pack_id + src_ext);
+                bool needs_clip = publish_to_server || !std::filesystem::exists(preview_file_path, ec);
+                if (!needs_clip) {
+                    double existing_dur = 0.0;
+                    std::string dur_err;
+                    if (!probe_media_duration_seconds(preview_file_path, existing_dur, dur_err) ||
+                        existing_dur <= 0.0 ||
+                        existing_dur > kMaxVideoPreviewSeconds + 1.0) {
+                        needs_clip = true;
                     }
-                    // Fallback to .wav slice if stream-copy failed on non-wav container
-                    preview_file_path = seller_previews_dir / (trailer_pack_id + ".wav");
+                }
+                if (needs_clip) {
+                    bool was_trimmed = false;
+                    std::string trim_err;
+                    if (!clip_video_preview_120s(
+                            src_audio,
+                            preview_file_path,
+                            was_trimmed,
+                            trim_err,
+                            kMaxVideoPreviewSeconds,
+                            cancel_flag)) {
+                        if (check_cancelled()) {
+                            return false;
+                        }
+                        preview_file_path.clear();
+                    }
+                }
+            } else {
+                const std::string prev_ext = (src_ext == ".wav" || src_ext == ".mp3" || src_ext == ".flac" ||
+                                              src_ext == ".ogg" || src_ext == ".aac" || src_ext == ".m4a")
+                    ? src_ext
+                    : std::string(".wav");
+                preview_file_path = seller_previews_dir / (trailer_pack_id + prev_ext);
+                if (publish_to_server || !std::filesystem::exists(preview_file_path, ec)) {
+                    std::string prev_err;
                     if (!generate_music_preview_30s(
                             src_audio,
                             preview_file_path,
@@ -1451,7 +1479,19 @@ bool DesktopController::seller_mount_pack_internal(
                         if (check_cancelled()) {
                             return false;
                         }
-                        preview_file_path.clear();
+                        // Fallback to .wav slice if stream-copy failed on non-wav container
+                        preview_file_path = seller_previews_dir / (trailer_pack_id + ".wav");
+                        if (!generate_music_preview_30s(
+                                src_audio,
+                                preview_file_path,
+                                prev_err,
+                                kMaxMusicPreviewSeconds,
+                                cancel_flag)) {
+                            if (check_cancelled()) {
+                                return false;
+                            }
+                            preview_file_path.clear();
+                        }
                     }
                 }
             }
@@ -1812,13 +1852,13 @@ bool DesktopController::seller_update_pack(
             new_preview_path = seller_previews_dir / (new_trailer_id + tr_ext);
             bool was_trimmed = false;
             std::string trim_err;
-            if (!trim_movie_trailer_60s(
+            if (!clip_video_preview_120s(
                     updated.trailer_file_path,
                     new_preview_path,
                     was_trimmed,
                     trim_err,
-                    kMaxMovieTrailerSeconds)) {
-                out_error = "Failed to cap updated movie trailer: " + trim_err;
+                    kMaxVideoPreviewSeconds)) {
+                out_error = "Failed to cap updated video preview to 120s: " + trim_err;
                 return false;
             }
         } else {
@@ -3365,15 +3405,28 @@ void DesktopController::on_core_progress(
     }
     self->pull_progress_.chunks_done = chunks_done;
     self->pull_progress_.chunks_total = chunks_total;
+    constexpr std::uint64_t kChunkBytes = 64ULL * 1024ULL;
+    self->pull_progress_.downloaded_bytes = static_cast<std::uint64_t>(chunks_done) * kChunkBytes;
+    self->pull_progress_.total_bytes = static_cast<std::uint64_t>(chunks_total) * kChunkBytes;
+    if (chunks_total > 0U) {
+        self->pull_progress_.percent = std::clamp(
+            (static_cast<double>(chunks_done) * 100.0) / static_cast<double>(chunks_total),
+            0.0,
+            100.0);
+    } else {
+        self->pull_progress_.percent = 0.0;
+    }
     if (self->pull_started_at_.time_since_epoch().count() > 0) {
         const auto elapsed = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - self->pull_started_at_).count();
-        if (elapsed >= 0.05) {
+        if (elapsed >= 0.02) {
             self->pull_progress_.speed_kbps = (static_cast<double>(chunks_done) * 64.0) / elapsed;
+            self->pull_progress_.speed_mbps = self->pull_progress_.speed_kbps / 1024.0;
         }
     }
     self->pull_progress_.status_message =
-        "Pulling chunk " + std::to_string(chunks_done) + "/" + std::to_string(chunks_total);
+        "Downloading " + std::to_string(static_cast<int>(std::round(self->pull_progress_.percent))) +
+        "% (" + std::to_string(chunks_done) + "/" + std::to_string(chunks_total) + " chunks)";
 }
 
 void DesktopController::on_core_status(int status_code, const char* message, void* user_data) {
@@ -3385,7 +3438,20 @@ void DesktopController::on_core_status(int status_code, const char* message, voi
     self->pull_progress_.status_code = status_code;
     if (status_code == 0 && message) {
         self->pull_progress_.final_path = message;
-        self->pull_progress_.status_message = "Completed: " + std::filesystem::path(message).filename().string();
+        self->pull_progress_.percent = 100.0;
+        if (self->pull_progress_.chunks_total > 0U) {
+            self->pull_progress_.chunks_done = self->pull_progress_.chunks_total;
+        }
+        std::error_code sz_ec;
+        const std::filesystem::path fin_p(message);
+        if (std::filesystem::is_regular_file(fin_p, sz_ec)) {
+            const auto fsz = std::filesystem::file_size(fin_p, sz_ec);
+            if (!sz_ec && fsz > 0ULL) {
+                self->pull_progress_.downloaded_bytes = fsz;
+                self->pull_progress_.total_bytes = fsz;
+            }
+        }
+        self->pull_progress_.status_message = "Completed: " + fin_p.filename().string();
     } else if (message) {
         self->pull_progress_.status_message = message;
     }
@@ -4158,27 +4224,57 @@ RelayStats DesktopController::relay_stats() const {
     return relay_stats_;
 }
 
-WatermarkCheckResult DesktopController::verify_watermark(const std::filesystem::path& wav_path) const {
+WatermarkCheckResult DesktopController::verify_watermark(const std::filesystem::path& media_path) const {
     WatermarkCheckResult out{};
     out.checked = true;
-    out.file_path = wav_path.string();
+    out.file_path = media_path.string();
 
-    if (wav_path.empty()) {
+    if (media_path.empty()) {
         out.verified = false;
-        out.detail = "No WAV file selected";
+        out.detail = "No media file selected";
         return out;
     }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(media_path, ec) || !std::filesystem::is_regular_file(media_path, ec)) {
+        out.verified = false;
+        out.detail = "Media file does not exist";
+        return out;
+    }
+
+    const std::string ext = lowercase_ext(media_path);
+    const bool is_video = is_video_extension(media_path);
 
     char receipt_buf[64]{};
     const int rc = core_verify_watermark(out.file_path.c_str(), receipt_buf, sizeof(receipt_buf));
     if (rc == 0) {
         out.verified = true;
         out.receipt_id = receipt_buf;
-        out.detail = "Verified 128-bit ReceiptID watermark";
-    } else {
-        out.verified = false;
-        out.detail = "Unverified / No Watermark";
+        if (ext == ".wav") {
+            out.detail = "Verified 128-bit ReceiptID watermark (Audio PCM DSP)";
+        } else if (is_video) {
+            out.detail = "Verified 128-bit ReceiptID watermark (Video Container Fingerprint)";
+        } else {
+            out.detail = "Verified 128-bit ReceiptID watermark (Audio Provenance Fingerprint)";
+        }
+        return out;
     }
+
+    // Fallback: inspect container/stream metadata & decoded audio track PCM via FFmpeg.
+    std::string ff_receipt;
+    std::string ff_method;
+    std::string ff_err;
+    if (verify_media_watermark_with_ffmpeg(media_path, ff_receipt, ff_method, ff_err)) {
+        out.verified = true;
+        out.receipt_id = ff_receipt;
+        out.detail = "Verified 128-bit ReceiptID watermark (" + ff_method + ")";
+        return out;
+    }
+
+    out.verified = false;
+    out.detail = is_supported_media_file(media_path)
+        ? "Unverified / No Watermark found in media file"
+        : ("Unsupported or unverified media file (" + ext + ")");
     return out;
 }
 

@@ -316,7 +316,7 @@ class DetailInspectorDrawer extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: () => appState.playPack(pk, preview: true),
               icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-              label: Text(pk.isVideo ? 'Watch Trailer (60s)' : 'Preview (30s)'),
+              label: Text(pk.isVideo ? 'Watch Preview (2m)' : 'Preview (30s)'),
             ),
           ],
         ],
@@ -429,7 +429,7 @@ class DetailInspectorDrawer extends StatelessWidget {
                       TextButton(
                         onPressed: () => appState.playPack(pk, preview: true),
                         child: Text(
-                          pk.isVideo ? '60s' : '30s',
+                          pk.isVideo ? '2m' : '30s',
                           style: const TextStyle(fontSize: 12),
                         ),
                       )

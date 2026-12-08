@@ -301,7 +301,7 @@ bool decode_image_file_to_rgba(
 
 bool is_video_extension(const std::filesystem::path& p) {
     const std::string ext = lowercase_ext(p);
-    return ext == ".mp4" || ext == ".mov" || ext == ".mkv" || ext == ".webm" || ext == ".avi";
+    return ext == ".mp4" || ext == ".mov" || ext == ".mkv" || ext == ".webm" || ext == ".avi" || ext == ".m4v";
 }
 
 bool is_audio_extension(const std::filesystem::path& p) {

@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/relay_models.dart';
+import 'subtitle_loader.dart';
 
 enum PlaybackRepeatMode {
   off,
@@ -73,8 +74,15 @@ abstract interface class ExtendedPlaybackBackend {
   Future<void> setRate(double rate);
 }
 
+abstract interface class SubtitlePlaybackBackend {
+  Stream<List<SubtitleTrackOption>> get embeddedSubtitlesStream;
+  Stream<List<String>> get subtitleTextStream;
+  Future<void> setEmbeddedSubtitleTrack(String trackId);
+  Future<void> disableNativeSubtitles();
+}
+
 class MediaKitPlaybackBackend
-    implements PlaybackBackend, ExtendedPlaybackBackend {
+    implements PlaybackBackend, ExtendedPlaybackBackend, SubtitlePlaybackBackend {
   MediaKitPlaybackBackend() : _player = Player() {
     _videoController = VideoController(_player);
   }
@@ -101,6 +109,30 @@ class MediaKitPlaybackBackend
   Stream<bool> get bufferingStream => _player.stream.buffering;
 
   @override
+  Stream<List<SubtitleTrackOption>> get embeddedSubtitlesStream =>
+      _player.stream.tracks.map(
+        (tracks) => tracks.subtitle
+            .where((t) => t.id != 'auto' && t.id != 'no')
+            .map(
+              (t) => SubtitleTrackOption(
+                id: 'embedded:${t.id}',
+                label: (t.title != null && t.title!.trim().isNotEmpty)
+                    ? t.title!.trim()
+                    : ((t.language != null && t.language!.trim().isNotEmpty)
+                        ? '${t.language!.toUpperCase()} (Embedded)'
+                        : 'Track ${t.id} (Embedded)'),
+                languageCode: (t.language ?? '').trim().toLowerCase(),
+                isEmbedded: true,
+                embeddedTrackId: t.id,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+  @override
+  Stream<List<String>> get subtitleTextStream => _player.stream.subtitle;
+
+  @override
   VideoController? get videoController => _videoController;
 
   @override
@@ -125,6 +157,20 @@ class MediaKitPlaybackBackend
 
   @override
   Future<void> setRate(double rate) => _player.setRate(rate);
+
+  @override
+  Future<void> setEmbeddedSubtitleTrack(String trackId) async {
+    for (final t in _player.state.tracks.subtitle) {
+      if (t.id == trackId) {
+        await _player.setSubtitleTrack(t);
+        return;
+      }
+    }
+  }
+
+  @override
+  Future<void> disableNativeSubtitles() =>
+      _player.setSubtitleTrack(SubtitleTrack.no());
 
   @override
   Future<void> stop() => _player.stop();
@@ -178,10 +224,38 @@ class PlaybackController extends ChangeNotifier {
         }),
       );
     }
+    if (_backend is SubtitlePlaybackBackend) {
+      final subBackend = _backend as SubtitlePlaybackBackend;
+      _subscriptions.add(
+        subBackend.embeddedSubtitlesStream.listen((embedded) {
+          _embeddedSubtitleTracks = embedded;
+          if (_activeSubtitleTrack == null &&
+              _sidecarSubtitleTracks.isEmpty &&
+              embedded.isNotEmpty) {
+            final lang = _preferredSubtitleLocale.toLowerCase();
+            final matched = embedded.firstWhere(
+              (t) => t.languageCode == lang,
+              orElse: () => embedded.first,
+            );
+            unawaited(selectSubtitleTrack(matched));
+          } else {
+            notifyListeners();
+          }
+        }),
+      );
+      _subscriptions.add(
+        subBackend.subtitleTextStream.listen((lines) {
+          _nativeSubtitleText = lines.where((l) => l.trim().isNotEmpty).join('\n');
+          if (_activeSubtitleTrack?.isEmbedded == true && _subtitlesEnabled) {
+            notifyListeners();
+          }
+        }),
+      );
+    }
   }
 
   static const Duration audioPreviewCap = Duration(seconds: 30);
-  static const Duration videoPreviewCap = Duration(seconds: 60);
+  static const Duration videoPreviewCap = Duration(seconds: 120);
   static const List<double> supportedRates = <double>[
     0.75,
     1.0,
@@ -216,6 +290,13 @@ class PlaybackController extends ChangeNotifier {
   bool _disposed = false;
   String _dismissedInlineMediaKey = '';
   final Set<String> _activeInlineSurfaceIds = <String>{};
+  String _preferredSubtitleLocale = 'en';
+  List<SubtitleTrackOption> _sidecarSubtitleTracks = const <SubtitleTrackOption>[];
+  List<SubtitleTrackOption> _embeddedSubtitleTracks = const <SubtitleTrackOption>[];
+  SubtitleTrackOption? _activeSubtitleTrack;
+  bool _subtitlesEnabled = false;
+  List<SubtitleCue> _activeSidecarCues = const <SubtitleCue>[];
+  String _nativeSubtitleText = '';
 
   PlaybackItem? get currentItem =>
       (_queueIndex >= 0 && _queueIndex < _queue.length)
@@ -239,6 +320,141 @@ class PlaybackController extends ChangeNotifier {
   bool get previewLimitReached => _previewLimitReached;
   String? get lastError => _lastError;
   VideoController? get videoController => _backend.videoController;
+
+  String get preferredSubtitleLocale => _preferredSubtitleLocale;
+  List<SubtitleTrackOption> get subtitleTracks => List<SubtitleTrackOption>.unmodifiable(
+        <SubtitleTrackOption>[..._sidecarSubtitleTracks, ..._embeddedSubtitleTracks],
+      );
+  SubtitleTrackOption? get activeSubtitleTrack => _activeSubtitleTrack;
+  bool get subtitlesEnabled => _subtitlesEnabled && _activeSubtitleTrack != null;
+  String get activeSubtitleText {
+    if (!subtitlesEnabled) return '';
+    if (_activeSubtitleTrack!.isEmbedded) {
+      return _nativeSubtitleText;
+    }
+    return SubtitleLoader.activeCueTextAt(_activeSidecarCues, _position);
+  }
+
+  void setPreferredSubtitleLocale(String localeCode) {
+    final norm = localeCode.trim().toLowerCase();
+    if (norm.isEmpty || norm == _preferredSubtitleLocale) return;
+    _preferredSubtitleLocale = norm;
+    final cur = currentItem;
+    if (cur != null && cur.isVideo) {
+      unawaited(_discoverAndAutoLoadSubtitles(cur.mediaUrl));
+    }
+  }
+
+  Future<void> selectSubtitleTrack(SubtitleTrackOption? track) async {
+    if (track == null) {
+      _subtitlesEnabled = false;
+      _activeSubtitleTrack = null;
+      _activeSidecarCues = const <SubtitleCue>[];
+      _nativeSubtitleText = '';
+      if (_backend is SubtitlePlaybackBackend) {
+        try {
+          await (_backend as SubtitlePlaybackBackend).disableNativeSubtitles();
+        } catch (_) {}
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (track.isEmbedded) {
+      _activeSubtitleTrack = track;
+      _subtitlesEnabled = true;
+      _activeSidecarCues = const <SubtitleCue>[];
+      if (_backend is SubtitlePlaybackBackend) {
+        try {
+          await (_backend as SubtitlePlaybackBackend)
+              .setEmbeddedSubtitleTrack(track.embeddedTrackId);
+        } catch (_) {}
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (_backend is SubtitlePlaybackBackend) {
+      try {
+        await (_backend as SubtitlePlaybackBackend).disableNativeSubtitles();
+      } catch (_) {}
+    }
+    final cues = SubtitleLoader.loadSubtitleFileSync(track.filePath);
+    _activeSubtitleTrack = track;
+    _subtitlesEnabled = true;
+    _activeSidecarCues = cues;
+    _nativeSubtitleText = '';
+    notifyListeners();
+  }
+
+  Future<void> toggleSubtitles() async {
+    if (subtitlesEnabled) {
+      _subtitlesEnabled = false;
+      if (_backend is SubtitlePlaybackBackend) {
+        try {
+          await (_backend as SubtitlePlaybackBackend).disableNativeSubtitles();
+        } catch (_) {}
+      }
+      notifyListeners();
+      return;
+    }
+    if (_activeSubtitleTrack != null) {
+      await selectSubtitleTrack(_activeSubtitleTrack);
+      return;
+    }
+    final all = subtitleTracks;
+    if (all.isNotEmpty) {
+      await selectSubtitleTrack(all.first);
+    }
+  }
+
+  Future<bool> loadExternalSubtitleFile(String filePath) async {
+    final trimmed = filePath.trim();
+    if (trimmed.isEmpty) return false;
+    final cues = SubtitleLoader.loadSubtitleFileSync(trimmed);
+    final name = trimmed.replaceAll('\\', '/').split('/').last;
+    final option = SubtitleTrackOption(
+      id: 'file:$trimmed',
+      label: name,
+      filePath: trimmed,
+      isEmbedded: false,
+    );
+    final existingIdx =
+        _sidecarSubtitleTracks.indexWhere((t) => t.filePath == trimmed);
+    if (existingIdx < 0) {
+      _sidecarSubtitleTracks = <SubtitleTrackOption>[
+        option,
+        ..._sidecarSubtitleTracks,
+      ];
+    }
+    if (_backend is SubtitlePlaybackBackend) {
+      try {
+        await (_backend as SubtitlePlaybackBackend).disableNativeSubtitles();
+      } catch (_) {}
+    }
+    _activeSubtitleTrack = option;
+    _activeSidecarCues = cues;
+    _subtitlesEnabled = true;
+    _nativeSubtitleText = '';
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> _discoverAndAutoLoadSubtitles(String videoPath) async {
+    final discovery = SubtitleLoader.discoverSidecarSubtitles(
+      videoPath,
+      localeCode: _preferredSubtitleLocale,
+    );
+    _sidecarSubtitleTracks = discovery.tracks;
+    if (discovery.autoSelected != null) {
+      await selectSubtitleTrack(discovery.autoSelected);
+    } else {
+      _activeSubtitleTrack = null;
+      _subtitlesEnabled = false;
+      _activeSidecarCues = const <SubtitleCue>[];
+      notifyListeners();
+    }
+  }
 
   bool get hasActiveInlineSurface =>
       _activeInlineSurfaceIds.isNotEmpty && currentItem != null;
@@ -481,6 +697,12 @@ class PlaybackController extends ChangeNotifier {
     _isBuffering = false;
     _dismissedInlineMediaKey = '';
     _activeInlineSurfaceIds.clear();
+    _sidecarSubtitleTracks = const <SubtitleTrackOption>[];
+    _embeddedSubtitleTracks = const <SubtitleTrackOption>[];
+    _activeSubtitleTrack = null;
+    _subtitlesEnabled = false;
+    _activeSidecarCues = const <SubtitleCue>[];
+    _nativeSubtitleText = '';
     _previewLimitReached = false;
     _lastError = null;
     await _backend.stop();
@@ -508,6 +730,12 @@ class PlaybackController extends ChangeNotifier {
     _isBuffering = false;
     _dismissedInlineMediaKey = '';
     _inlineVideoOpen = item.isVideo;
+    _sidecarSubtitleTracks = const <SubtitleTrackOption>[];
+    _embeddedSubtitleTracks = const <SubtitleTrackOption>[];
+    _activeSubtitleTrack = null;
+    _subtitlesEnabled = false;
+    _activeSidecarCues = const <SubtitleCue>[];
+    _nativeSubtitleText = '';
     notifyListeners();
     try {
       await _backend.setVolume(_isMuted ? 0.0 : _volume);
@@ -518,6 +746,9 @@ class PlaybackController extends ChangeNotifier {
         item.mediaUrl,
         headers: item.httpHeaders.isEmpty ? null : item.httpHeaders,
       );
+      if (item.isVideo) {
+        await _discoverAndAutoLoadSubtitles(item.mediaUrl);
+      }
       _syncPreviewTimer();
     } catch (e) {
       _lastError = 'Playback failed: $e';

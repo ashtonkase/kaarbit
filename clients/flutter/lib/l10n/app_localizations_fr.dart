@@ -245,7 +245,7 @@ class AppLocalizationsFr extends AppLocalizations {
   String get packPreview30s => 'Aperçu (30s)';
 
   @override
-  String get packWatchTrailer60s => 'Voir la bande-annonce (60s)';
+  String get packWatchTrailer60s => 'Voir l\'aperçu (2 min)';
 
   @override
   String get packCopyShareUrl => 'Copier le lien de partage';

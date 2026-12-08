@@ -269,9 +269,9 @@ class _KaarbitSidebar extends StatelessWidget {
       width: 260,
       decoration: const BoxDecoration(
         color: KaarbitTheme.surface,
-        border: Border(right: BorderSide(color: KaarbitTheme.border)),
+        border: Border(right: BorderSide(color: KaarbitTheme.hairlineSoft)),
       ),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -530,29 +530,22 @@ class _SidebarNavTile extends StatelessWidget {
         return AnimatedContainer(
           duration: KaarbitMotion.hoverDuration,
           curve: KaarbitMotion.hoverCurve,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
             color: selected
-                ? KaarbitTheme.elevated.withValues(alpha: 0.65)
+                ? KaarbitTheme.elevated.withValues(alpha: 0.72)
                 : (hovered
-                    ? KaarbitTheme.elevated.withValues(alpha: 0.35)
+                    ? KaarbitTheme.elevated.withValues(alpha: 0.36)
                     : Colors.transparent),
-            borderRadius: BorderRadius.circular(8),
-            border: Border(
-              left: BorderSide(
-                color: selected
-                    ? KaarbitTheme.textPrimary
-                    : Colors.transparent,
-                width: 3,
-              ),
-            ),
+            borderRadius: BorderRadius.circular(10),
+            border: selected
+                ? Border.all(color: KaarbitTheme.border)
+                : Border.all(color: Colors.transparent),
           ),
           child: Row(
             children: <Widget>[
-              if (isSettings) ...<Widget>[
-                Icon(icon, size: 16, color: fgColor),
-                const SizedBox(width: 8),
-              ],
+              Icon(icon, size: 16, color: fgColor),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   isSettings ? label : label.toUpperCase(),
@@ -566,7 +559,7 @@ class _SidebarNavTile extends StatelessWidget {
                           fontSize: 13.5,
                         )
                       : KaarbitTheme.editorialNav(
-                          fontSize: 19,
+                          fontSize: 13.0,
                           color: fgColor,
                         ),
                 ),
@@ -638,11 +631,11 @@ class _DesktopTopBar extends StatelessWidget {
         appState.isStoreOpen ? '$username [LIVE]' : username;
 
     return Container(
-      height: 60,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
       decoration: const BoxDecoration(
         color: KaarbitTheme.surface,
-        border: Border(bottom: BorderSide(color: KaarbitTheme.border)),
+        border: Border(bottom: BorderSide(color: KaarbitTheme.hairlineSoft)),
       ),
       child: Row(
         children: <Widget>[

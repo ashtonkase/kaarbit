@@ -92,6 +92,7 @@ class AppState extends ChangeNotifier {
   static const String relayMaxCacheGbKey = 'kaarbit_relay_max_cache_gb_v1';
   static const String devPaddleSecretKey = 'kaarbit_dev_paddle_secret_v1';
   static const String localeCodeKey = 'kaarbit_locale_v1';
+  static const String localTrashKey = 'kaarbit_local_trash_v1';
 
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
@@ -167,6 +168,7 @@ class AppState extends ChangeNotifier {
   // Library (Active + Trash + Local Disk Files)
   List<LibraryItem> _activeLibrary = const <LibraryItem>[];
   List<LibraryItem> _archivedLibrary = const <LibraryItem>[];
+  final Map<String, LibraryItem> _localArchivedPacks = <String, LibraryItem>{};
   List<LocalMediaTrack> _localTracks = const <LocalMediaTrack>[];
   bool _libraryShowArchived = false;
   String _selectedLibraryPackId = '';
@@ -252,8 +254,24 @@ class AppState extends ChangeNotifier {
   PackItem? get inspectedPack => _inspectedPack;
   SeriesItem? get inspectedSeries => _inspectedSeries;
 
-  List<LibraryItem> get activeLibrary => _activeLibrary;
-  List<LibraryItem> get archivedLibrary => _archivedLibrary;
+  List<LibraryItem> get activeLibrary => _activeLibrary
+      .where((e) => !_localArchivedPacks.containsKey(e.packId))
+      .toList(growable: false);
+  List<LibraryItem> get archivedLibrary {
+    final seen = <String>{};
+    final out = <LibraryItem>[];
+    for (final item in _archivedLibrary) {
+      if (item.packId.isNotEmpty && seen.add(item.packId)) {
+        out.add(item);
+      }
+    }
+    for (final item in _localArchivedPacks.values) {
+      if (item.packId.isNotEmpty && seen.add(item.packId)) {
+        out.add(item);
+      }
+    }
+    return out;
+  }
   List<LocalMediaTrack> get localTracks => _localTracks;
   bool get libraryShowArchived => _libraryShowArchived;
   String get selectedLibraryPackId => _selectedLibraryPackId;
@@ -261,10 +279,11 @@ class AppState extends ChangeNotifier {
   String get downloadsDir => _downloadsDir;
 
   int get liveLibraryCount {
+    final archivedIds = archivedLibrary.map((e) => e.packId).toSet();
     final ids = <String>{
-      ..._activeLibrary.map((e) => e.packId),
+      ...activeLibrary.map((e) => e.packId),
       ..._localTracks.map((t) => t.packId),
-    };
+    }..removeWhere(archivedIds.contains);
     return ids.length;
   }
 
@@ -308,6 +327,21 @@ class AppState extends ChangeNotifier {
     if (supportedLocales.any((l) => l.languageCode == savedLocale)) {
       _locale = Locale(savedLocale);
     }
+    playback.setPreferredSubtitleLocale(_locale.languageCode);
+    final rawTrash = p.getString(localTrashKey);
+    if (rawTrash != null && rawTrash.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawTrash);
+        if (decoded is List) {
+          for (final ent in decoded.whereType<Map<String, dynamic>>()) {
+            final item = LibraryItem.fromJson(ent);
+            if (item.packId.isNotEmpty) {
+              _localArchivedPacks[item.packId] = item;
+            }
+          }
+        }
+      } catch (_) {}
+    }
     _storeIconB64 = p.getString(storeIconB64Key) ?? '';
     _downloadsDir = p.getString(downloadsDirKey) ?? '';
     _devPaddleSecret =
@@ -341,6 +375,17 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  Future<void> _saveLocalTrash() async {
+    final p = prefs;
+    if (p == null) return;
+    await p.setString(
+      localTrashKey,
+      jsonEncode(
+        _localArchivedPacks.values.map((e) => e.toJson()).toList(growable: false),
+      ),
+    );
+  }
+
   Future<void> setLocale(Locale next) async {
     final code = next.languageCode.trim().toLowerCase();
     final matched = supportedLocales.firstWhere(
@@ -349,6 +394,7 @@ class AppState extends ChangeNotifier {
     );
     if (_locale == matched) return;
     _locale = matched;
+    playback.setPreferredSubtitleLocale(matched.languageCode);
     await prefs?.setString(localeCodeKey, matched.languageCode);
     notifyListeners();
   }
@@ -1450,6 +1496,17 @@ class AppState extends ChangeNotifier {
       ]);
       _activeLibrary = results[0];
       _archivedLibrary = results[1];
+      // Reconcile server-archived items with local trash cache.
+      final serverArchivedIds = _archivedLibrary.map((e) => e.packId).toSet();
+      var trashChanged = false;
+      for (final sid in serverArchivedIds) {
+        if (_localArchivedPacks.remove(sid) != null) {
+          trashChanged = true;
+        }
+      }
+      if (trashChanged) {
+        unawaited(_saveLocalTrash());
+      }
       rescanLocalLibrary(notify: false);
     } catch (e) {
       if (!silent) {
@@ -1464,7 +1521,10 @@ class AppState extends ChangeNotifier {
   }
 
   void rescanLocalLibrary({bool notify = true}) {
-    final archivedIds = _archivedLibrary.map((e) => e.packId).toSet();
+    final archivedIds = <String>{
+      ..._archivedLibrary.map((e) => e.packId),
+      ..._localArchivedPacks.keys,
+    };
     final meta = <String, ({String title, String artist})>{};
     for (final item in _activeLibrary) {
       meta[item.packId] = (title: item.packTitle, artist: item.artist);
@@ -1499,12 +1559,22 @@ class AppState extends ChangeNotifier {
   bool hasLocalDownloadedCopy(String packId) {
     if (packId.isEmpty || _downloadsDir.isEmpty) return false;
     final dir = Directory('$_downloadsDir${Platform.pathSeparator}$packId');
-    if (!dir.existsSync()) return false;
-    try {
-      return dir.listSync(recursive: true).whereType<File>().isNotEmpty;
-    } catch (_) {
-      return false;
+    if (dir.existsSync()) {
+      try {
+        if (dir.listSync(recursive: true).whereType<File>().isNotEmpty) {
+          return true;
+        }
+      } catch (_) {}
     }
+    final normDl = _downloadsDir.replaceAll('\\', '/').toLowerCase();
+    for (final tr in _localTracks) {
+      if (tr.packId != packId) continue;
+      final normPath = tr.fullPath.replaceAll('\\', '/').toLowerCase();
+      if (normPath.startsWith('$normDl/') && File(tr.fullPath).existsSync()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<void> setDownloadsDir(String path) async {
@@ -1513,8 +1583,8 @@ class AppState extends ChangeNotifier {
       throw const ApiException('Downloads directory path cannot be empty.');
     }
     final dir = Directory(trimmed);
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
     }
     _downloadsDir = dir.path;
     await prefs?.setString(downloadsDirKey, _downloadsDir);
@@ -1550,38 +1620,205 @@ class AppState extends ChangeNotifier {
   Future<bool> openDownloadsFolder() =>
       LocalMediaScanner.openFolderInOs(_downloadsDir);
 
-  Future<void> deleteLibraryPack(
+  Future<bool> deleteLibraryPack(
     String packId, {
     bool removeLocalFiles = false,
+    String? packTitle,
+    String? artist,
+    bool? isVideo,
+    bool? isCreator,
   }) async {
-    try {
-      await api.deleteLibraryPack(packId);
-      if (removeLocalFiles && _downloadsDir.isNotEmpty) {
-        final dir = Directory('$_downloadsDir${Platform.pathSeparator}$packId');
-        if (await dir.exists()) {
-          await dir.delete(recursive: true);
+    if (packId.trim().isEmpty) return false;
+    _errorMessage = null;
+
+    // 1. Capture pack metadata before mutating state so Deleted / Trash renders cleanly.
+    LibraryItem? existingCloud;
+    for (final item in _activeLibrary) {
+      if (item.packId == packId) {
+        existingCloud = item;
+        break;
+      }
+    }
+    final matchingTracks =
+        _localTracks.where((t) => t.packId == packId).toList(growable: false);
+    final resolvedTitle = (packTitle != null && packTitle.trim().isNotEmpty)
+        ? packTitle.trim()
+        : (existingCloud?.packTitle.isNotEmpty == true
+            ? existingCloud!.packTitle
+            : (matchingTracks.isNotEmpty && matchingTracks.first.packTitle.isNotEmpty
+                ? matchingTracks.first.packTitle
+                : 'Pack ${packId.length > 8 ? '${packId.substring(0, 8)}...' : packId}'));
+    final resolvedArtist = (artist != null && artist.trim().isNotEmpty)
+        ? artist.trim()
+        : (existingCloud?.artist ??
+            (matchingTracks.isNotEmpty ? matchingTracks.first.artist : ''));
+    final resolvedIsVideo = isVideo ??
+        existingCloud?.isVideo ??
+        matchingTracks.any((t) => t.isVideo);
+    final resolvedIsCreator = isCreator ??
+        existingCloud?.isCreator ??
+        _mountedPacks.any((m) => m.packId == packId);
+
+    // 2. Release any open media player file handle BEFORE deleting cached files on Windows.
+    final curMediaUrl = playback.currentItem?.mediaUrl ?? '';
+    final packDlDirPath = _downloadsDir.isNotEmpty
+        ? '$_downloadsDir${Platform.pathSeparator}$packId'
+        : '';
+    final playingFromPackDir = packDlDirPath.isNotEmpty &&
+        curMediaUrl
+            .replaceAll('\\', '/')
+            .toLowerCase()
+            .startsWith(packDlDirPath.replaceAll('\\', '/').toLowerCase());
+    if (playback.isCurrentPack(packId) || playingFromPackDir) {
+      try {
+        await playback.stop();
+      } catch (_) {}
+    }
+
+    // 3. Delete local cached files on disk when requested (never touching creator source folders).
+    String? diskDeleteError;
+    if (removeLocalFiles && _downloadsDir.isNotEmpty) {
+      final dir = Directory(packDlDirPath);
+      if (dir.existsSync()) {
+        var deleted = false;
+        for (var attempt = 0; attempt < 4; attempt++) {
+          try {
+            dir.deleteSync(recursive: true);
+            deleted = true;
+            break;
+          } catch (e) {
+            diskDeleteError = e.toString();
+            await Future<void>.delayed(Duration(milliseconds: 80 * (attempt + 1)));
+          }
+        }
+        if (deleted) {
+          diskDeleteError = null;
         }
       }
-      if (_selectedLibraryPackId == packId) {
-        _selectedLibraryPackId = '';
+      // Also remove any stray downloaded files under downloadsDir belonging to packId.
+      final normDl = _downloadsDir.replaceAll('\\', '/').toLowerCase();
+      for (final tr in matchingTracks) {
+        final normPath = tr.fullPath.replaceAll('\\', '/').toLowerCase();
+        if (normPath.startsWith('$normDl/')) {
+          final f = File(tr.fullPath);
+          if (f.existsSync()) {
+            try {
+              f.deleteSync();
+            } catch (_) {}
+          }
+        }
       }
-      await refreshLibrary();
-      await refreshDiscover(silent: true);
-    } catch (e) {
-      _errorMessage = e.toString();
+    }
+
+    // 4. Immediately mark as trashed in local state so Active -> Deleted / Trash updates right away.
+    final archivedEntry = LibraryItem(
+      packId: packId,
+      sellerId: existingCloud?.sellerId ?? '',
+      packTitle: resolvedTitle,
+      artist: resolvedArtist,
+      mediaType: resolvedIsVideo ? 'MOVIE' : (existingCloud?.mediaType ?? 'MUSIC'),
+      source: existingCloud?.source ?? (resolvedIsCreator ? 'creator' : 'local'),
+      isCreator: resolvedIsCreator,
+      isArchived: true,
+      archivedAtUtc: DateTime.now().toUtc().toIso8601String(),
+      createdAtUtc: existingCloud?.createdAtUtc ?? '',
+      downloadCount: existingCloud?.downloadCount ?? 1,
+      remainingFreeDownloads: existingCloud?.remainingFreeDownloads ?? 0,
+      nextRedownloadFeeCents: existingCloud?.nextRedownloadFeeCents ?? 0,
+      seederOnline: existingCloud?.seederOnline ?? false,
+      seederRole: existingCloud?.seederRole ?? '',
+    );
+    _localArchivedPacks[packId] = archivedEntry;
+    _activeLibrary =
+        _activeLibrary.where((e) => e.packId != packId).toList(growable: false);
+    if (_selectedLibraryPackId == packId) {
+      _selectedLibraryPackId = '';
+    }
+    _continuePlayingPackIds.remove(packId);
+    _packPlaybackProgress.remove(packId);
+    await _saveLocalTrash();
+    rescanLocalLibrary(notify: false);
+    notifyListeners();
+
+    // 5. Sync archive mutation to Control Plane server (gracefully tolerating local-only packs).
+    if (api.isAuthenticated) {
+      try {
+        await api.deleteLibraryPack(packId);
+        await refreshLibrary(silent: true);
+        await refreshDiscover(silent: true);
+      } on ApiException catch (e) {
+        final msg = e.message.toLowerCase();
+        final isLocalOnlyNotFound = e.statusCode == 404 ||
+            msg.contains('not in user') ||
+            msg.contains('not found');
+        if (!isLocalOnlyNotFound) {
+          _errorMessage = e.toString();
+          notifyListeners();
+        }
+      } catch (_) {
+        // Offline / transient network error: local trash already persisted.
+      }
+    }
+
+    if (diskDeleteError != null) {
+      _errorMessage = 'Moved to Trash, but could not delete some cached files: $diskDeleteError';
       notifyListeners();
     }
+    return true;
   }
 
-  Future<void> restoreLibraryPack(String packId) async {
-    try {
-      await api.restoreLibraryPack(packId);
-      await refreshLibrary();
-      await refreshDiscover(silent: true);
-    } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+  Future<bool> restoreLibraryPack(String packId) async {
+    if (packId.trim().isEmpty) return false;
+    _errorMessage = null;
+
+    final restoredLocal = _localArchivedPacks.remove(packId);
+    await _saveLocalTrash();
+
+    if (restoredLocal != null &&
+        !_activeLibrary.any((e) => e.packId == packId) &&
+        restoredLocal.source != 'local') {
+      _activeLibrary = <LibraryItem>[
+        LibraryItem(
+          packId: restoredLocal.packId,
+          sellerId: restoredLocal.sellerId,
+          packTitle: restoredLocal.packTitle,
+          artist: restoredLocal.artist,
+          mediaType: restoredLocal.mediaType,
+          source: restoredLocal.source,
+          isCreator: restoredLocal.isCreator,
+          isArchived: false,
+          createdAtUtc: restoredLocal.createdAtUtc,
+          downloadCount: restoredLocal.downloadCount,
+          remainingFreeDownloads: restoredLocal.remainingFreeDownloads,
+          nextRedownloadFeeCents: restoredLocal.nextRedownloadFeeCents,
+          seederOnline: restoredLocal.seederOnline,
+          seederRole: restoredLocal.seederRole,
+        ),
+        ..._activeLibrary,
+      ];
     }
+    _archivedLibrary =
+        _archivedLibrary.where((e) => e.packId != packId).toList(growable: false);
+    rescanLocalLibrary(notify: false);
+    notifyListeners();
+
+    if (api.isAuthenticated) {
+      try {
+        await api.restoreLibraryPack(packId);
+        await refreshLibrary(silent: true);
+        await refreshDiscover(silent: true);
+      } on ApiException catch (e) {
+        final msg = e.message.toLowerCase();
+        final isLocalOnlyNotFound = e.statusCode == 404 ||
+            msg.contains('not in user') ||
+            msg.contains('not found');
+        if (!isLocalOnlyNotFound) {
+          _errorMessage = e.toString();
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+    return true;
   }
 
   Future<BuyPackResult> buyPack(PackItem pack) async {
@@ -2137,6 +2374,30 @@ class AppState extends ChangeNotifier {
     return trailerId.isNotEmpty && _pullProgress.packId == trailerId;
   }
 
+  bool isFullPackDownloadingFor(String packId) {
+    if (!_pullProgress.active || packId.isEmpty) return false;
+    return _pullProgress.packId == packId;
+  }
+
+  PullProgress? activeDownloadForPack(
+    String packId, {
+    String trailerPackId = '',
+  }) {
+    if (!_pullProgress.active) return null;
+    if (packId.isNotEmpty && _pullProgress.packId == packId) {
+      return _pullProgress;
+    }
+    if (trailerPackId.isNotEmpty && _pullProgress.packId == trailerPackId) {
+      return _pullProgress;
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  void debugSetPullProgress(PullProgress next) {
+    _applyPullProgress(next);
+  }
+
   Future<void> playPack(PackItem pack, {required bool preview}) async {
     final matchingLocal =
         _localTracks.where((t) => t.packId == pack.packId).toList(growable: false);
@@ -2374,6 +2635,8 @@ class AppState extends ChangeNotifier {
       _liveStores = const <OnlineStoreEntry>[];
       _activeLibrary = const <LibraryItem>[];
       _archivedLibrary = const <LibraryItem>[];
+      _localArchivedPacks.clear();
+      await prefs?.remove(localTrashKey);
       _localTracks = const <LocalMediaTrack>[];
       _notifications = const <DropNotification>[];
       _unreadNotifications = 0;
@@ -2405,6 +2668,7 @@ class AppState extends ChangeNotifier {
     _isStoreOpen = false;
     _activeLibrary = const <LibraryItem>[];
     _archivedLibrary = const <LibraryItem>[];
+    _localArchivedPacks.clear();
     _localTracks = const <LocalMediaTrack>[];
     _notifications = const <DropNotification>[];
     _unreadNotifications = 0;

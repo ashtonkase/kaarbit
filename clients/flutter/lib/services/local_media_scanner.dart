@@ -39,6 +39,7 @@ class LocalMediaScanner {
     '.mkv',
     '.webm',
     '.avi',
+    '.m4v',
   };
 
   static bool isVideoPath(String path) {

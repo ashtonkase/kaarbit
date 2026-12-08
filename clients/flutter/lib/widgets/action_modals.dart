@@ -271,9 +271,12 @@ Future<void> showLibraryDeleteModal({
   required String packId,
   required String packTitle,
   required bool isCreator,
+  String artist = '',
+  bool isVideo = false,
 }) async {
   final hasLocal = appState.hasLocalDownloadedCopy(packId);
   var removeLocal = false;
+  var deleting = false;
 
   await showDialog<void>(
     context: context,
@@ -299,9 +302,12 @@ Future<void> showLibraryDeleteModal({
                 if (hasLocal) ...<Widget>[
                   const SizedBox(height: 10),
                   CheckboxListTile(
+                    key: const Key('delete_local_files_checkbox'),
                     contentPadding: EdgeInsets.zero,
                     value: removeLocal,
-                    onChanged: (v) => setState(() => removeLocal = v ?? false),
+                    onChanged: deleting
+                        ? null
+                        : (v) => setState(() => removeLocal = v ?? false),
                     title: const Text(
                       'Also delete local cached files to free disk space',
                       style: TextStyle(fontSize: 13),
@@ -323,21 +329,47 @@ Future<void> showLibraryDeleteModal({
           ),
           actions: <Widget>[
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
+              onPressed: deleting ? null : () => Navigator.of(ctx).pop(),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
+              key: const Key('confirm_move_to_trash_btn'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: KaarbitTheme.dangerRed,
+                foregroundColor: Colors.white,
               ),
-              onPressed: () async {
-                Navigator.of(ctx).pop();
-                await appState.deleteLibraryPack(
-                  packId,
-                  removeLocalFiles: hasLocal && removeLocal,
-                );
-              },
-              child: const Text('Move to Trash'),
+              onPressed: deleting
+                  ? null
+                  : () async {
+                      setState(() => deleting = true);
+                      final deleteDisk = hasLocal && removeLocal;
+                      final ok = await appState.deleteLibraryPack(
+                        packId,
+                        removeLocalFiles: deleteDisk,
+                        packTitle: packTitle,
+                        artist: artist,
+                        isVideo: isVideo,
+                        isCreator: isCreator,
+                      );
+                      if (ctx.mounted) {
+                        Navigator.of(ctx).pop();
+                      }
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? (deleteDisk
+                                      ? 'Moved "$packTitle" to Deleted / Trash and removed local cached files.'
+                                      : 'Moved "$packTitle" to Deleted / Trash.')
+                                  : (appState.errorMessage ??
+                                      'Could not move "$packTitle" to Trash.'),
+                            ),
+                          ),
+                        );
+                      }
+                    },
+              child: Text(deleting ? 'Moving...' : 'Move to Trash'),
             ),
           ],
         );

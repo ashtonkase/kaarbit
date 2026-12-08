@@ -6,6 +6,7 @@ import '../models/pack_item.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/download_progress_indicator.dart';
 import '../widgets/kaarbit_cinema_video_player.dart';
 import '../widgets/kaarbit_inline_audio_player.dart';
 import '../widgets/kaarbit_motion.dart';
@@ -564,6 +565,10 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
               ),
               Builder(
                 builder: (context) {
+                  final activeDl = widget.appState.activeDownloadForPack(
+                    pk.packId,
+                    trailerPackId: pk.trailerPackId,
+                  );
                   final downloadingPreview =
                       widget.appState.isPreviewDownloadingFor(pk);
                   return OutlinedButton.icon(
@@ -595,7 +600,10 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                         : const Icon(Icons.play_circle_outline_rounded, size: 19),
                     label: Text(
                       downloadingPreview
-                          ? 'Downloading Preview...'
+                          ? (activeDl?.formattedInlineLabel(
+                                prefix: 'Downloading Preview',
+                              ) ??
+                              'Downloading Preview...')
                           : (pk.isVideo
                               ? l10n.packWatchTrailer60s
                               : l10n.packPreview30s),
@@ -605,6 +613,28 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
               ),
             ],
           ],
+        ),
+
+        // Live Download Progress Indicator for both previews and full packs
+        Builder(
+          builder: (context) {
+            final activeDl = widget.appState.activeDownloadForPack(
+              pk.packId,
+              trailerPackId: pk.trailerPackId,
+            );
+            if (activeDl == null || !activeDl.active) {
+              return const SizedBox.shrink();
+            }
+            final isPrev = widget.appState.isPreviewDownloadingFor(pk);
+            return Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: KaarbitDownloadProgressCard(
+                key: const Key('pack_detail_download_progress'),
+                progress: activeDl,
+                isPreview: isPrev,
+              ),
+            );
+          },
         ),
 
         // Localized Inline Audio / Cinema Video Player
@@ -774,7 +804,7 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                           color: KaarbitTheme.textPrimary,
                         ),
                       )
-                    else if (i < matchingLocal.length)
+                    else if (pk.hasAccess && i < matchingLocal.length)
                       TextButton.icon(
                         onPressed: () => widget.appState.playLocalTracks(
                           matchingLocal,
@@ -787,7 +817,7 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
                       TextButton(
                         onPressed: () =>
                             widget.appState.playPack(pk, preview: true),
-                        child: Text(pk.isVideo ? '60s' : '30s'),
+                        child: Text(pk.isVideo ? '2m' : '30s'),
                       )
                     else
                       Text(

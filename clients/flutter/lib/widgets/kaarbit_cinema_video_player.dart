@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../services/playback_controller.dart';
+import '../services/subtitle_loader.dart';
 import '../theme/kaarbit_theme.dart';
 import '../theme/motion.dart';
 import 'cover_artwork.dart';
@@ -198,6 +200,11 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
       _revealHud();
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyC) {
+      widget.controller.toggleSubtitles();
+      _revealHud();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.keyF) {
       _handleFullscreenToggle();
       return KeyEventResult.handled;
@@ -299,6 +306,48 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
                         },
                         onDoubleTap: () {},
                       ),
+
+                      // Crisp Subtitle Overlay (always visible even when HUD auto-hides)
+                      if (c.subtitlesEnabled &&
+                          c.activeSubtitleText.trim().isNotEmpty)
+                        Positioned(
+                          left: 24,
+                          right: 24,
+                          bottom: _hudVisible ? 72 : 24,
+                          child: IgnorePointer(
+                            child: Center(
+                              child: Container(
+                                key: const Key('cinema_subtitle_overlay'),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: KaarbitTheme.canvas
+                                      .withValues(alpha: 0.80),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  c.activeSubtitleText,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: KaarbitTheme.textPrimary,
+                                    fontSize: widget.isFullscreen ? 20 : 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                    shadows: const <Shadow>[
+                                      Shadow(
+                                        color: Colors.black,
+                                        blurRadius: 4,
+                                        offset: Offset(0, 1),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
 
                       // Buffering spinner
                       if (c.isBuffering && c.lastError == null)
@@ -778,6 +827,11 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
                                           ),
                                         ),
                                         const SizedBox(width: 8),
+                                        _CinemaSubtitleMenuButton(
+                                          controller: c,
+                                          onRevealHud: _revealHud,
+                                        ),
+                                        const SizedBox(width: 8),
                                         Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 7,
@@ -846,6 +900,163 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
       );
     }
     return content;
+  }
+}
+
+class _CinemaSubtitleMenuButton extends StatelessWidget {
+  const _CinemaSubtitleMenuButton({
+    required this.controller,
+    required this.onRevealHud,
+  });
+
+  final PlaybackController controller;
+  final VoidCallback onRevealHud;
+
+  static const String _offValue = '__sub_off__';
+  static const String _loadExternalValue = '__sub_load_file__';
+
+  Future<void> _pickSubtitleFile() async {
+    final picked = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const <String>['srt', 'vtt', 'ass'],
+      dialogTitle: 'Select Subtitle File (.srt, .vtt, .ass)',
+    );
+    final path = picked?.path;
+    if (path != null && path.isNotEmpty) {
+      await controller.loadExternalSubtitleFile(path);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = controller.subtitlesEnabled;
+    final activeId = controller.activeSubtitleTrack?.id ?? '';
+    final tracks = controller.subtitleTracks;
+
+    return PopupMenuButton<String>(
+      key: const Key('cinema_cc_btn'),
+      tooltip: enabled ? 'Subtitles On (C)' : 'Subtitles / CC (C)',
+      onOpened: onRevealHud,
+      onSelected: (value) async {
+        onRevealHud();
+        if (value == _offValue) {
+          await controller.selectSubtitleTrack(null);
+          return;
+        }
+        if (value == _loadExternalValue) {
+          await _pickSubtitleFile();
+          return;
+        }
+        SubtitleTrackOption? chosen;
+        for (final t in tracks) {
+          if (t.id == value) {
+            chosen = t;
+            break;
+          }
+        }
+        if (chosen != null) {
+          await controller.selectSubtitleTrack(chosen);
+        }
+      },
+      itemBuilder: (_) => <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          key: const Key('cinema_cc_off_item'),
+          value: _offValue,
+          child: Row(
+            children: <Widget>[
+              Icon(
+                !enabled ? Icons.check_rounded : Icons.closed_caption_disabled_outlined,
+                size: 16,
+                color: !enabled ? KaarbitTheme.textPrimary : KaarbitTheme.textMuted,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Subtitles Off',
+                style: TextStyle(
+                  fontWeight: !enabled ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (tracks.isNotEmpty) const PopupMenuDivider(),
+        ...tracks.map(
+          (t) {
+            final isSelected = enabled && t.id == activeId;
+            return PopupMenuItem<String>(
+              key: Key('cinema_cc_track_${t.id}'),
+              value: t.id,
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    isSelected ? Icons.check_rounded : Icons.subtitles_outlined,
+                    size: 16,
+                    color: isSelected
+                        ? KaarbitTheme.ownedGreen
+                        : KaarbitTheme.textMuted,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      t.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const PopupMenuDivider(),
+        const PopupMenuItem<String>(
+          key: Key('cinema_cc_load_file_item'),
+          value: _loadExternalValue,
+          child: Row(
+            children: <Widget>[
+              Icon(
+                Icons.folder_open_rounded,
+                size: 16,
+                color: KaarbitTheme.textMuted,
+              ),
+              SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Load Subtitle File (.srt / .vtt / .ass)...',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: enabled
+              ? KaarbitTheme.textPrimary
+              : KaarbitTheme.elevated.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: enabled ? KaarbitTheme.textPrimary : KaarbitTheme.border,
+          ),
+        ),
+        child: Text(
+          'CC',
+          style: KaarbitTheme.tabularMetric(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            color: enabled
+                ? KaarbitTheme.textOnAccent
+                : KaarbitTheme.textPrimary,
+          ),
+        ),
+      ),
+    );
   }
 }
 

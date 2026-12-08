@@ -450,11 +450,11 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                  padding: const EdgeInsets.fromLTRB(24, 6, 24, 32),
                   sliver: SliverLayoutBuilder(
                     builder: (context, constraints) {
-                      const maxExtent = 260.0;
-                      const spacing = 16.0;
+                      const maxExtent = 276.0;
+                      const spacing = 20.0;
                       final cols = math.max(
                         1,
                         ((constraints.crossAxisExtent + spacing) /
@@ -466,7 +466,7 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                         (constraints.crossAxisExtent - spacing * (cols - 1)) /
                             cols,
                       );
-                      final tileHeight = tileWidth + 154;
+                      final tileHeight = tileWidth + 186;
 
                       return SliverGrid(
                         gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
@@ -485,6 +485,10 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                 pack: pack,
                                 heroTag: heroTag,
                                 playback: pb,
+                                activeDownload: appState.activeDownloadForPack(
+                                  pack.packId,
+                                  trailerPackId: pack.trailerPackId,
+                                ),
                                 checkoutUrl:
                                     appState.api.packShareUrl(pack.packId),
                                 onTap: () =>

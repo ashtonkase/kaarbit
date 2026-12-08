@@ -102,7 +102,7 @@ void main() {
     controller.dispose();
   });
 
-  test('Video preview auto-stops strictly at 60 seconds', () async {
+  test('Video preview auto-stops strictly at 120 seconds', () async {
     final backend = FakePlaybackBackend();
     final controller = PlaybackController(backend: backend);
 
@@ -118,11 +118,11 @@ void main() {
     );
     await Future<void>.delayed(Duration.zero);
 
-    backend.emitPosition(const Duration(seconds: 59));
+    backend.emitPosition(const Duration(seconds: 119));
     await Future<void>.delayed(Duration.zero);
     expect(controller.previewLimitReached, isFalse);
 
-    backend.emitPosition(const Duration(seconds: 60));
+    backend.emitPosition(const Duration(seconds: 120));
     await Future<void>.delayed(Duration.zero);
     expect(controller.previewLimitReached, isTrue);
     expect(controller.isPlaying, isFalse);
@@ -130,7 +130,7 @@ void main() {
     controller.dispose();
   });
 
-  test('Full library playback is not capped at 60 seconds', () async {
+  test('Full library playback is not capped at 120 seconds', () async {
     final backend = FakePlaybackBackend();
     final controller = PlaybackController(backend: backend);
 
@@ -146,7 +146,7 @@ void main() {
     );
     await Future<void>.delayed(Duration.zero);
 
-    backend.emitPosition(const Duration(seconds: 95));
+    backend.emitPosition(const Duration(seconds: 155));
     await Future<void>.delayed(Duration.zero);
     expect(controller.previewLimitReached, isFalse);
     expect(controller.isPlaying, isTrue);

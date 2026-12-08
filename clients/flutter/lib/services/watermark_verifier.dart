@@ -14,10 +14,28 @@ class WatermarkVerifier {
   WatermarkVerifier._();
 
   static const List<int> _watermarkMagic = <int>[0x4B, 0x41, 0x52, 0x42]; // KARB
+  static const List<int> _mediaWmMagic = <int>[
+    0x4B, 0x41, 0x52, 0x42, 0x57, 0x4D, 0x30, 0x31,
+  ]; // KARBWM01
+  static const int _mediaWmPayloadBytes = 36; // 8B magic + 16B UUID + 4B CRC32 + 8B BLAKE3 MAC
+  static const String _mediaWmMacContext = 'KAARBIT_MEDIA_WATERMARK_V1_MAC';
   static const int _payloadBytes = 24; // 4 + 16 + 4
   static const int _payloadBits = _payloadBytes * 8; // 192
   static const int _watermarkAmplitude = 6;
   static const String _pnContext = 'KAARBIT_AUDIO_WATERMARK_V1_PN_SEED';
+
+  static const List<String> videoExtensions = <String>[
+    'mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v',
+  ];
+
+  static const List<String> audioExtensions = <String>[
+    'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'opus', 'aiff', 'aif',
+  ];
+
+  static const List<String> supportedExtensions = <String>[
+    ...videoExtensions,
+    ...audioExtensions,
+  ];
 
   static Future<WatermarkCheckResult> verifyFile(String filePath) async {
     final trimmed = filePath.trim();
@@ -26,7 +44,7 @@ class WatermarkVerifier {
         checked: true,
         verified: false,
         filePath: '',
-        detail: 'No WAV file selected.',
+        detail: 'No media file selected.',
       );
     }
 
@@ -41,16 +59,143 @@ class WatermarkVerifier {
     }
 
     try {
-      final bytes = await file.readAsBytes();
-      return verifyBytes(bytes, filePath: trimmed);
+      final ext = _lowerExtension(trimmed);
+      if (ext == 'wav') {
+        final bytes = await file.readAsBytes();
+        final dspResult = verifyBytes(bytes, filePath: trimmed);
+        if (dspResult.verified) {
+          return dspResult;
+        }
+        final containerResult = _verifyMediaContainerBytes(bytes, filePath: trimmed);
+        if (containerResult != null) {
+          return containerResult;
+        }
+        return dspResult;
+      }
+
+      // Fast window scan for video & non-WAV audio (avoids reading multi-GB videos into RAM).
+      final length = await file.length();
+      if (length <= 0) {
+        return WatermarkCheckResult(
+          checked: true,
+          verified: false,
+          filePath: trimmed,
+          detail: 'Media file is empty.',
+        );
+      }
+
+      const scanWindow = 64 * 1024;
+      final raf = await file.open(mode: FileMode.read);
+      try {
+        final tailLen = length < scanWindow ? length : scanWindow;
+        await raf.setPosition(length - tailLen);
+        final tailBytes = await raf.read(tailLen);
+        final fromTail = _verifyMediaContainerBytes(tailBytes, filePath: trimmed);
+        if (fromTail != null) {
+          return fromTail;
+        }
+
+        if (length > scanWindow) {
+          await raf.setPosition(0);
+          final headBytes = await raf.read(scanWindow);
+          final fromHead = _verifyMediaContainerBytes(headBytes, filePath: trimmed);
+          if (fromHead != null) {
+            return fromHead;
+          }
+        }
+      } finally {
+        await raf.close();
+      }
+
+      return WatermarkCheckResult(
+        checked: true,
+        verified: false,
+        filePath: trimmed,
+        detail: supportedExtensions.contains(ext)
+            ? 'Unverified / No valid KAARBIT provenance watermark found.'
+            : 'Unsupported or unverified media file (.$ext).',
+      );
     } catch (e) {
       return WatermarkCheckResult(
         checked: true,
         verified: false,
         filePath: trimmed,
-        detail: 'Failed to read WAV file: $e',
+        detail: 'Failed to read media file: $e',
       );
     }
+  }
+
+  /// Builds an authenticated 36-byte `KARBWM01` provenance payload matching
+  /// `libcore/src/watermark.cpp`.
+  static Uint8List buildMediaWatermarkPayload(String receiptIdUuid) {
+    final uuidBytes = _parseUuid128(receiptIdUuid);
+    if (uuidBytes == null) {
+      throw ArgumentError('Invalid 128-bit ReceiptID UUID format.');
+    }
+    final payload = Uint8List(_mediaWmPayloadBytes);
+    payload.setRange(0, 8, _mediaWmMagic);
+    payload.setRange(8, 24, uuidBytes);
+    final crc = _computeCrc32(payload.sublist(0, 24));
+    ByteData.sublistView(payload).setUint32(24, crc, Endian.little);
+    final mac = _Blake3.deriveKey(_mediaWmMacContext, payload.sublist(0, 28), 8);
+    payload.setRange(28, 36, mac);
+    return payload;
+  }
+
+  static WatermarkCheckResult? _verifyMediaContainerBytes(
+    Uint8List buf, {
+    required String filePath,
+  }) {
+    if (buf.length < _mediaWmPayloadBytes) return null;
+    final view = ByteData.sublistView(buf);
+    for (var pos = buf.length - _mediaWmPayloadBytes; pos >= 0; pos--) {
+      var magicOk = true;
+      for (var i = 0; i < 8; i++) {
+        if (buf[pos + i] != _mediaWmMagic[i]) {
+          magicOk = false;
+          break;
+        }
+      }
+      if (!magicOk) continue;
+
+      final expectedCrc = _computeCrc32(buf.sublist(pos, pos + 24));
+      final actualCrc = view.getUint32(pos + 24, Endian.little);
+      if (expectedCrc != actualCrc) continue;
+
+      final expectedMac = _Blake3.deriveKey(
+        _mediaWmMacContext,
+        buf.sublist(pos, pos + 28),
+        8,
+      );
+      var macOk = true;
+      for (var i = 0; i < 8; i++) {
+        if (buf[pos + 28 + i] != expectedMac[i]) {
+          macOk = false;
+          break;
+        }
+      }
+      if (!macOk) continue;
+
+      final receiptId = _formatUuid128(buf.sublist(pos + 8, pos + 24));
+      final ext = _lowerExtension(filePath);
+      final isVideo = videoExtensions.contains(ext);
+      return WatermarkCheckResult(
+        checked: true,
+        verified: true,
+        filePath: filePath,
+        receiptId: receiptId,
+        detail: isVideo
+            ? 'Verified 128-bit ReceiptID watermark (Video Container Fingerprint).'
+            : 'Verified 128-bit ReceiptID watermark (Audio Provenance Fingerprint).',
+      );
+    }
+    return null;
+  }
+
+  static String _lowerExtension(String path) {
+    final dot = path.lastIndexOf('.');
+    if (dot < 0 || dot + 1 >= path.length) return '';
+    return path.substring(dot + 1).toLowerCase();
   }
 
   static WatermarkCheckResult verifyBytes(

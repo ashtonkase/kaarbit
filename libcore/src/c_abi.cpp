@@ -159,14 +159,77 @@ int core_relay_configure(CoreNode* node, int enabled, uint32_t max_upload_kbps, 
     }
 }
 
-int core_verify_watermark(const char* audio_file_path, char* out_receipt_id_buf, size_t buf_len) {
-    if (!audio_file_path || !out_receipt_id_buf || buf_len < 37U) {
+int core_verify_watermark(const char* media_file_path, char* out_receipt_id_buf, size_t buf_len) {
+    if (!media_file_path || !out_receipt_id_buf || buf_len < 37U) {
         return -1;
     }
     try {
         std::string extracted_uuid;
         std::string err;
-        if (!p2p::core::extract_wav_watermark(std::filesystem::path(audio_file_path), extracted_uuid, err)) {
+        if (!p2p::core::extract_media_watermark(std::filesystem::path(media_file_path), extracted_uuid, err)) {
+            return -2;
+        }
+        if (extracted_uuid.size() + 1U > buf_len) {
+            return -3;
+        }
+        std::memcpy(out_receipt_id_buf, extracted_uuid.c_str(), extracted_uuid.size() + 1U);
+        return 0;
+    } catch (...) {
+        return -99;
+    }
+}
+
+int core_embed_media_watermark(const char* input_media_path, const char* output_media_path, const char* receipt_id_uuid) {
+    if (!input_media_path || !output_media_path || !receipt_id_uuid) {
+        return -1;
+    }
+    try {
+        std::string err;
+        if (!p2p::core::embed_media_watermark(
+                std::filesystem::path(input_media_path),
+                std::filesystem::path(output_media_path),
+                std::string_view(receipt_id_uuid),
+                err)) {
+            return -2;
+        }
+        return 0;
+    } catch (...) {
+        return -99;
+    }
+}
+
+int core_verify_pcm16_watermark(
+    const int16_t* samples,
+    size_t frame_count,
+    uint16_t channels,
+    char* out_receipt_id_buf,
+    size_t buf_len) {
+    if (!samples || frame_count == 0U || channels == 0U || !out_receipt_id_buf || buf_len < 37U) {
+        return -1;
+    }
+    try {
+        std::string extracted_uuid;
+        std::string err;
+        if (!p2p::core::extract_pcm16_watermark(samples, frame_count, channels, extracted_uuid, err)) {
+            return -2;
+        }
+        if (extracted_uuid.size() + 1U > buf_len) {
+            return -3;
+        }
+        std::memcpy(out_receipt_id_buf, extracted_uuid.c_str(), extracted_uuid.size() + 1U);
+        return 0;
+    } catch (...) {
+        return -99;
+    }
+}
+
+int core_verify_watermark_tag(const char* tag_value, char* out_receipt_id_buf, size_t buf_len) {
+    if (!tag_value || !out_receipt_id_buf || buf_len < 37U) {
+        return -1;
+    }
+    try {
+        std::string extracted_uuid;
+        if (!p2p::core::verify_watermark_metadata_tag(std::string_view(tag_value), extracted_uuid)) {
             return -2;
         }
         if (extracted_uuid.size() + 1U > buf_len) {

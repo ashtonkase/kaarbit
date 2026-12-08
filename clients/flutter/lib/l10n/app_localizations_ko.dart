@@ -233,7 +233,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get packPreview30s => '미리듣기 (30초)';
 
   @override
-  String get packWatchTrailer60s => '예고편 보기 (60초)';
+  String get packWatchTrailer60s => '미리보기 (2분)';
 
   @override
   String get packCopyShareUrl => '공유 링크 복사';

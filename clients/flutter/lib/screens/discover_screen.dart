@@ -143,7 +143,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         slivers: <Widget>[
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -342,23 +342,38 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ),
                   ],
 
-                  const SizedBox(height: 16),
-                  _RailHeader(title: l10n.browseCatalogTitle),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: <Widget>[
+                      Expanded(child: _RailHeader(title: l10n.browseCatalogTitle)),
+                      Text(
+                        '${discoverPacks.length} ${discoverPacks.length == 1 ? 'release' : 'releases'} online',
+                        style: const TextStyle(
+                          color: KaarbitTheme.textMuted,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
 
-                  // Clean Sort + Media Type + Trusted + Tag Filter Bar (flat borderless dark-gray pills)
+                  // Calm, spacious web-storefront-inspired filter header bar (owned2.png)
                   Container(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
                     decoration: BoxDecoration(
-                      color: KaarbitTheme.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: KaarbitTheme.border),
+                      color: KaarbitTheme.surface.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: KaarbitTheme.hairlineSoft),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         Wrap(
-                          spacing: 6,
+                          spacing: 8,
                           runSpacing: 8,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: <Widget>[
@@ -374,9 +389,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             const SizedBox(
                               height: 20,
                               child: VerticalDivider(
-                                width: 16,
+                                width: 18,
                                 thickness: 1,
-                                color: KaarbitTheme.border,
+                                color: KaarbitTheme.hairlineSoft,
                               ),
                             ),
                             ...DiscoveryMediaFilter.values.map((mf) {
@@ -390,9 +405,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             const SizedBox(
                               height: 20,
                               child: VerticalDivider(
-                                width: 16,
+                                width: 18,
                                 thickness: 1,
-                                color: KaarbitTheme.border,
+                                color: KaarbitTheme.hairlineSoft,
                               ),
                             ),
                             _buildFilterPillChip(
@@ -402,10 +417,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 12),
                         Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
+                          spacing: 8,
+                          runSpacing: 8,
                           children: <Widget>[
                             _buildPillChip(
                               label: l10n.filterAllTags,
@@ -489,11 +504,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             )
           else if (discoverPacks.isNotEmpty)
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
+              padding: const EdgeInsets.fromLTRB(24, 6, 24, 32),
               sliver: SliverLayoutBuilder(
                 builder: (context, constraints) {
-                  const maxExtent = 260.0;
-                  const spacing = 16.0;
+                  const maxExtent = 276.0;
+                  const spacing = 20.0;
                   final crossAxisCount = math.max(
                     1,
                     ((constraints.crossAxisExtent + spacing) /
@@ -506,7 +521,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             spacing * (crossAxisCount - 1)) /
                         crossAxisCount,
                   );
-                  final tileHeight = tileWidth + 154;
+                  final tileHeight = tileWidth + 186;
 
                   return SliverGrid(
                     gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
@@ -525,6 +540,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             pack: pack,
                             heroTag: heroTag,
                             playback: state.playback,
+                            activeDownload: state.activeDownloadForPack(
+                              pack.packId,
+                              trailerPackId: pack.trailerPackId,
+                            ),
                             checkoutUrl: state.api.packShareUrl(pack.packId),
                             onTap: () =>
                                 _openPackDetail(context, pack, heroTag),

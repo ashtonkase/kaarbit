@@ -38,6 +38,24 @@ class LibraryItem {
     return upper == 'MOVIE' || upper == 'VIDEO';
   }
 
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'pack_id': packId,
+        'seller_id': sellerId,
+        'pack_title': packTitle,
+        'artist': artist,
+        'media_type': mediaType,
+        'source': source,
+        'is_creator': isCreator,
+        'is_archived': isArchived,
+        'archived_at_utc': archivedAtUtc,
+        'created_at_utc': createdAtUtc,
+        'download_count': downloadCount,
+        'remaining_free_downloads': remainingFreeDownloads,
+        'next_redownload_fee_cents': nextRedownloadFeeCents,
+        'seeder_online': seederOnline,
+        'seeder_role': seederRole,
+      };
+
   factory LibraryItem.fromJson(Map<String, dynamic> json) {
     return LibraryItem(
       packId: (json['pack_id'] as String?) ?? '',

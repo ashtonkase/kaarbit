@@ -6,11 +6,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../l10n/app_localizations_en.dart';
+import '../models/node_models.dart';
 import '../models/pack_item.dart';
 import '../services/playback_controller.dart';
 import '../theme/kaarbit_theme.dart';
 import '../theme/motion.dart';
 import 'cover_artwork.dart';
+import 'download_progress_indicator.dart';
 
 class PackCard extends StatefulWidget {
   const PackCard({
@@ -23,6 +25,7 @@ class PackCard extends StatefulWidget {
     this.onTap,
     this.heroTag,
     this.playback,
+    this.activeDownload,
   });
 
   final PackItem pack;
@@ -33,6 +36,7 @@ class PackCard extends StatefulWidget {
   final VoidCallback? onTap;
   final String? heroTag;
   final PlaybackController? playback;
+  final PullProgress? activeDownload;
 
   @override
   State<PackCard> createState() => _PackCardState();
@@ -87,8 +91,10 @@ class _PackCardState extends State<PackCard> {
 
     Widget buildCard(bool isThisPackCurrent, bool isThisPackPlaying, double progress) {
       final elevated = _hoverExpanded || isThisPackCurrent;
+      final activeDl = widget.activeDownload;
+      final isDownloading = activeDl != null && activeDl.active;
       final durationOrTrackPill = pack.isVideo
-          ? '60s • VIDEO'
+          ? '2m • VIDEO'
           : '${pack.fileCount} ${pack.fileCount == 1 ? 'TRACK' : 'TRACKS'}';
 
       return MouseRegion(
@@ -98,7 +104,7 @@ class _PackCardState extends State<PackCard> {
         onEnter: (_) => _onPointerEnter(),
         onExit: (_) => _onPointerExit(),
         child: AnimatedScale(
-          scale: (!reduced && _hoverExpanded) ? 1.045 : 1.0,
+          scale: (!reduced && _hoverExpanded) ? 1.015 : 1.0,
           duration: reduced ? Duration.zero : const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           child: AnimatedContainer(
@@ -106,29 +112,24 @@ class _PackCardState extends State<PackCard> {
             curve: Curves.easeOutCubic,
             decoration: BoxDecoration(
               color: _hoverExpanded ? KaarbitTheme.elevated : KaarbitTheme.card,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: elevated
-                    ? KaarbitTheme.textPrimary.withValues(alpha: 0.72)
+                    ? KaarbitTheme.activeBorder
                     : KaarbitTheme.border,
-                width: elevated ? 1.4 : 1.0,
+                width: 1.0,
               ),
               boxShadow: _hoverExpanded
                   ? <BoxShadow>[
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.56),
-                        blurRadius: 24,
-                        offset: const Offset(0, 12),
-                      ),
-                      BoxShadow(
-                        color: KaarbitTheme.textPrimary.withValues(alpha: 0.08),
-                        blurRadius: 10,
-                        spreadRadius: 0.5,
+                        color: Colors.black.withValues(alpha: 0.36),
+                        blurRadius: 18,
+                        offset: const Offset(0, 8),
                       ),
                     ]
                   : <BoxShadow>[
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.16),
+                        color: Colors.black.withValues(alpha: 0.14),
                         blurRadius: 6,
                         offset: const Offset(0, 2),
                       ),
@@ -138,18 +139,18 @@ class _PackCardState extends State<PackCard> {
             child: Material(
               type: MaterialType.transparency,
               child: InkWell(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(16),
                 hoverColor: Colors.transparent,
                 onTap: widget.onTap,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
                       child: Stack(
                         children: <Widget>[
                           artwork,
-                          // Top-left: Media / Ownership badge
+                          // Top-left: Clean media badge or ownership pill (owned2.png calm hierarchy)
                           Positioned(
                             top: 8,
                             left: 8,
@@ -167,8 +168,8 @@ class _PackCardState extends State<PackCard> {
                                     ),
                                     decoration: BoxDecoration(
                                       color: KaarbitTheme.canvas
-                                          .withValues(alpha: 0.86),
-                                      borderRadius: BorderRadius.circular(999),
+                                          .withValues(alpha: 0.82),
+                                      borderRadius: BorderRadius.circular(6),
                                       border:
                                           Border.all(color: KaarbitTheme.border),
                                     ),
@@ -177,13 +178,13 @@ class _PackCardState extends State<PackCard> {
                                       style: const TextStyle(
                                         color: KaarbitTheme.textPrimary,
                                         fontSize: 9.5,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: 0.6,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 0.5,
                                       ),
                                     ),
                                   ),
                           ),
-                          // Top-right: High-contrast Warm Mayonnaise DIRECT corner badge
+                          // Top-right: Calm DIRECT badge
                           Positioned(
                             top: 8,
                             right: 8,
@@ -193,20 +194,35 @@ class _PackCardState extends State<PackCard> {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: KaarbitTheme.textPrimary,
-                                borderRadius: BorderRadius.circular(999),
+                                color: KaarbitTheme.canvas.withValues(alpha: 0.82),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: KaarbitTheme.border),
                               ),
                               child: const Text(
                                 'DIRECT',
                                 style: TextStyle(
-                                  color: KaarbitTheme.textOnAccent,
+                                  color: KaarbitTheme.textPrimary,
                                   fontSize: 9.5,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 0.6,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5,
                                 ),
                               ),
                             ),
                           ),
+                          // Live Download Progress overlay when this pack or its preview is downloading
+                          if (isDownloading)
+                            Positioned(
+                              left: 6,
+                              right: 6,
+                              bottom: 6,
+                              child: KaarbitDownloadProgressCard(
+                                key: Key('pack_card_download_${pack.packId}'),
+                                progress: activeDl,
+                                isPreview: pack.trailerPackId.isNotEmpty &&
+                                    activeDl.packId == pack.trailerPackId,
+                                compact: true,
+                              ),
+                            ),
                           // Live playing waveform + progress strip along bottom edge of artwork
                           if (isThisPackCurrent)
                             Positioned(
@@ -354,7 +370,7 @@ class _PackCardState extends State<PackCard> {
                     ),
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -369,22 +385,85 @@ class _PackCardState extends State<PackCard> {
                                   style: const TextStyle(
                                     color: KaarbitTheme.textPrimary,
                                     fontSize: 14.5,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -0.3,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  pack.artist.isNotEmpty
-                                      ? pack.artist
-                                      : pack.storeName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: KaarbitTheme.textMuted,
-                                    fontSize: 12,
-                                  ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: <Widget>[
+                                    if (pack.seederOnline) ...<Widget>[
+                                      const LivePulseDot(size: 6),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        pack.artist.isNotEmpty
+                                            ? pack.artist
+                                            : pack.storeName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: KaarbitTheme.textMuted,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                    if (pack.reputationTag.isNotEmpty) ...<Widget>[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: KaarbitTheme.elevated,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: KaarbitTheme.hairlineSoft,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          pack.reputationTag,
+                                          style: TextStyle(
+                                            color: pack.reputationTag == 'Trusted'
+                                                ? KaarbitTheme.ownedGreen
+                                                : KaarbitTheme.textMuted,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
+                                if (pack.tags.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: KaarbitTheme.surface,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: KaarbitTheme.hairlineSoft,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      pack.tags.first,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: KaarbitTheme.textMuted,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                             Row(
@@ -463,7 +542,7 @@ class _PackCardState extends State<PackCard> {
                                         size: 14,
                                       ),
                                       label: Text(
-                                        pack.isVideo ? '60s' : '30s',
+                                        pack.isVideo ? '2m' : '30s',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(fontSize: 11.5),

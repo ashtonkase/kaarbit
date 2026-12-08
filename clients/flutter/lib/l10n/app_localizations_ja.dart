@@ -233,7 +233,7 @@ class AppLocalizationsJa extends AppLocalizations {
   String get packPreview30s => 'プレビュー (30秒)';
 
   @override
-  String get packWatchTrailer60s => '予告編を見る (60秒)';
+  String get packWatchTrailer60s => 'プレビューを見る (2分)';
 
   @override
   String get packCopyShareUrl => '共有URLをコピー';

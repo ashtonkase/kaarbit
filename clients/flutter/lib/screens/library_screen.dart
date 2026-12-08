@@ -11,6 +11,7 @@ import '../theme/kaarbit_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/action_modals.dart';
 import '../widgets/cover_artwork.dart';
+import '../widgets/download_progress_indicator.dart';
 import '../widgets/kaarbit_cinema_video_player.dart';
 import '../widgets/kaarbit_inline_audio_player.dart';
 import '../widgets/netflix_rails.dart';
@@ -288,6 +289,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                   packId: liveGroup.packId,
                                   packTitle: liveGroup.title,
                                   isCreator: liveGroup.isCreator,
+                                  artist: liveGroup.artist,
+                                  isVideo: liveGroup.hasVideo,
                                 );
                               },
                               child: const Text('Delete'),
@@ -436,7 +439,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final localTracks = state.localTracks;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+      padding: const EdgeInsets.fromLTRB(24, 18, 24, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -682,6 +685,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               groups: continueGroups,
               selectedPackId: heroGroup?.packId ?? '',
               playback: state.playback,
+              pullProgress: state.pullProgress,
               showProgressBar: true,
               progressLookup: state.progressForPack,
               onSelect: (g) {
@@ -690,13 +694,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
               },
               onPlay: (g) => _playGroup(state, g),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
           ],
           _CinemaRailSection(
             title: 'OWNED ALBUMS & PACKS',
             groups: groups,
             selectedPackId: heroGroup?.packId ?? '',
             playback: state.playback,
+            pullProgress: state.pullProgress,
             showProgressBar: false,
             progressLookup: state.progressForPack,
             onSelect: (g) {
@@ -705,12 +710,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
             },
             onPlay: (g) => _playGroup(state, g),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 24),
           _CinemaRailSection(
             title: 'RECENTLY ADDED',
             groups: recentlyAdded,
             selectedPackId: heroGroup?.packId ?? '',
             playback: state.playback,
+            pullProgress: state.pullProgress,
             showProgressBar: false,
             progressLookup: state.progressForPack,
             onSelect: (g) {
@@ -865,8 +871,8 @@ class _LibraryCinemaHero extends StatelessWidget {
       height: 232,
       decoration: BoxDecoration(
         color: KaarbitTheme.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: KaarbitTheme.editorialBorder, width: 1.5),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: KaarbitTheme.border, width: 1.0),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -1055,6 +1061,7 @@ class _CinemaRailSection extends StatelessWidget {
     required this.groups,
     required this.selectedPackId,
     required this.playback,
+    required this.pullProgress,
     required this.showProgressBar,
     required this.progressLookup,
     required this.onSelect,
@@ -1065,6 +1072,7 @@ class _CinemaRailSection extends StatelessWidget {
   final List<_AlbumGroup> groups;
   final String selectedPackId;
   final PlaybackController playback;
+  final PullProgress pullProgress;
   final bool showProgressBar;
   final double Function(String packId) progressLookup;
   final ValueChanged<_AlbumGroup> onSelect;
@@ -1086,6 +1094,8 @@ class _CinemaRailSection extends StatelessWidget {
             final isSelected = grp.packId == selectedPackId;
             final progress = showProgressBar ? progressLookup(grp.packId) : 0.0;
             final isPlayingGrp = playback.isPlayingPack(grp.packId);
+            final isDownloadingGrp =
+                pullProgress.active && pullProgress.packId == grp.packId;
 
             return StaggeredEntrance(
               index: idx,
@@ -1134,6 +1144,18 @@ class _CinemaRailSection extends StatelessWidget {
                                   ),
                                 ),
                               ),
+                            if (isDownloadingGrp)
+                              Positioned(
+                                left: 6,
+                                right: 6,
+                                bottom: 6,
+                                child: KaarbitDownloadProgressCard(
+                                  key: Key('library_card_download_${grp.packId}'),
+                                  progress: pullProgress,
+                                  compact: true,
+                                ),
+                              ),
+                            if (!isDownloadingGrp)
                             Positioned(
                               right: 6,
                               bottom: 6,

@@ -377,6 +377,21 @@ if(WIN32)
     )
 
     add_test(NAME e2e_pass16_stale_session_and_mount_pipeline COMMAND e2e_pass16_stale_session_and_mount_pipeline)
+
+    add_executable(e2e_pass18_preview_clip_and_watermark
+        e2e_pass18_preview_clip_and_watermark.cpp
+    )
+    find_package(FFMPEG REQUIRED)
+    target_include_directories(e2e_pass18_preview_clip_and_watermark SYSTEM PRIVATE "${FFMPEG_INCLUDE_DIRS}")
+    target_link_libraries(e2e_pass18_preview_clip_and_watermark
+        PRIVATE
+            desktop_core
+            libcore
+            project_options
+            ${FFMPEG_LIBRARIES}
+    )
+
+    add_test(NAME e2e_pass18_preview_clip_and_watermark COMMAND e2e_pass18_preview_clip_and_watermark)
 endif()
 
 if(MSVC AND KAARBIT_ENABLE_ASAN)
@@ -410,6 +425,7 @@ if(MSVC AND KAARBIT_ENABLE_ASAN)
             e2e_pass14_inplace_update_and_preview
             e2e_pass15_clean_db_visibility
             e2e_pass16_stale_session_and_mount_pipeline
+            e2e_pass18_preview_clip_and_watermark
             PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_msvc_bin_dir}"
             ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1"

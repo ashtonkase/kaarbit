@@ -547,7 +547,7 @@ abstract class AppLocalizations {
   /// No description provided for @packWatchTrailer60s.
   ///
   /// In en, this message translates to:
-  /// **'Watch Trailer (60s)'**
+  /// **'Watch Preview (2m)'**
   String get packWatchTrailer60s;
 
   /// No description provided for @packCopyShareUrl.

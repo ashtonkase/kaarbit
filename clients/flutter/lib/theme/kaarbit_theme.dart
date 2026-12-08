@@ -6,7 +6,7 @@ class KaarbitTheme {
   static const String displayFontFamily = 'BarlowCondensed';
   static const String bodyFontFamily = 'NotoSans';
 
-  // Neutral Dark Gray Surfaces (Strict: zero blue tint, zero harsh pure white)
+  // Calm Neutral Dark Surfaces + Whisper-Soft Hairlines (owned2.png calm hierarchy)
   static const Color canvas = Color(0xFF0E1012);
   static const Color surface = Color(0xFF141619);
   static const Color card = Color(0xFF1B1E23);
@@ -16,20 +16,21 @@ class KaarbitTheme {
   static const Color chipUnselected = Color(0xFF1B1E23);
   static const Color chipSelected = Color(0xFFF4EEDB);
 
-  // Warm Mayonnaise Accents & Typography
+  // Warm Cream Typography & Whisper-Soft Hairlines
   static const Color textPrimary = Color(0xFFF4EEDB);
   static const Color textMuted = Color(0xFFB8B2A2);
   static const Color textOnAccent = Color(0xFF0E1012);
-  static const Color hairlineSoft = Color(0x1AF4EEDB); // #F4EEDB @ 10% opacity
-  static const Color border = Color(0x1FF4EEDB); // #F4EEDB @ ~12% opacity
-  static const Color hairline = Color(0x24F4EEDB); // #F4EEDB @ ~14% opacity
-  static const Color activeBorder = Color(0x73F4EEDB); // #F4EEDB @ 45% opacity
-  static const Color hoverGlow = Color(0x73F4EEDB); // #F4EEDB @ 45% opacity
-  static const Color editorialBorder = Color(0xFFF4EEDB); // Solid 1.5px editorial border
+  static const Color hairlineSoft = Color(0x12F4EEDB); // Whisper hairline @ 7%
+  static const Color border = Color(0x1AF4EEDB); // Soft calm border @ 10%
+  static const Color hairline = Color(0x21F4EEDB); // Subtle divider @ 13%
+  static const Color activeBorder = Color(0x4DF4EEDB); // Gentle highlight @ 30%
+  static const Color hoverGlow = Color(0x38F4EEDB); // Soft hover @ 22%
+  static const Color editorialBorder = Color(0x2BF4EEDB); // Calm frame border @ 17%
 
-  // Semantic aliases (zero blue)
+  // Semantic accents
   static const Color accent = elevated;
   static const Color accentHover = textPrimary;
+  static const Color calmBlue = Color(0xFF3B82F6);
 
   static const Color ownedGreen = Color(0xFF34D399);
   static const Color creatorCyan = textPrimary;
@@ -55,37 +56,37 @@ class KaarbitTheme {
     );
   }
 
-  /// Bold condensed uppercase italic/slanted sidebar navigation type.
+  /// Calm, legible upright navigation typography for effortless desktop scanning.
   static TextStyle editorialNav({
-    double fontSize = 19,
-    double letterSpacing = -0.6,
-    double height = 0.96,
+    double fontSize = 13.5,
+    double letterSpacing = 0.3,
+    double height = 1.2,
     Color color = textPrimary,
   }) {
     return TextStyle(
-      fontFamily: displayFontFamily,
+      fontFamily: bodyFontFamily,
       color: color,
       fontSize: fontSize,
-      fontWeight: FontWeight.w800,
-      fontStyle: FontStyle.italic,
+      fontWeight: FontWeight.w600,
+      fontStyle: FontStyle.normal,
       letterSpacing: letterSpacing,
       height: height,
     );
   }
 
-  /// Tightly-tracked bold editorial section header for Netflix/Steam rails & views.
+  /// Calm, spacious section header.
   static TextStyle editorialSection({
-    double fontSize = 22,
-    double letterSpacing = -0.8,
+    double fontSize = 20,
+    double letterSpacing = -0.3,
     Color color = textPrimary,
   }) {
     return TextStyle(
       fontFamily: displayFontFamily,
       color: color,
       fontSize: fontSize,
-      fontWeight: FontWeight.w800,
+      fontWeight: FontWeight.w700,
       letterSpacing: letterSpacing,
-      height: 0.98,
+      height: 1.05,
     );
   }
 
@@ -234,7 +235,7 @@ class KaarbitTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           side: const BorderSide(color: border),
         ),
       ),
@@ -243,7 +244,7 @@ class KaarbitTheme {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: activeBorder, width: 1.2),
+          side: const BorderSide(color: border, width: 1.0),
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
@@ -310,7 +311,7 @@ class KaarbitTheme {
           fontSize: 12,
           fontWeight: FontWeight.w800,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: scrubberFill,

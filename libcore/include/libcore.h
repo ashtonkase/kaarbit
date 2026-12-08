@@ -37,8 +37,11 @@ int core_buyer_pull_pack(CoreNode* node, const char* pack_id, const uint8_t* rec
 // Relay Mode (PC Only, Opt-In)
 int core_relay_configure(CoreNode* node, int enabled, uint32_t max_upload_kbps, uint64_t max_cache_bytes);
 
-// Provenance / Watermark Verification
-int core_verify_watermark(const char* audio_file_path, char* out_receipt_id_buf, size_t buf_len);
+// Provenance / Watermark Verification & Embedding (Audio & Video)
+int core_verify_watermark(const char* media_file_path, char* out_receipt_id_buf, size_t buf_len);
+int core_embed_media_watermark(const char* input_media_path, const char* output_media_path, const char* receipt_id_uuid);
+int core_verify_pcm16_watermark(const int16_t* samples, size_t frame_count, uint16_t channels, char* out_receipt_id_buf, size_t buf_len);
+int core_verify_watermark_tag(const char* tag_value, char* out_receipt_id_buf, size_t buf_len);
 
 // Node Telemetry
 uint32_t    core_get_active_connections(CoreNode* node);

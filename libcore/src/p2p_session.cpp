@@ -393,9 +393,9 @@ std::string generate_random_peer_id() {
 }
 
 bool is_supported_media_extension(std::string_view ext_lower) noexcept {
-    static constexpr std::array<std::string_view, 14> kSupported = {
+    static constexpr std::array<std::string_view, 15> kSupported = {
         ".wav", ".flac", ".mp3", ".ogg", ".aac", ".m4a",
-        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm", ".avi",
+        ".aiff", ".aif", ".opus", ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
     };
     for (const auto candidate : kSupported) {
         if (ext_lower == candidate) {
@@ -415,7 +415,8 @@ std::string lowercase_extension(const std::filesystem::path& p) {
 
 bool is_video_extension(std::string_view ext_lower) noexcept {
     return ext_lower == ".mp4" || ext_lower == ".mov" ||
-           ext_lower == ".mkv" || ext_lower == ".webm";
+           ext_lower == ".mkv" || ext_lower == ".webm" ||
+           ext_lower == ".avi" || ext_lower == ".m4v";
 }
 
 bool scan_media_files_in_path(
@@ -756,9 +757,10 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                                                          !seller_pack.media_rel_paths[idx].empty())
                                     ? seller_pack.media_rel_paths[idx]
                                     : src.filename().generic_string();
-                                if (lowercase_extension(src) == ".wav") {
-                                    const auto wm_track = tmp_dir / (std::to_string(idx) + ".wav");
-                                    if (!embed_wav_watermark(src, wm_track, tok.receipt_id, err)) {
+                                const std::string src_ext = lowercase_extension(src);
+                                if (is_supported_watermark_media_extension(src)) {
+                                    const auto wm_track = tmp_dir / (std::to_string(idx) + src_ext);
+                                    if (!embed_media_watermark(src, wm_track, tok.receipt_id, err)) {
                                         prep_ok = false;
                                         break;
                                     }
@@ -803,14 +805,15 @@ struct InboundPeerSession : public std::enable_shared_from_this<InboundPeerSessi
                             break;
                         }
                     } else {
-                        if (lowercase_extension(seller_pack.source_wav_path) == ".wav") {
-                            // Direct Seller pull: deterministic DSP watermark with ReceiptID.
+                        const std::string src_ext = lowercase_extension(seller_pack.source_wav_path);
+                        if (is_supported_watermark_media_extension(seller_pack.source_wav_path)) {
+                            // Direct Seller pull: deterministic watermark (DSP for WAV, authenticated container fingerprint for video/other audio).
                             const auto wm_path =
-                                eng->storage_dir() / "seller_watermarked" / (tok.pack_id + "_" + tok.receipt_id + ".wav");
+                                eng->storage_dir() / "seller_watermarked" / (tok.pack_id + "_" + tok.receipt_id + src_ext);
                             std::error_code ec;
                             if (!std::filesystem::exists(wm_path, ec)) {
                                 const auto tmp_path = wm_path.string() + "." + remote_peer_id + ".tmp";
-                                if (!embed_wav_watermark(
+                                if (!embed_media_watermark(
                                         seller_pack.source_wav_path,
                                         tmp_path,
                                         tok.receipt_id,
@@ -2884,9 +2887,9 @@ int NodeEngine::buyer_pull_pack(
             }
             completed_file_label = std::to_string(unpacked_files.size()) + " files";
             callback_output_path = pack_output_dir.string();
-        } else if (lowercase_extension(final_output_path) == ".wav") {
-            // Locally embed Buyer's 128-bit ReceiptID watermark into the decrypted audio.
-            if (!embed_wav_watermark(plain_path, final_output_path, parsed_receipt.receipt_id, err)) {
+        } else if (is_supported_watermark_media_extension(final_output_path)) {
+            // Locally embed Buyer's 128-bit ReceiptID watermark into the decrypted audio/video file.
+            if (!embed_media_watermark(plain_path, final_output_path, parsed_receipt.receipt_id, err)) {
                 std::error_code ec;
                 std::filesystem::remove(enc_path, ec);
                 std::filesystem::remove(plain_path, ec);

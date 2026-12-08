@@ -1,5 +1,6 @@
 #include "desktop/media_preview.hpp"
 #include "desktop/video_player.hpp"
+#include "libcore.h"
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -8,8 +9,10 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
 #include <libavutil/mathematics.h>
+#include <libswresample/swresample.h>
 }
 #include <miniaudio.h>
 #if defined(_MSC_VER)
@@ -383,7 +386,14 @@ bool remux_stream_copy_capped(
         out_st->codecpar->codec_tag = 0;
         out_st->avg_frame_rate = in_st->avg_frame_rate;
         out_st->r_frame_rate = in_st->r_frame_rate;
+        out_st->duration = AV_NOPTS_VALUE;
+        if (out_st->metadata != nullptr) {
+            av_dict_free(&out_st->metadata);
+        }
         stream_map[i] = out_stream_idx++;
+    }
+    if (out_guard.ctx->metadata != nullptr) {
+        av_dict_free(&out_guard.ctx->metadata);
     }
 
     if (require_video_stream && primary_video_in_idx < 0) {
@@ -436,6 +446,7 @@ bool remux_stream_copy_capped(
     std::vector<int64_t> first_ts(nb_streams, 0);
     std::vector<int64_t> last_out_dts(nb_streams, AV_NOPTS_VALUE);
     std::vector<bool> stream_done(nb_streams, false);
+    std::vector<std::uint64_t> stream_packet_count(nb_streams, 0ULL);
     std::uint64_t packets_written = 0;
 
     while (!is_cancelled(cancel_flag) && av_read_frame(in_guard.ctx, pkt_guard.pkt) >= 0) {
@@ -475,7 +486,22 @@ bool remux_stream_copy_capped(
                 }
                 continue;
             }
+        } else {
+            // Fallback frame-count cap if container lacks packet timestamps.
+            const double fps = (in_st->avg_frame_rate.num > 0 && in_st->avg_frame_rate.den > 0)
+                ? av_q2d(in_st->avg_frame_rate)
+                : 30.0;
+            const auto est_max_pkts = static_cast<std::uint64_t>(std::max(1.0, std::ceil(max_seconds * std::max(fps, 1.0))));
+            if (stream_packet_count[static_cast<std::size_t>(in_idx)] >= est_max_pkts) {
+                stream_done[static_cast<std::size_t>(in_idx)] = true;
+                av_packet_unref(pkt);
+                if (in_idx == primary_video_in_idx) {
+                    break;
+                }
+                continue;
+            }
         }
+        ++stream_packet_count[static_cast<std::size_t>(in_idx)];
 
         if (have_first_ts[static_cast<std::size_t>(in_idx)]) {
             const int64_t base_ts = first_ts[static_cast<std::size_t>(in_idx)];
@@ -726,14 +752,234 @@ bool trim_movie_trailer_60s(
     out_was_trimmed = true;
     const std::string ext = lowercase_ext(output_trailer_path);
     const bool use_faststart = (ext == ".mp4" || ext == ".mov" || ext == ".m4v");
-    return remux_stream_copy_capped(
+    if (!remux_stream_copy_capped(
+            source_video_path,
+            output_trailer_path,
+            max_seconds,
+            use_faststart,
+            true,
+            out_error,
+            cancel_flag)) {
+        return false;
+    }
+
+    // Hard verification: never allow a preview file longer than max_seconds to be cached/served.
+    double verified_dur = 0.0;
+    std::string probe_err;
+    if (probe_media_duration_seconds(output_trailer_path, verified_dur, probe_err) &&
+        verified_dur > max_seconds + 2.5) {
+        std::filesystem::remove(output_trailer_path, ec);
+        out_error = format_preview_error(
+            "duration_cap",
+            "Clipped preview duration (" + std::to_string(verified_dur) +
+                "s) exceeded hard cap (" + std::to_string(max_seconds) + "s)");
+        return false;
+    }
+    return true;
+}
+
+bool clip_video_preview_120s(
+    const std::filesystem::path& source_video_path,
+    const std::filesystem::path& output_preview_path,
+    bool& out_was_trimmed,
+    std::string& out_error,
+    double max_seconds,
+    const std::atomic<bool>* cancel_flag) {
+    const double effective_cap = (max_seconds > 0.0)
+        ? std::min(max_seconds, kMaxVideoPreviewSeconds)
+        : kMaxVideoPreviewSeconds;
+    return trim_movie_trailer_60s(
         source_video_path,
-        output_trailer_path,
-        max_seconds,
-        use_faststart,
-        true,
+        output_preview_path,
+        out_was_trimmed,
         out_error,
+        effective_cap,
         cancel_flag);
+}
+
+bool verify_media_watermark_with_ffmpeg(
+    const std::filesystem::path& media_path,
+    std::string& out_receipt_id_uuid,
+    std::string& out_method,
+    std::string& out_error) {
+    out_receipt_id_uuid.clear();
+    out_method.clear();
+
+    AvFormatInputGuard in_guard{};
+    if (!open_ffmpeg_input(media_path, in_guard, nullptr, out_error)) {
+        return false;
+    }
+    AVFormatContext* fmt_ctx = in_guard.ctx;
+    if (fmt_ctx == nullptr) {
+        out_error = "FFmpeg failed to open media format context";
+        return false;
+    }
+
+    auto check_dict = [&](const AVDictionary* dict) -> bool {
+        if (dict == nullptr) {
+            return false;
+        }
+        const AVDictionaryEntry* tag = nullptr;
+        char receipt_buf[64]{};
+        while ((tag = av_dict_get(dict, "", tag, AV_DICT_IGNORE_SUFFIX)) != nullptr) {
+            if (tag->value != nullptr &&
+                core_verify_watermark_tag(tag->value, receipt_buf, sizeof(receipt_buf)) == 0) {
+                out_receipt_id_uuid = receipt_buf;
+                out_method = "Container Metadata Fingerprint";
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (check_dict(fmt_ctx->metadata)) {
+        return true;
+    }
+
+    int audio_stream_idx = -1;
+    for (unsigned int i = 0; i < fmt_ctx->nb_streams; ++i) {
+        const AVStream* st = fmt_ctx->streams[i];
+        if (st == nullptr) {
+            continue;
+        }
+        if (check_dict(st->metadata)) {
+            return true;
+        }
+        if (audio_stream_idx < 0 && st->codecpar != nullptr &&
+            st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            audio_stream_idx = static_cast<int>(i);
+        }
+    }
+
+    if (audio_stream_idx < 0) {
+        out_error = "No embedded metadata watermark or audio track found";
+        return false;
+    }
+
+    const AVStream* audio_st = fmt_ctx->streams[audio_stream_idx];
+    const AVCodec* decoder = avcodec_find_decoder(audio_st->codecpar->codec_id);
+    if (decoder == nullptr) {
+        out_error = "Audio codec decoder unavailable for watermark scan";
+        return false;
+    }
+
+    AVCodecContext* dec_ctx = avcodec_alloc_context3(decoder);
+    if (dec_ctx == nullptr) {
+        out_error = "avcodec_alloc_context3 failed";
+        return false;
+    }
+    struct CodecGuard {
+        AVCodecContext* c{nullptr};
+        ~CodecGuard() { if (c != nullptr) avcodec_free_context(&c); }
+    } dec_guard{dec_ctx};
+
+    if (avcodec_parameters_to_context(dec_ctx, audio_st->codecpar) < 0 ||
+        avcodec_open2(dec_ctx, decoder, nullptr) < 0) {
+        out_error = "Failed to open audio decoder for watermark scan";
+        return false;
+    }
+
+    const int channels = std::clamp(dec_ctx->ch_layout.nb_channels > 0 ? dec_ctx->ch_layout.nb_channels : 2, 1, 8);
+    const int sample_rate = dec_ctx->sample_rate > 0 ? dec_ctx->sample_rate : 44100;
+
+    AVChannelLayout out_layout{};
+    av_channel_layout_default(&out_layout, channels);
+    SwrContext* swr_ctx = nullptr;
+    const int swr_rc = swr_alloc_set_opts2(
+        &swr_ctx,
+        &out_layout,
+        AV_SAMPLE_FMT_S16,
+        sample_rate,
+        &dec_ctx->ch_layout,
+        dec_ctx->sample_fmt,
+        sample_rate,
+        0,
+        nullptr);
+    av_channel_layout_uninit(&out_layout);
+    if (swr_rc < 0 || swr_ctx == nullptr || swr_init(swr_ctx) < 0) {
+        if (swr_ctx != nullptr) {
+            swr_free(&swr_ctx);
+        }
+        out_error = "Failed to initialize audio resampler for watermark scan";
+        return false;
+    }
+    struct SwrGuard {
+        SwrContext* s{nullptr};
+        ~SwrGuard() { if (s != nullptr) swr_free(&s); }
+    } swr_guard{swr_ctx};
+
+    AvPacketGuard pkt_guard{av_packet_alloc()};
+    AVFrame* frame = av_frame_alloc();
+    struct FrameGuard {
+        AVFrame* f{nullptr};
+        ~FrameGuard() { if (f != nullptr) av_frame_free(&f); }
+    } frame_guard{frame};
+    if (pkt_guard.pkt == nullptr || frame == nullptr) {
+        out_error = "Failed to allocate FFmpeg packet/frame";
+        return false;
+    }
+
+    // Decode up to 15 seconds of audio to interleaved 16-bit PCM for DSP correlation.
+    const std::size_t max_frames = static_cast<std::size_t>(std::min<int>(sample_rate, 96000)) * 15U;
+    std::vector<std::int16_t> pcm;
+    pcm.reserve(std::min<std::size_t>(max_frames, 262144U) * static_cast<std::size_t>(channels));
+    std::size_t frames_collected = 0;
+
+    while (frames_collected < max_frames && av_read_frame(fmt_ctx, pkt_guard.pkt) >= 0) {
+        if (pkt_guard.pkt->stream_index != audio_stream_idx) {
+            av_packet_unref(pkt_guard.pkt);
+            continue;
+        }
+        if (avcodec_send_packet(dec_ctx, pkt_guard.pkt) >= 0) {
+            while (frames_collected < max_frames && avcodec_receive_frame(dec_ctx, frame) == 0) {
+                const int out_max = static_cast<int>(
+                    av_rescale_rnd(
+                        swr_get_delay(swr_ctx, sample_rate) + frame->nb_samples,
+                        sample_rate,
+                        sample_rate,
+                        AV_ROUND_UP));
+                if (out_max > 0) {
+                    const std::size_t prev_samples = pcm.size();
+                    pcm.resize(prev_samples + static_cast<std::size_t>(out_max) * static_cast<std::size_t>(channels));
+                    auto* dst_ptr = reinterpret_cast<std::uint8_t*>(pcm.data() + prev_samples);
+                    const int converted = swr_convert(
+                        swr_ctx,
+                        &dst_ptr,
+                        out_max,
+                        const_cast<const std::uint8_t**>(frame->extended_data),
+                        frame->nb_samples);
+                    if (converted > 0) {
+                        pcm.resize(prev_samples + static_cast<std::size_t>(converted) * static_cast<std::size_t>(channels));
+                        frames_collected += static_cast<std::size_t>(converted);
+                    } else {
+                        pcm.resize(prev_samples);
+                    }
+                }
+                av_frame_unref(frame);
+            }
+        }
+        av_packet_unref(pkt_guard.pkt);
+    }
+
+    if (frames_collected == 0U) {
+        out_error = "Audio stream contained 0 decodable PCM frames";
+        return false;
+    }
+
+    char receipt_buf[64]{};
+    if (core_verify_pcm16_watermark(
+            pcm.data(),
+            frames_collected,
+            static_cast<std::uint16_t>(channels),
+            receipt_buf,
+            sizeof(receipt_buf)) == 0) {
+        out_receipt_id_uuid = receipt_buf;
+        out_method = "Decoded Audio Track DSP Watermark";
+        return true;
+    }
+
+    out_error = "No valid Kaarbit watermark found in container metadata or audio track";
+    return false;
 }
 
 } // namespace desktop

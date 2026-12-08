@@ -576,7 +576,11 @@ struct PullProgressState {
     std::string pack_id;
     std::uint32_t chunks_done{0};
     std::uint32_t chunks_total{0};
+    std::uint64_t downloaded_bytes{0};
+    std::uint64_t total_bytes{0};
+    double percent{0.0};
     double speed_kbps{0.0};
+    double speed_mbps{0.0};
     int status_code{0};
     std::string status_message;
     std::string final_path;

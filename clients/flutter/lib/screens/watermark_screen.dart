@@ -2,10 +2,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/watermark_verifier.dart';
 import '../state/app_state.dart';
 import '../theme/kaarbit_theme.dart';
 
-/// 1-to-1 mirror of `render_inspector_view` in `clients/desktop/src/ui_shell.cpp`.
+/// Multi-format Watermark & Provenance Fingerprint Inspector for all supported
+/// KAARBIT video and audio formats.
 class WatermarkScreen extends StatefulWidget {
   const WatermarkScreen({super.key, required this.appState});
 
@@ -16,31 +18,31 @@ class WatermarkScreen extends StatefulWidget {
 }
 
 class _WatermarkScreenState extends State<WatermarkScreen> {
-  final _wavPathCtrl = TextEditingController();
+  final _mediaPathCtrl = TextEditingController();
   bool _checking = false;
 
   @override
   void dispose() {
-    _wavPathCtrl.dispose();
+    _mediaPathCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _browseWav() async {
+  Future<void> _browseMedia() async {
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
-      allowedExtensions: const <String>['wav'],
-      dialogTitle: 'Select WAV File to Verify',
+      allowedExtensions: WatermarkVerifier.supportedExtensions,
+      dialogTitle: 'Select Audio or Video File to Verify',
     );
     final path = picked?.path;
     if (path == null || path.isEmpty) return;
-    _wavPathCtrl.text = path;
+    _mediaPathCtrl.text = path;
     await _verify();
   }
 
   Future<void> _verify() async {
     setState(() => _checking = true);
     try {
-      await widget.appState.verifyWatermark(_wavPathCtrl.text.trim());
+      await widget.appState.verifyWatermark(_mediaPathCtrl.text.trim());
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -51,16 +53,16 @@ class _WatermarkScreenState extends State<WatermarkScreen> {
     final result = widget.appState.lastWatermarkResult;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
       children: <Widget>[
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 740),
+            constraints: const BoxConstraints(maxWidth: 780),
             child: Container(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(26),
               decoration: BoxDecoration(
                 color: KaarbitTheme.surface,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: KaarbitTheme.border),
               ),
               child: Column(
@@ -70,41 +72,81 @@ class _WatermarkScreenState extends State<WatermarkScreen> {
                     'Watermark Provenance Inspector',
                     style: TextStyle(
                       color: KaarbitTheme.accentHover,
-                      fontSize: 20,
+                      fontSize: 22,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   const Text(
-                    'Verify any local .wav file for an embedded 128-bit ReceiptID watermark.',
+                    'Verify any supported KAARBIT video or audio file for an embedded 128-bit ReceiptID provenance watermark.',
                     style: TextStyle(
                       color: KaarbitTheme.textMuted,
-                      fontSize: 13,
+                      fontSize: 13.5,
+                      height: 1.4,
                     ),
                   ),
-                  const Divider(height: 24),
-                  const Text('WAV File', style: TextStyle(fontSize: 12)),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: WatermarkVerifier.supportedExtensions
+                        .map(
+                          (ext) => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KaarbitTheme.card,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: KaarbitTheme.hairlineSoft,
+                              ),
+                            ),
+                            child: Text(
+                              '.${ext.toUpperCase()}',
+                              style: const TextStyle(
+                                color: KaarbitTheme.textMuted,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(growable: false),
+                  ),
+                  const Divider(height: 28),
+                  const Text(
+                    'Media File (Video or Audio)',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: KaarbitTheme.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: <Widget>[
                       Expanded(
                         child: TextField(
                           key: const Key('watermark_wav_input'),
-                          controller: _wavPathCtrl,
+                          controller: _mediaPathCtrl,
                           decoration: const InputDecoration(
-                            hintText: 'Select or enter path to a 16-bit PCM .wav file...',
+                            hintText:
+                                'Select or enter path to a video or audio file (.mp4, .mkv, .wav, .mp3, .flac...)',
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 12),
                       OutlinedButton.icon(
-                        onPressed: _checking ? null : _browseWav,
+                        key: const Key('watermark_browse_btn'),
+                        onPressed: _checking ? null : _browseMedia,
                         icon: const Icon(Icons.folder_open_rounded, size: 16),
-                        label: const Text('Browse WAV...'),
+                        label: const Text('Browse Media...'),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 16),
                   ElevatedButton.icon(
                     key: const Key('verify_watermark_btn'),
                     onPressed: _checking ? null : _verify,
@@ -112,10 +154,10 @@ class _WatermarkScreenState extends State<WatermarkScreen> {
                     label: Text(_checking ? 'Verifying...' : 'Verify Watermark'),
                   ),
                   if (result != null && result.checked) ...<Widget>[
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 20),
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
                         color: KaarbitTheme.card,
                         borderRadius: BorderRadius.circular(12),
@@ -142,7 +184,17 @@ class _WatermarkScreenState extends State<WatermarkScreen> {
                                   'Embedded ReceiptID: ${result.receiptId}',
                                   style: const TextStyle(fontSize: 13),
                                 ),
-                                const SizedBox(height: 10),
+                                if (result.detail.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    result.detail,
+                                    style: const TextStyle(
+                                      color: KaarbitTheme.textMuted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
                                 OutlinedButton.icon(
                                   onPressed: () {
                                     Clipboard.setData(

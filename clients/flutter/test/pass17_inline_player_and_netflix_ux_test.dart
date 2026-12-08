@@ -431,7 +431,7 @@ void main() {
       expect(find.text('Cyber Lagos'), findsOneWidget);
       expect(find.text('Neon Series • Ep 1'), findsOneWidget);
       expect(find.text('DIRECT'), findsWidgets);
-      expect(find.text('PREVIEW 60s'), findsOneWidget);
+      expect(find.text('PREVIEW 120s'), findsOneWidget);
       expect(find.byKey(const Key('cinema_scrub_bar')), findsOneWidget);
       expect(find.byKey(const Key('cinema_center_rewind_10')), findsOneWidget);
       expect(find.byKey(const Key('cinema_center_forward_10')), findsOneWidget);

@@ -677,9 +677,9 @@ void run_desktop_pass5_checks(const control_plane::ServerConfig& cfg, std::uint1
 
     const auto movie_folder = temp_root / "movie_pack";
     const auto main_mp4 = movie_folder / "feature.mp4";
-    const auto long_trailer_mp4 = temp_root / "assets" / "long_trailer_75s.mp4";
+    const auto long_trailer_mp4 = temp_root / "assets" / "long_trailer_135s.mp4";
     generate_mp4_video_seconds(main_mp4, 128, 96, 10, 3);
-    generate_mp4_video_seconds(long_trailer_mp4, 128, 96, 10, 75); // 75s MP4 -> must trim to <= 60s
+    generate_mp4_video_seconds(long_trailer_mp4, 128, 96, 10, 135); // 135s MP4 -> must trim to <= 120s
 
     const std::string seller_id = desktop::DesktopController::generate_uuid_v4();
     const std::string buyer_id = desktop::DesktopController::generate_uuid_v4();
@@ -794,15 +794,15 @@ void run_desktop_pass5_checks(const control_plane::ServerConfig& cfg, std::uint1
     double movie_prev_dur = 0.0;
     require(desktop::probe_media_duration_seconds(movie_prev_path, movie_prev_dur, err),
             "probe movie trailer failed: " + err);
-    require(movie_prev_dur <= 60.05 && movie_prev_dur >= 58.0,
-            "Movie trailer duration must be <= 60s (capped from 75s), got: " + std::to_string(movie_prev_dur));
+    require(movie_prev_dur <= 120.05 && movie_prev_dur >= 118.0,
+            "Movie trailer duration must be <= 120s (capped from 135s), got: " + std::to_string(movie_prev_dur));
     desktop::VideoMediaInfo vinfo{};
     require(desktop::VideoPlayer::verify_video_decodable(movie_prev_path, vinfo, err),
-            "Capped 60s movie trailer failed VideoPlayer verify: " + err);
+            "Capped 120s movie trailer failed VideoPlayer verify: " + err);
     const std::size_t moov_off = find_fourcc_offset(movie_prev_path, "moov");
     const std::size_t mdat_off = find_fourcc_offset(movie_prev_path, "mdat");
     require(moov_off != std::string::npos && mdat_off != std::string::npos && moov_off < mdat_off,
-            "Capped 60s MP4 trailer must have +faststart (moov before mdat)");
+            "Capped 120s MP4 trailer must have +faststart (moov before mdat)");
 
     // Verify secondary playback caps in AudioPlayer & VideoPlayer
     require(buyer.audio_player().load_file(long_wav, err), "AudioPlayer load_file failed");
