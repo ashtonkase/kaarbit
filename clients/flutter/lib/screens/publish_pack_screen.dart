@@ -494,7 +494,7 @@ class _PublishPackScreenState extends State<PublishPackScreen> {
                                       const SizedBox(height: 2),
                                       Text(
                                         'Creator Payable: $payable'
-                                        '${state.isLocalNodeConnected && state.nodeStatus.peerId.isNotEmpty ? '  •  Node ${state.nodeStatus.peerId.substring(0, state.nodeStatus.peerId.length > 8 ? 8 : state.nodeStatus.peerId.length)} (${state.nodeStatus.activeConnections} P2P)' : ''}',
+                                        '${state.isLocalNodeConnected && state.nodeStatus.peerId.isNotEmpty ? '  •  Node ${state.nodeStatus.peerId.substring(0, state.nodeStatus.peerId.length > 8 ? 8 : state.nodeStatus.peerId.length)} (${state.nodeStatus.activeConnections} Active)' : ''}',
                                         style: TextStyle(
                                           color: isOpen
                                               ? KaarbitTheme.textOnAccent

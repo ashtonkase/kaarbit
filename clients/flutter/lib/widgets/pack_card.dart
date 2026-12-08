@@ -90,7 +90,7 @@ class PackCard extends StatelessWidget {
                           ),
                         ),
                 ),
-                // Top-right: High-contrast Warm Mayonnaise P2P corner badge
+                // Top-right: High-contrast Warm Mayonnaise DIRECT corner badge
                 Positioned(
                   top: 8,
                   right: 8,
@@ -104,7 +104,7 @@ class PackCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: const Text(
-                      'P2P',
+                      'DIRECT',
                       style: TextStyle(
                         color: KaarbitTheme.textOnAccent,
                         fontSize: 9.5,

@@ -1380,6 +1380,24 @@ void NodeEngine::handle_ws_message(const std::string& raw_text) {
         return;
     }
 
+    if (msg.type == "heartbeat_ack") {
+        {
+            std::lock_guard lock(ws_mutex_);
+            ++heartbeat_ack_seq_;
+        }
+        ws_cv_.notify_all();
+        return;
+    }
+
+    if (msg.type == "pack_announced") {
+        {
+            std::lock_guard lock(ws_mutex_);
+            ++pack_announced_seq_;
+        }
+        ws_cv_.notify_all();
+        return;
+    }
+
     if (msg.type == "seeder_info") {
         {
             std::lock_guard lock(ws_mutex_);
@@ -1792,19 +1810,34 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
     }
 
     if (should_announce && ensure_ws_connected()) {
-        (void)send_ws_text(to_json(WsOutboundHeartbeat{
+        std::uint64_t hb_before = 0;
+        std::uint64_t ann_before = 0;
+        {
+            std::lock_guard lock(ws_mutex_);
+            hb_before = heartbeat_ack_seq_;
+            ann_before = pack_announced_seq_;
+        }
+        const bool hb_sent = send_ws_text(to_json(WsOutboundHeartbeat{
             .type = "heartbeat",
             .store_id = peer_id_,
             .seller_id = peer_id_,
             .store_name = cur_store_name,
             .store_icon_b64 = cur_store_icon,
         }));
+        if (hb_sent) {
+            std::unique_lock lock(ws_mutex_);
+            ws_cv_.wait_for(lock, std::chrono::milliseconds{1500}, [&]() {
+                return stopping_.load(std::memory_order_acquire) ||
+                       !ws_open_ ||
+                       heartbeat_ack_seq_ > hb_before;
+            });
+        }
         (void)send_ws_text(to_json(WsOutboundPublishRelayKey{
             .type = "publish_relay_key",
             .pack_id = pack_id,
             .canonical_key_hex = bytes_to_hex(key),
         }));
-        (void)send_ws_text(to_json(WsOutboundAnnouncePack{
+        const bool ann_sent = send_ws_text(to_json(WsOutboundAnnouncePack{
             .type = "announce_pack",
             .pack_id = pack_id,
             .peer_id = peer_id_,
@@ -1825,6 +1858,14 @@ int NodeEngine::seller_mount_folder(const std::string& pack_id, const std::files
             .track_names = std::move(announced_tracks),
             .tags = std::move(tags),
         }));
+        if (ann_sent) {
+            std::unique_lock lock(ws_mutex_);
+            ws_cv_.wait_for(lock, std::chrono::milliseconds{1500}, [&]() {
+                return stopping_.load(std::memory_order_acquire) ||
+                       !ws_open_ ||
+                       pack_announced_seq_ > ann_before;
+            });
+        }
     }
 
     return 0;
@@ -1902,7 +1943,7 @@ int NodeEngine::seller_set_store_meta(std::string store_name, std::string store_
     return 0;
 }
 
-void NodeEngine::announce_all_seller_packs() {
+std::size_t NodeEngine::announce_all_seller_packs() {
     std::vector<MountedPack> trailers;
     std::vector<MountedPack> mains;
     {
@@ -1916,7 +1957,7 @@ void NodeEngine::announce_all_seller_packs() {
             }
         }
     }
-    auto announce_one = [this](const MountedPack& p) {
+    auto announce_one = [this](const MountedPack& p) -> bool {
         std::vector<std::string> tracks;
         tracks.reserve(std::min<std::size_t>(p.media_rel_paths.size(), 200U));
         for (std::size_t idx = 0; idx < p.media_rel_paths.size() && idx < 200U; ++idx) {
@@ -1927,7 +1968,7 @@ void NodeEngine::announce_all_seller_packs() {
             .pack_id = p.pack_id,
             .canonical_key_hex = bytes_to_hex(p.canonical_key),
         }));
-        (void)send_ws_text(to_json(WsOutboundAnnouncePack{
+        return send_ws_text(to_json(WsOutboundAnnouncePack{
             .type = "announce_pack",
             .pack_id = p.pack_id,
             .peer_id = peer_id_,
@@ -1949,13 +1990,47 @@ void NodeEngine::announce_all_seller_packs() {
             .tags = p.tags,
         }));
     };
-    // Announce trailers FIRST so Control Plane's mandatory MOVIE trailer check passes.
+    // Announce trailers FIRST and wait for their acks so Control Plane's mandatory MOVIE trailer check passes.
+    std::size_t sent_trailers = 0;
+    std::uint64_t ann_before_trailers = 0;
+    if (!trailers.empty()) {
+        std::lock_guard lock(ws_mutex_);
+        ann_before_trailers = pack_announced_seq_;
+    }
     for (const auto& p : trailers) {
-        announce_one(p);
+        if (announce_one(p)) {
+            ++sent_trailers;
+        }
+    }
+    if (sent_trailers > 0U) {
+        std::unique_lock lock(ws_mutex_);
+        ws_cv_.wait_for(lock, std::chrono::milliseconds{1500}, [&]() {
+            return stopping_.load(std::memory_order_acquire) ||
+                   !ws_open_ ||
+                   pack_announced_seq_ >= ann_before_trailers + sent_trailers;
+        });
+    }
+
+    std::size_t sent_mains = 0;
+    std::uint64_t ann_before_mains = 0;
+    if (!mains.empty()) {
+        std::lock_guard lock(ws_mutex_);
+        ann_before_mains = pack_announced_seq_;
     }
     for (const auto& p : mains) {
-        announce_one(p);
+        if (announce_one(p)) {
+            ++sent_mains;
+        }
     }
+    if (sent_mains > 0U) {
+        std::unique_lock lock(ws_mutex_);
+        ws_cv_.wait_for(lock, std::chrono::milliseconds{2000}, [&]() {
+            return stopping_.load(std::memory_order_acquire) ||
+                   !ws_open_ ||
+                   pack_announced_seq_ >= ann_before_mains + sent_mains;
+        });
+    }
+    return sent_trailers + sent_mains;
 }
 
 void NodeEngine::heartbeat_loop() {
@@ -1983,7 +2058,7 @@ void NodeEngine::heartbeat_loop() {
                 .store_icon_b64 = s_icon,
             }));
             if (reconnected) {
-                announce_all_seller_packs();
+                (void)announce_all_seller_packs();
             }
         }
 
@@ -2018,14 +2093,27 @@ int NodeEngine::seller_set_store_open(bool is_open) {
             store_open_ = false;
             return -2;
         }
-        (void)send_ws_text(to_json(WsOutboundHeartbeat{
+        std::uint64_t hb_before = 0;
+        {
+            std::lock_guard lock(ws_mutex_);
+            hb_before = heartbeat_ack_seq_;
+        }
+        const bool hb_sent = send_ws_text(to_json(WsOutboundHeartbeat{
             .type = "heartbeat",
             .store_id = peer_id_,
             .seller_id = peer_id_,
             .store_name = s_name,
             .store_icon_b64 = s_icon,
         }));
-        announce_all_seller_packs();
+        if (hb_sent) {
+            std::unique_lock lock(ws_mutex_);
+            ws_cv_.wait_for(lock, std::chrono::milliseconds{2000}, [&]() {
+                return stopping_.load(std::memory_order_acquire) ||
+                       !ws_open_ ||
+                       heartbeat_ack_seq_ > hb_before;
+            });
+        }
+        (void)announce_all_seller_packs();
 
         if (!hb_thread_.joinable()) {
             hb_thread_ = std::thread([this]() {

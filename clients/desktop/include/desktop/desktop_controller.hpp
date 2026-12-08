@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -271,6 +272,7 @@ public:
         return store_event_seq_.load(std::memory_order_acquire);
     }
     std::string last_store_event_json() const;
+    std::vector<std::string> take_store_events_since(std::uint64_t& in_out_seq) const;
 
 private:
     static void on_core_progress(
@@ -322,6 +324,7 @@ private:
     std::atomic<bool> force_refresh_ledger_{false};
     std::atomic<std::uint64_t> store_event_seq_{0};
     std::string last_store_event_json_;
+    std::deque<std::pair<std::uint64_t, std::string>> store_events_;
     std::filesystem::path store_icon_path_;
     std::string store_icon_b64_;
     struct PackMetaCacheEntry {

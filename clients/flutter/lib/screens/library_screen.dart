@@ -511,8 +511,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
           if (state.pullProgress.active ||
               state.pullProgress.succeeded ||
               state.pullProgress.failed) ...<Widget>[
-            _P2pTransferBanner(
-              key: const Key('p2p_transfer_banner'),
+            _DirectTransferBanner(
+              key: const Key('direct_transfer_banner'),
               progress: state.pullProgress,
               onDismiss: state.clearPullProgress,
             ),
@@ -852,7 +852,7 @@ class _LibraryCinemaHero extends StatelessWidget {
     final artistLabel =
         (grp?.artist ?? '').isNotEmpty ? grp!.artist.toUpperCase() : 'CREATOR';
     final metaLine = grp == null
-        ? 'YOUR PERSONAL P2P MEDIA VAULT • $totalCount PACKS'
+        ? 'YOUR PERSONAL DIRECT MEDIA VAULT • $totalCount PACKS'
         : 'ALBUM BY $artistLabel • $trackCount ${trackCount == 1 ? 'TRACK' : 'TRACKS'} • $mediaKind';
 
     return Container(
@@ -1142,8 +1142,8 @@ class _CinemaRailSection extends StatelessWidget {
   }
 }
 
-class _P2pTransferBanner extends StatelessWidget {
-  const _P2pTransferBanner({
+class _DirectTransferBanner extends StatelessWidget {
+  const _DirectTransferBanner({
     super.key,
     required this.progress,
     required this.onDismiss,
@@ -1162,7 +1162,7 @@ class _P2pTransferBanner extends StatelessWidget {
     final pct = (progress.fraction * 100.0).toStringAsFixed(1);
     final prefix = progress.failed
         ? 'Download Failed'
-        : (progress.succeeded ? 'Download Complete' : 'P2P Download');
+        : (progress.succeeded ? 'Download Complete' : 'Direct Download');
     final titleText = progress.packTitle.isNotEmpty
         ? '$prefix: ${progress.packTitle} ($pct%)'
         : '$prefix ($pct%)';

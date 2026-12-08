@@ -138,7 +138,7 @@ class AppLocalizationsFr extends AppLocalizations {
   String get heroStorefrontBadge => 'PLACE DE MARCHÉ CRÉATEUR DIRECTE';
 
   @override
-  String get heroDefaultHeadline => 'MÉDIAS P2P DIRECTEMENT DES CRÉATEURS';
+  String get heroDefaultHeadline => 'MÉDIAS DIRECTEMENT DES CRÉATEURS';
 
   @override
   String get heroDefaultSubtitle =>
@@ -176,7 +176,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get liveStoresSubtitle =>
-      'Créateurs en ligne diffusant actuellement sur le réseau pair-à-pair.';
+      'Créateurs en ligne diffusant en direct, directement depuis leur studio.';
 
   @override
   String get liveStoresEmpty =>
@@ -211,7 +211,8 @@ class AppLocalizationsFr extends AppLocalizations {
       'Cette boutique est ouverte, sans pack monté pour le moment.';
 
   @override
-  String get packOwnershipBadge => 'Vous possédez vos fichiers — P2P direct';
+  String get packOwnershipBadge =>
+      'Vous possédez vos fichiers — Directement du créateur';
 
   @override
   String get packDetailsTitle => 'Détails du pack';

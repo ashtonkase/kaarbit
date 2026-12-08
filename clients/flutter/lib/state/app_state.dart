@@ -129,7 +129,9 @@ class AppState extends ChangeNotifier {
   StreamSubscription<Map<String, dynamic>>? _presenceSub;
   WebSocket? _nodeEventsSocket;
   StreamSubscription<dynamic>? _nodeEventsSub;
+  Timer? _nodeEventsReconnectTimer;
   Timer? _pullPollTimer;
+  bool _disposed = false;
 
   NavTab _currentTab = NavTab.discover;
   Locale _locale = const Locale('en');
@@ -432,6 +434,8 @@ class AppState extends ChangeNotifier {
   Future<void> shutdownLocalNode() async {
     _pullPollTimer?.cancel();
     _pullPollTimer = null;
+    _nodeEventsReconnectTimer?.cancel();
+    _nodeEventsReconnectTimer = null;
     await _nodeEventsSub?.cancel();
     _nodeEventsSub = null;
     try {
@@ -621,6 +625,15 @@ class AppState extends ChangeNotifier {
       _isOnline = await api.checkHealth();
       if (syncLocalNode) {
         await _syncLocalNode();
+        if (api.isAuthenticated && !localNode.isConnected) {
+          unawaited(
+            presence.ensureConnected(
+              wsUrl: PresenceClient.deriveWsUrl(api.baseUrl),
+              peerId: api.currentUserId,
+              role: _isStoreOpen ? 'seller' : 'buyer',
+            ),
+          );
+        }
       }
       await Future.wait<void>(<Future<void>>[
         refreshDiscover(silent: true),
@@ -685,8 +698,6 @@ class AppState extends ChangeNotifier {
     }
     try {
       final onlineStores = await api.fetchLiveStores();
-      _onlineStores = onlineStores;
-      _liveStores = onlineStores;
       final result = await api.fetchDiscovery(
         shelf: _discoveryShelf.apiValue,
         mediaType: _mediaFilter.apiValue,
@@ -694,9 +705,29 @@ class AppState extends ChangeNotifier {
         tags: _selectedTags.toList(growable: false),
         trustedOnly: _trustedOnly,
       );
-      _discoverPacks = filterOnlineDiscoverPacks(result.items, onlineStores);
+      final mergedStores = <OnlineStoreEntry>[...onlineStores];
+      final seenStoreKeys = <String>{
+        for (final st in onlineStores) ...<String>[
+          if (st.storeId.isNotEmpty) st.storeId.toLowerCase(),
+          if (st.sellerId.isNotEmpty) st.sellerId.toLowerCase(),
+        ],
+      };
+      for (final st in result.stores) {
+        final stKey = st.storeId.toLowerCase();
+        final slKey = st.sellerId.toLowerCase();
+        final already = (stKey.isNotEmpty && seenStoreKeys.contains(stKey)) ||
+            (slKey.isNotEmpty && seenStoreKeys.contains(slKey));
+        if (!already) {
+          mergedStores.add(st);
+          if (stKey.isNotEmpty) seenStoreKeys.add(stKey);
+          if (slKey.isNotEmpty) seenStoreKeys.add(slKey);
+        }
+      }
+      _onlineStores = mergedStores;
+      _liveStores = mergedStores;
+      _discoverPacks = filterOnlineDiscoverPacks(result.items, mergedStores);
       _availableTags =
-          onlineStores.isEmpty ? const <String>[] : result.availableTags;
+          mergedStores.isEmpty ? const <String>[] : result.availableTags;
       _isOnline = true;
     } catch (e) {
       if (!silent) {
@@ -921,6 +952,39 @@ class AppState extends ChangeNotifier {
         storeIconB64: _storeIconB64,
         mountedPacks: _mountedPacks,
       );
+      if (open) {
+        for (final mp in _mountedPacks) {
+          if (mp.packId.isEmpty) continue;
+          try {
+            await api.publishPack(
+              packId: mp.packId,
+              title: mp.title,
+              artist: mp.artist.isNotEmpty
+                  ? mp.artist
+                  : (session?.displayName ?? 'Creator'),
+              mediaType: mp.mediaType,
+              priceCents: mp.priceCents > 0 ? mp.priceCents : 1000,
+              tags: mp.tags.isNotEmpty
+                  ? mp.tags
+                  : <String>[mp.isMovie ? 'Short Film' : 'Electronic'],
+              description: mp.description,
+              previewTrackRelPath: mp.previewTrackRelPath,
+              isTrailer: false,
+              trailerPackId: mp.trailerPackId,
+              coverArtB64: mp.coverArtB64,
+              hasInlineTrailer: mp.trailerPackId.isNotEmpty,
+              trailerTitle: mp.trailerPackId.isNotEmpty
+                  ? '${mp.title} (${mp.isMovie ? 'Trailer' : '30s Preview'})'
+                  : '',
+              seriesId: mp.seriesId,
+              episodeNumber: mp.seriesId.isEmpty ? 0 : mp.episodeNumber,
+              fileName: mp.firstFileName,
+              fileCount: mp.mediaFiles.isEmpty ? 1 : mp.mediaFiles.length,
+              trackNames: mp.trackNames.take(200).toList(growable: false),
+            );
+          } catch (_) {}
+        }
+      }
       _isStoreOpen = open;
     }
     _statusMessage = open ? 'Store is now LIVE.' : 'Store closed.';
@@ -1115,6 +1179,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     await refreshLibrary(silent: true);
     await refreshDiscover(silent: true);
+    await refreshLiveStores(silent: true);
     return mounted;
   }
 
@@ -1473,7 +1538,7 @@ class AppState extends ChangeNotifier {
   }) async {
     if (!localNode.isConnected) {
       throw const ApiException(
-        'P2P pack download requires the Desktop kaarbit-node daemon.',
+        'Direct pack download requires the Desktop kaarbit-node daemon.',
       );
     }
     await redownloadPack(packId, packTitle: packTitle);
@@ -1587,11 +1652,23 @@ class AppState extends ChangeNotifier {
       },
       onDone: () {
         _nodeEventsSocket = null;
+        _scheduleNodeEventsReconnect();
       },
       onError: (_) {
         _nodeEventsSocket = null;
+        _scheduleNodeEventsReconnect();
       },
     );
+  }
+
+  void _scheduleNodeEventsReconnect() {
+    if (_disposed || !localNode.isConnected) return;
+    _nodeEventsReconnectTimer?.cancel();
+    _nodeEventsReconnectTimer = Timer(const Duration(seconds: 2), () {
+      if (!_disposed && localNode.isConnected && _nodeEventsSocket == null) {
+        unawaited(_ensureNodeEventsSocket());
+      }
+    });
   }
 
   Future<void> _attachNodeEventsAndPoll() async {
@@ -2064,7 +2141,7 @@ class AppState extends ChangeNotifier {
             return;
           }
           playback.reportError(
-            'Trailer receipt ${pull.receiptToken.receiptId} issued; P2P download requires an active local node.',
+            'Trailer receipt ${pull.receiptToken.receiptId} issued; direct download requires an active local node.',
           );
           return;
         } catch (e) {
@@ -2074,7 +2151,7 @@ class AppState extends ChangeNotifier {
       }
     }
     playback.reportError(
-      'Direct media streaming is served P2P from online seeders when not cached locally.',
+      'Direct media streaming is delivered straight from online creators when not cached locally.',
     );
   }
 
@@ -2205,7 +2282,9 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _pullPollTimer?.cancel();
+    _nodeEventsReconnectTimer?.cancel();
     _nodeEventsSub?.cancel();
     _nodeEventsSocket?.close();
     _presenceSub?.cancel();

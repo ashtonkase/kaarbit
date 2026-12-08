@@ -556,6 +556,8 @@ bool DesktopController::connect(const DesktopConfig& config, std::string& out_er
         store_icon_path_ = has_loaded_state ? std::filesystem::path(loaded_state.store_icon_path) : std::filesystem::path{};
         store_icon_b64_ = has_loaded_state ? loaded_state.store_icon_b64 : std::string{};
         pack_meta_cache_.clear();
+        store_events_.clear();
+        last_store_event_json_.clear();
     }
 
     if (!dl_dir_writable) {
@@ -2052,9 +2054,15 @@ bool DesktopController::seller_unmount_pack(const std::string& pack_id, std::str
 
 bool DesktopController::seller_set_store_open(bool is_open, std::string& out_error) {
     CoreNode* node = nullptr;
+    ControlPlaneClient client;
+    std::string seller_id;
+    std::vector<MountedPackView> mounted_snapshot;
     {
         std::lock_guard lock(state_mu_);
         node = core_node_;
+        client = api_client_;
+        seller_id = config_.user_id;
+        mounted_snapshot = mounted_packs_;
     }
     if (!node) {
         out_error = "CoreNode is not connected";
@@ -2068,9 +2076,72 @@ bool DesktopController::seller_set_store_open(bool is_open, std::string& out_err
     }
 
     store_open_.store(is_open, std::memory_order_release);
+
+    // Ensure every currently mounted pack is published to PostgreSQL and marked active/online
+    // in the Control Plane's live registry (handles Mount-Before-Open & clean/reset DB flows).
+    if (is_open && !seller_id.empty()) {
+        for (const auto& mp : mounted_snapshot) {
+            if (mp.pack_id.empty()) {
+                continue;
+            }
+            const std::string media_type = normalize_media_type_str(mp.media_type);
+            std::vector<std::string> tags = mp.tags;
+            if (tags.empty()) {
+                tags.push_back(media_type == "MOVIE" ? "Short Film" : "Electronic");
+            }
+            std::vector<std::string> track_names;
+            track_names.reserve(std::min<std::size_t>(mp.media_files.size(), 200U));
+            for (std::size_t idx = 0; idx < mp.media_files.size() && idx < 200U; ++idx) {
+                track_names.push_back(mp.media_files[idx].relative_path);
+            }
+            const std::string primary_file_name = !mp.media_files.empty()
+                ? mp.media_files.front().relative_path
+                : std::string{};
+            const bool has_inline_trailer = !mp.trailer_pack_id.empty();
+            const std::string effective_title = mp.title.empty() ? mp.pack_id : mp.title;
+            PublishPackApiRequest pub_req{
+                .pack_id = mp.pack_id,
+                .seller_id = seller_id,
+                .title = effective_title,
+                .artist = mp.artist,
+                .media_type = media_type,
+                .is_trailer = false,
+                .trailer_pack_id = has_inline_trailer ? mp.trailer_pack_id : std::string{},
+                .price_cents = mp.price_cents > 0 ? mp.price_cents : 1000,
+                .description = mp.description,
+                .cover_art_b64 = mp.cover_art_b64,
+                .has_inline_trailer = has_inline_trailer,
+                .trailer_title = has_inline_trailer
+                    ? (effective_title + (media_type == "MOVIE" ? " (Trailer)" : " (30s Preview)"))
+                    : std::string{},
+                .tags = std::move(tags),
+                .series_id = mp.series_id,
+                .episode_number = mp.episode_number,
+                .preview_track_rel_path = mp.preview_track_rel_path,
+                .file_name = primary_file_name,
+                .file_count = static_cast<std::uint32_t>(std::max<std::size_t>(mp.media_files.size(), 1U)),
+                .track_names = std::move(track_names),
+            };
+            PublishPackApiResponse pub_res{};
+            std::string pub_err;
+            if (!client.publish_pack(pub_req, pub_res, pub_err) &&
+                !pub_req.series_id.empty() &&
+                pub_err.find("series_id") != std::string::npos) {
+                // Clean DB may not contain a series created in a previous DB; publish without series link.
+                pub_req.series_id.clear();
+                pub_req.episode_number = 0;
+                pub_err.clear();
+                (void)client.publish_pack(pub_req, pub_res, pub_err);
+            }
+        }
+    }
+
     set_status_banner(is_open ? "Store is now OPEN (live presence active)" : "Store is now CLOSED");
     std::string refresh_err;
     (void)refresh_online_stores_now(refresh_err);
+    if (is_open) {
+        (void)refresh_owned_packs_now(refresh_err);
+    }
     return true;
 }
 
@@ -2801,7 +2872,7 @@ bool DesktopController::start_buy_and_pull(
 
         {
             std::lock_guard lock(pull_mu_);
-            pull_progress_.status_message = "Connecting to P2P seeder...";
+            pull_progress_.status_message = "Connecting directly to creator...";
         }
 
         const int rc = core_buyer_pull_pack(
@@ -2837,7 +2908,7 @@ bool DesktopController::start_buy_and_pull(
                 pull_progress_.failed = true;
                 pull_progress_.status_code = rc;
                 if (pull_progress_.status_message.empty()) {
-                    pull_progress_.status_message = "P2P pull failed (code " + std::to_string(rc) + ")";
+                    pull_progress_.status_message = "Direct download failed (code " + std::to_string(rc) + ")";
                 }
             }
         }
@@ -2942,7 +3013,7 @@ bool DesktopController::start_redownload_and_pull(
             std::lock_guard lock(pull_mu_);
             pull_progress_.status_message =
                 (res.fee_cents == 0)
-                    ? ("Re-download #" + std::to_string(res.download_count) + " (FREE) - connecting to P2P seeder...")
+                    ? ("Re-download #" + std::to_string(res.download_count) + " (FREE) - connecting directly to creator...")
                     : ("Re-download #" + std::to_string(res.download_count) + " (" + format_usd_cents(res.fee_cents) + " fee) - connecting...");
         }
 
@@ -2976,7 +3047,7 @@ bool DesktopController::start_redownload_and_pull(
                 pull_progress_.failed = true;
                 pull_progress_.status_code = rc;
                 if (pull_progress_.status_message.empty()) {
-                    pull_progress_.status_message = "Re-download P2P pull failed (code " + std::to_string(rc) + ")";
+                    pull_progress_.status_message = "Re-download failed (code " + std::to_string(rc) + ")";
                 }
             }
         }
@@ -3076,7 +3147,7 @@ bool DesktopController::start_trailer_pull(
             std::lock_guard lock(pull_mu_);
             pull_progress_.status_message =
                 (res.fee_cents == 0)
-                    ? "Trailer Pull #1 (FREE) - connecting to P2P seeder..."
+                    ? "Trailer Pull #1 (FREE) - connecting directly to creator..."
                     : ("Trailer Pull #" + std::to_string(res.pull_count) + " ($0.10 fee) - connecting...");
         }
 
@@ -3110,7 +3181,7 @@ bool DesktopController::start_trailer_pull(
                 pull_progress_.failed = true;
                 pull_progress_.status_code = rc;
                 if (pull_progress_.status_message.empty()) {
-                    pull_progress_.status_message = "Trailer P2P pull failed (code " + std::to_string(rc) + ")";
+                    pull_progress_.status_message = "Trailer download failed (code " + std::to_string(rc) + ")";
                 }
             }
         }
@@ -3176,7 +3247,7 @@ bool DesktopController::start_pull_with_receipt(
             .chunks_total = 0,
             .speed_kbps = 0.0,
             .status_code = 0,
-            .status_message = "Connecting to P2P seeder...",
+            .status_message = "Connecting directly to creator...",
             .final_path = {},
             .succeeded = false,
             .failed = false,
@@ -3217,7 +3288,7 @@ bool DesktopController::start_pull_with_receipt(
                 pull_progress_.failed = true;
                 pull_progress_.status_code = rc;
                 if (pull_progress_.status_message.empty()) {
-                    pull_progress_.status_message = "P2P pull failed (code " + std::to_string(rc) + ")";
+                    pull_progress_.status_message = "Direct download failed (code " + std::to_string(rc) + ")";
                 }
             }
         }
@@ -3310,11 +3381,15 @@ void DesktopController::on_core_event(const char* event_type, const char* json_p
 
     if (type_sv == "store_updated" || type_sv == "pack_mounted" ||
         type_sv == "pack_updated" || type_sv == "pack_unmounted") {
+        const std::uint64_t seq = self->store_event_seq_.fetch_add(1ULL, std::memory_order_acq_rel) + 1ULL;
         {
             std::lock_guard lock(self->state_mu_);
             self->last_store_event_json_ = std::string(json_sv);
+            self->store_events_.emplace_back(seq, std::string(json_sv));
+            while (self->store_events_.size() > 64U) {
+                self->store_events_.pop_front();
+            }
         }
-        self->store_event_seq_.fetch_add(1ULL, std::memory_order_acq_rel);
         self->poller_cv_.notify_all();
         return;
     }
@@ -4089,6 +4164,18 @@ std::string DesktopController::last_store_event_json() const {
     return last_store_event_json_;
 }
 
+std::vector<std::string> DesktopController::take_store_events_since(std::uint64_t& in_out_seq) const {
+    std::vector<std::string> out;
+    std::lock_guard lock(state_mu_);
+    for (const auto& [seq, payload] : store_events_) {
+        if (seq > in_out_seq) {
+            out.push_back(payload);
+            in_out_seq = seq;
+        }
+    }
+    return out;
+}
+
 void DesktopController::set_status_banner(std::string msg) {
     std::lock_guard lock(state_mu_);
     last_status_banner_ = std::move(msg);
@@ -4097,6 +4184,16 @@ void DesktopController::set_status_banner(std::string msg) {
 void DesktopController::poller_loop() {
     std::uint32_t tick = 0;
     while (running_.load(std::memory_order_acquire)) {
+        if ((tick % 2U) == 0U) {
+            CoreNode* node = nullptr;
+            {
+                std::lock_guard lock(state_mu_);
+                node = core_node_;
+            }
+            if (node) {
+                (void)core_connect_presence(node);
+            }
+        }
         std::string err;
         (void)refresh_online_stores_now(err);
         const bool forced = force_refresh_ledger_.exchange(false, std::memory_order_acq_rel);

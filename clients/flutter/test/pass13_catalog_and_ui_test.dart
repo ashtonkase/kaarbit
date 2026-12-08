@@ -250,7 +250,7 @@ void main() {
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -400));
     await tester.pumpAndSettle();
     expect(find.text('Oldest Young Man'), findsWidgets);
-    expect(find.text('P2P'), findsWidgets);
+    expect(find.text('DIRECT'), findsWidgets);
 
     // 2. Tap Seller's Live Store card in Discover -> Storefront fetches /stores/:id/packs & renders pack
     final storeCard = find.byKey(const Key('discover_live_store_$sellerUuid'));

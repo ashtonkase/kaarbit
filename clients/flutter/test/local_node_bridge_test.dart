@@ -350,8 +350,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byKey(const Key('p2p_transfer_banner')), findsOneWidget);
-    expect(find.textContaining('P2P Download: Neon Horizons'), findsOneWidget);
+    expect(find.byKey(const Key('direct_transfer_banner')), findsOneWidget);
+    expect(find.textContaining('Direct Download: Neon Horizons'), findsOneWidget);
     expect(find.textContaining('4/16 chunks'), findsOneWidget);
 
     await tester.pump(const Duration(milliseconds: 300));

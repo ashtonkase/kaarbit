@@ -383,7 +383,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('EKO NIGHTS DELUXE'), findsOneWidget);
-    expect(find.text('You Own Your Files — Direct P2P'), findsOneWidget);
+    expect(find.text('You Own Your Files — Direct from Creator'), findsOneWidget);
     expect(find.text('01_intro.wav'), findsOneWidget);
     expect(find.text('02_sunset.wav'), findsOneWidget);
 

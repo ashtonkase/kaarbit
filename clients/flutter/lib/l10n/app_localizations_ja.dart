@@ -138,7 +138,7 @@ class AppLocalizationsJa extends AppLocalizations {
   String get heroStorefrontBadge => 'クリエイター直結マーケット';
 
   @override
-  String get heroDefaultHeadline => 'クリエイター直結P2Pメディア';
+  String get heroDefaultHeadline => 'クリエイター直結メディア';
 
   @override
   String get heroDefaultSubtitle => '中央ホスティングなし。プレビュー再生、直接購入、完全なデータ所有。';
@@ -174,7 +174,7 @@ class AppLocalizationsJa extends AppLocalizations {
   String get liveStoresHeader => 'ライブストア';
 
   @override
-  String get liveStoresSubtitle => 'P2Pネットワーク上で現在ライブ配信中のクリエイター。';
+  String get liveStoresSubtitle => 'クリエイターから直接ライブ配信中。';
 
   @override
   String get liveStoresEmpty => '現在ライブ中のストアはありません。「パック公開」からストアを開けます。';
@@ -200,7 +200,7 @@ class AppLocalizationsJa extends AppLocalizations {
   String get storefrontEmptyCatalog => 'このストアは営業中ですが、現在マウント中のパックはありません。';
 
   @override
-  String get packOwnershipBadge => 'ファイルはあなたの所有 — ダイレクトP2P';
+  String get packOwnershipBadge => 'ファイルはあなたの所有 — クリエイターから直接配信';
 
   @override
   String get packDetailsTitle => 'パック詳細';

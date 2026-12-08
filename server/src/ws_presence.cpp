@@ -597,13 +597,15 @@ private:
                     if (!live->seller_id.empty()) {
                         active_seller = live->seller_id;
                     }
-                    std::lock_guard lock(meta_mu_);
-                    if (store_id_.empty()) {
-                        store_id_ = active_store;
-                    }
-                    if (seller_id_.empty()) {
-                        seller_id_ = active_seller;
-                    }
+                } else {
+                    active_store = active_seller;
+                }
+                std::lock_guard lock(meta_mu_);
+                if (store_id_.empty()) {
+                    store_id_ = active_store;
+                }
+                if (seller_id_.empty()) {
+                    seller_id_ = active_seller;
                 }
             }
             const std::string media_type = msg.media_type.empty()
@@ -663,6 +665,7 @@ private:
             }
             const OnlinePackInfo meta{
                 .pack_id = msg.pack_id,
+                .seller_id = active_seller,
                 .title = msg.title,
                 .artist = msg.artist,
                 .media_type = media_type,
@@ -1775,9 +1778,11 @@ bool PresenceService::is_store_online(const std::string& store_or_seller_id) con
         return true;
     }
     for (const auto& [sid, entry] : online_stores_) {
-        (void)sid;
         if (entry.expires_at > now &&
-            (entry.info.seller_id == store_or_seller_id || entry.info.peer_id == store_or_seller_id)) {
+            (ids_match_ci(sid, store_or_seller_id) ||
+             ids_match_ci(entry.info.store_id, store_or_seller_id) ||
+             ids_match_ci(entry.info.seller_id, store_or_seller_id) ||
+             ids_match_ci(entry.info.peer_id, store_or_seller_id))) {
             return true;
         }
     }
@@ -1833,7 +1838,8 @@ bool PresenceService::has_seller_trailer(
         return false;
     }
     for (const auto& entry : it->second) {
-        if (entry.peer_id == peer_id && entry.role == "seller" && entry.is_trailer) {
+        if ((ids_match_ci(entry.peer_id, peer_id) || ids_match_ci(entry.seller_id, peer_id)) &&
+            entry.role == "seller" && entry.is_trailer) {
             return true;
         }
     }

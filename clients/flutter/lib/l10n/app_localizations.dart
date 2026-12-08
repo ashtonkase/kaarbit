@@ -361,7 +361,7 @@ abstract class AppLocalizations {
   /// No description provided for @heroDefaultHeadline.
   ///
   /// In en, this message translates to:
-  /// **'DIRECT-TO-CREATOR P2P MEDIA'**
+  /// **'DIRECT-TO-CREATOR MEDIA'**
   String get heroDefaultHeadline;
 
   /// No description provided for @heroDefaultSubtitle.
@@ -433,7 +433,7 @@ abstract class AppLocalizations {
   /// No description provided for @liveStoresSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Creators seeding live right now across the peer-to-peer network.'**
+  /// **'Creators streaming live right now, direct from creator.'**
   String get liveStoresSubtitle;
 
   /// No description provided for @liveStoresEmpty.
@@ -481,7 +481,7 @@ abstract class AppLocalizations {
   /// No description provided for @packOwnershipBadge.
   ///
   /// In en, this message translates to:
-  /// **'You Own Your Files — Direct P2P'**
+  /// **'You Own Your Files — Direct from Creator'**
   String get packOwnershipBadge;
 
   /// No description provided for @packDetailsTitle.

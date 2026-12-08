@@ -3334,7 +3334,7 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
             ScopedFont tf(state.fonts.title);
             const char* hero_title = feat_series != nullptr
                 ? feat_series->title.c_str()
-                : (feat_pack != nullptr ? feat_pack->title.c_str() : "Direct-to-Creator P2P Media");
+                : (feat_pack != nullptr ? feat_pack->title.c_str() : "Direct-to-Creator Media");
             TextEllipsis(hero_title, std::max(140.0F, hero_w - 40.0F), kVecText);
         }
         if (feat_store != nullptr) {
@@ -3381,7 +3381,7 @@ void render_storefront_view(DesktopController& controller, UiState& state) {
             }
             ImGui::PopStyleColor(2);
         } else {
-            ImGui::TextColored(kVecMuted, "Publish a pack or follow a creator series to populate live P2P drops.");
+            ImGui::TextColored(kVecMuted, "Publish a pack or follow a creator series to populate live creator drops.");
         }
         ImGui::EndGroup();
         ImGui::EndChild();

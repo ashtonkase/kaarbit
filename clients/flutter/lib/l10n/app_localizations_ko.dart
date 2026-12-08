@@ -138,7 +138,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get heroStorefrontBadge => '크리에이터 직거래 마켓플레이스';
 
   @override
-  String get heroDefaultHeadline => '크리에이터 직결 P2P 미디어';
+  String get heroDefaultHeadline => '크리에이터 직결 미디어';
 
   @override
   String get heroDefaultSubtitle => '중앙 호스팅 제로. 미리듣기 스트리밍, 직접 구매, 파일 완전 소유.';
@@ -174,7 +174,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get liveStoresHeader => '라이브 스토어';
 
   @override
-  String get liveStoresSubtitle => '지금 P2P 네트워크에서 실시간으로 시딩 중인 크리에이터.';
+  String get liveStoresSubtitle => '지금 크리에이터가 직접 라이브로 공유 중입니다.';
 
   @override
   String get liveStoresEmpty => '현재 라이브 중인 스토어가 없습니다. 팩 게시에서 스토어를 열어보세요.';
@@ -200,7 +200,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get storefrontEmptyCatalog => '스토어가 열려 있지만 현재 마운트된 팩이 없습니다.';
 
   @override
-  String get packOwnershipBadge => '파일은 당신의 소유 — 직접 P2P 전송';
+  String get packOwnershipBadge => '파일은 당신의 소유 — 크리에이터 직접 전송';
 
   @override
   String get packDetailsTitle => '팩 상세 정보';

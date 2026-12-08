@@ -139,7 +139,7 @@ private:
         CanonicalKey& out_key,
         std::string& out_error);
 
-    void announce_all_seller_packs();
+    std::size_t announce_all_seller_packs();
     void scan_relay_cache_locked();
     void announce_all_relay_packs();
     bool store_relay_canonical_blob(
@@ -166,6 +166,8 @@ private:
     bool ws_registered_{false};
     bool has_control_plane_pubkey_{false};
     std::array<std::uint8_t, 32> control_plane_pubkey_{};
+    std::uint64_t heartbeat_ack_seq_{0};
+    std::uint64_t pack_announced_seq_{0};
     SeederQueryResult seeder_query_{};
     RelayKeyQueryResult relay_key_query_{};
 

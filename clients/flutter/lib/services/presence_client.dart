@@ -199,6 +199,10 @@ class PresenceClient {
       _sendJson(<String, dynamic>{
         'type': 'announce_pack',
         'pack_id': pack.trailerPackId,
+        'peer_id': _peerId,
+        'seller_id': _peerId,
+        'store_id': _peerId,
+        if (_storeName.isNotEmpty) 'store_name': _storeName,
         'role': 'seller',
         'title':
             '${pack.title} (${pack.isMovie ? 'Trailer' : '30s Preview'})',
@@ -220,6 +224,10 @@ class PresenceClient {
     _sendJson(<String, dynamic>{
       'type': 'announce_pack',
       'pack_id': pack.packId,
+      'peer_id': _peerId,
+      'seller_id': _peerId,
+      'store_id': _peerId,
+      if (_storeName.isNotEmpty) 'store_name': _storeName,
       'role': 'seller',
       'title': pack.title,
       'artist': pack.artist,
@@ -228,6 +236,9 @@ class PresenceClient {
       'trailer_pack_id': pack.trailerPackId,
       'cover_art_b64': pack.coverArtB64,
       'price_cents': pack.priceCents,
+      if (pack.description.isNotEmpty) 'description': pack.description,
+      if (pack.previewTrackRelPath.isNotEmpty)
+        'preview_track_rel_path': pack.previewTrackRelPath,
       'file_name': pack.firstFileName,
       'file_count': pack.mediaFiles.isEmpty ? 1 : pack.mediaFiles.length,
       'track_names': pack.trackNames,

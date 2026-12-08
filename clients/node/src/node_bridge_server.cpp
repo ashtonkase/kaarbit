@@ -462,17 +462,20 @@ bool NodeBridgeServer::start(std::string& out_error) {
                         std::uint64_t last_store_seq = controller_.store_event_seq();
                         auto last_hb = std::chrono::steady_clock::now();
                         while (running_.load(std::memory_order_acquire)) {
-                            const std::uint64_t cur_seq = controller_.store_event_seq();
-                            if (cur_seq != last_store_seq) {
-                                last_store_seq = cur_seq;
-                                const std::string store_ev = controller_.last_store_event_json();
+                            const auto store_evs = controller_.take_store_events_since(last_store_seq);
+                            bool ws_failed = false;
+                            for (const auto& store_ev : store_evs) {
                                 if (!store_ev.empty()) {
                                     boost::system::error_code ws_ec;
                                     ws.write(asio::buffer(store_ev), ws_ec);
                                     if (ws_ec) {
+                                        ws_failed = true;
                                         break;
                                     }
                                 }
+                            }
+                            if (ws_failed) {
+                                break;
                             }
                             PullEventDto ev{
                                 .type = "pull_progress",
