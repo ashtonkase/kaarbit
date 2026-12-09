@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -34,9 +36,12 @@ class DetailInspectorDrawer extends StatelessWidget {
         ),
         Align(
           alignment: Alignment.centerRight,
-          child: Container(
-            width: 400,
-            height: double.infinity,
+          child: LayoutBuilder(
+            builder: (context, constraints) => SafeArea(
+              top: false,
+              child: Container(
+                width: math.min(400.0, constraints.maxWidth),
+                height: double.infinity,
             decoration: const BoxDecoration(
               color: KaarbitTheme.surface,
               border: Border(left: BorderSide(color: KaarbitTheme.border)),
@@ -77,6 +82,8 @@ class DetailInspectorDrawer extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
+          ),
             ),
           ),
         ),

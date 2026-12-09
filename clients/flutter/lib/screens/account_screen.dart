@@ -160,7 +160,10 @@ class _AccountScreenState extends State<AccountScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Row(
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 10,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: <Widget>[
                           ClipRRect(
                             borderRadius: BorderRadius.circular(12),
@@ -171,10 +174,11 @@ class _AccountScreenState extends State<AccountScreen> {
                               fit: BoxFit.contain,
                             ),
                           ),
-                          const SizedBox(width: 14),
-                          Expanded(
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 Text(
                                   l10n.settingsProfileHeading,

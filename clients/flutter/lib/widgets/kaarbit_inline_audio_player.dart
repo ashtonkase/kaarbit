@@ -84,6 +84,7 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final isWide = constraints.maxWidth >= 620;
+              final isCompact = constraints.maxWidth < 420;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -247,15 +248,15 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                       Expanded(
                         child: SliderTheme(
                           data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3.5,
+                            trackHeight: isCompact ? 4.0 : 3.5,
                             activeTrackColor: KaarbitTheme.scrubberFill,
                             inactiveTrackColor: KaarbitTheme.elevated,
                             thumbColor: KaarbitTheme.scrubberFill,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 6,
+                            thumbShape: RoundSliderThumbShape(
+                              enabledThumbRadius: isCompact ? 7 : 6,
                             ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 12,
+                            overlayShape: RoundSliderOverlayShape(
+                              overlayRadius: isCompact ? 16 : 12,
                             ),
                           ),
                           child: Slider(
@@ -270,7 +271,7 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                         ),
                       ),
                       Text(
-                        total > Duration.zero
+                        !isCompact && total > Duration.zero
                             ? '-${_formatTime(remaining)} / ${_formatTime(total)}'
                             : _formatTime(total),
                         style: KaarbitTheme.tabularMetric(
@@ -287,6 +288,10 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                       if (c.queue.length > 1) ...<Widget>[
                         IconButton(
                           tooltip: 'Previous',
+                          padding: isCompact ? EdgeInsets.zero : null,
+                          constraints: isCompact
+                              ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                              : null,
                           onPressed: c.hasPrevious ? c.previous : null,
                           icon: const Icon(Icons.skip_previous_rounded, size: 20),
                         ),
@@ -294,6 +299,10 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                       IconButton(
                         key: const Key('inline_audio_rewind_10'),
                         tooltip: 'Rewind 10s',
+                        padding: isCompact ? EdgeInsets.zero : null,
+                        constraints: isCompact
+                            ? const BoxConstraints(minWidth: 34, minHeight: 34)
+                            : null,
                         onPressed: () =>
                             c.seekBy(const Duration(seconds: -10)),
                         icon: const Icon(Icons.replay_10_rounded, size: 20),
@@ -323,6 +332,10 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                       IconButton(
                         key: const Key('inline_audio_forward_10'),
                         tooltip: 'Forward 10s',
+                        padding: isCompact ? EdgeInsets.zero : null,
+                        constraints: isCompact
+                            ? const BoxConstraints(minWidth: 34, minHeight: 34)
+                            : null,
                         onPressed: () =>
                             c.seekBy(const Duration(seconds: 10)),
                         icon: const Icon(Icons.forward_10_rounded, size: 20),
@@ -330,6 +343,10 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                       if (c.queue.length > 1) ...<Widget>[
                         IconButton(
                           tooltip: 'Next',
+                          padding: isCompact ? EdgeInsets.zero : null,
+                          constraints: isCompact
+                              ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                              : null,
                           onPressed: c.hasNext ? c.next : null,
                           icon: const Icon(Icons.skip_next_rounded, size: 20),
                         ),
@@ -338,6 +355,10 @@ class _KaarbitInlineAudioPlayerState extends State<KaarbitInlineAudioPlayer> {
                       IconButton(
                         key: const Key('inline_audio_mute'),
                         tooltip: c.isMuted ? 'Unmute' : 'Mute',
+                        padding: isCompact ? EdgeInsets.zero : null,
+                        constraints: isCompact
+                            ? const BoxConstraints(minWidth: 34, minHeight: 34)
+                            : null,
                         onPressed: c.toggleMute,
                         icon: Icon(
                           c.isMuted || c.volume == 0

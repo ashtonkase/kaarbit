@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -17,30 +18,46 @@ Future<void> openCinemaFullscreen(
   PlaybackController controller, {
   String surfaceId = 'cinema_theater',
 }) async {
+  final isMobile = defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
   await defaultEnterNativeFullscreen();
-  if (!context.mounted) return;
-  await Navigator.of(context, rootNavigator: true).push<void>(
-    PageRouteBuilder<void>(
-      transitionDuration: const Duration(milliseconds: 180),
-      reverseTransitionDuration: const Duration(milliseconds: 150),
-      pageBuilder: (routeCtx, _, _) => Scaffold(
-        backgroundColor: KaarbitTheme.canvas,
-        body: SafeArea(
-          top: false,
-          bottom: false,
-          child: KaarbitCinemaVideoPlayer(
-            controller: controller,
-            surfaceId: '${surfaceId}_fs',
-            isFullscreen: true,
-            aspectRatio: null,
-            onClose: () => Navigator.of(routeCtx).maybePop(),
-            onToggleFullscreen: () => Navigator.of(routeCtx).maybePop(),
+  if (isMobile) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+  }
+  try {
+    if (!context.mounted) return;
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 180),
+        reverseTransitionDuration: const Duration(milliseconds: 150),
+        pageBuilder: (routeCtx, _, _) => Scaffold(
+          backgroundColor: KaarbitTheme.canvas,
+          body: SafeArea(
+            top: false,
+            bottom: false,
+            child: KaarbitCinemaVideoPlayer(
+              controller: controller,
+              surfaceId: '${surfaceId}_fs',
+              isFullscreen: true,
+              aspectRatio: null,
+              onClose: () => Navigator.of(routeCtx).maybePop(),
+              onToggleFullscreen: () => Navigator.of(routeCtx).maybePop(),
+            ),
           ),
         ),
       ),
-    ),
-  );
-  await defaultExitNativeFullscreen();
+    );
+  } finally {
+    if (isMobile) {
+      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    await defaultExitNativeFullscreen();
+  }
 }
 
 /// Netflix-grade Cinema Video Player in `#0E1012` + Warm Mayonnaise (`#F4EEDB`).
@@ -261,6 +278,7 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
 
               return LayoutBuilder(
                 builder: (context, constraints) {
+                  final isCompact = constraints.maxWidth < 460;
                   return Stack(
                     fit: StackFit.expand,
                     children: <Widget>[
@@ -532,25 +550,27 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
                                         ),
                                       ),
                                     ],
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: KaarbitTheme.accent,
-                                        borderRadius: BorderRadius.circular(999),
-                                      ),
-                                      child: const Text(
-                                        'DIRECT',
-                                        style: TextStyle(
-                                          color: KaarbitTheme.textOnAccent,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w900,
-                                          letterSpacing: 0.6,
+                                    if (!isCompact || cap == null)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: KaarbitTheme.accent,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                        child: const Text(
+                                          'DIRECT',
+                                          style: TextStyle(
+                                            color: KaarbitTheme.textOnAccent,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 0.6,
+                                          ),
                                         ),
                                       ),
-                                    ),
                                   ],
                                 ),
                               ),
@@ -659,40 +679,42 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
                                             color: KaarbitTheme.textPrimary,
                                           ),
                                         ),
-                                        IconButton(
-                                          key: const Key('cinema_rewind_10_btn'),
-                                          tooltip: '-10s',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                            minWidth: 32,
-                                            minHeight: 32,
+                                        if (!isCompact) ...<Widget>[
+                                          IconButton(
+                                            key: const Key('cinema_rewind_10_btn'),
+                                            tooltip: '-10s',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                              minWidth: 32,
+                                              minHeight: 32,
+                                            ),
+                                            onPressed: () => _triggerSkip(
+                                              const Duration(seconds: -10),
+                                            ),
+                                            icon: const Icon(
+                                              Icons.replay_10_rounded,
+                                              size: 19,
+                                              color: KaarbitTheme.textPrimary,
+                                            ),
                                           ),
-                                          onPressed: () => _triggerSkip(
-                                            const Duration(seconds: -10),
+                                          IconButton(
+                                            key: const Key('cinema_forward_10_btn'),
+                                            tooltip: '+10s',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                              minWidth: 32,
+                                              minHeight: 32,
+                                            ),
+                                            onPressed: () => _triggerSkip(
+                                              const Duration(seconds: 10),
+                                            ),
+                                            icon: const Icon(
+                                              Icons.forward_10_rounded,
+                                              size: 19,
+                                              color: KaarbitTheme.textPrimary,
+                                            ),
                                           ),
-                                          icon: const Icon(
-                                            Icons.replay_10_rounded,
-                                            size: 19,
-                                            color: KaarbitTheme.textPrimary,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          key: const Key('cinema_forward_10_btn'),
-                                          tooltip: '+10s',
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                            minWidth: 32,
-                                            minHeight: 32,
-                                          ),
-                                          onPressed: () => _triggerSkip(
-                                            const Duration(seconds: 10),
-                                          ),
-                                          icon: const Icon(
-                                            Icons.forward_10_rounded,
-                                            size: 19,
-                                            color: KaarbitTheme.textPrimary,
-                                          ),
-                                        ),
+                                        ],
                                         MouseRegion(
                                           onEnter: (_) => setState(
                                             () => _volumeHovered = true,
@@ -826,35 +848,37 @@ class _KaarbitCinemaVideoPlayerState extends State<KaarbitCinemaVideoPlayer> {
                                             ),
                                           ),
                                         ),
-                                        const SizedBox(width: 8),
+                                        SizedBox(width: isCompact ? 4 : 8),
                                         _CinemaSubtitleMenuButton(
                                           controller: c,
                                           onRevealHud: _revealHud,
                                         ),
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 3,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: KaarbitTheme.card
-                                                .withValues(alpha: 0.85),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                            border: Border.all(
-                                              color: KaarbitTheme.hairlineSoft,
+                                        if (!isCompact) ...<Widget>[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: KaarbitTheme.card
+                                                  .withValues(alpha: 0.85),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: KaarbitTheme.hairlineSoft,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              item?.qualityLabel ?? 'DIRECT',
+                                              style: const TextStyle(
+                                                color: KaarbitTheme.textMuted,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w800,
+                                              ),
                                             ),
                                           ),
-                                          child: Text(
-                                            item?.qualityLabel ?? 'DIRECT',
-                                            style: const TextStyle(
-                                              color: KaarbitTheme.textMuted,
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                          ),
-                                        ),
+                                        ],
                                         const SizedBox(width: 4),
                                         IconButton(
                                           key: const Key('cinema_fullscreen_btn'),
@@ -1197,7 +1221,7 @@ class _CinemaScrubBarState extends State<_CinemaScrubBar> {
               widget.onScrubEnd();
             },
             child: SizedBox(
-              height: 26,
+              height: 32,
               child: Stack(
                 clipBehavior: Clip.none,
                 alignment: Alignment.centerLeft,

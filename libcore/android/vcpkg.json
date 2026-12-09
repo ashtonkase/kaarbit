@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "kaarbit-libcore-android",
+  "version-semver": "0.1.0",
+  "builtin-baseline": "a7ec8170916d8c01ce1efc151de2b36aec45702b",
+  "dependencies": [
+    "blake3",
+    "glaze",
+    "libdatachannel",
+    "libsodium"
+  ]
+}

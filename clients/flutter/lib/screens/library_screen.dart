@@ -179,11 +179,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
               minChildSize: 0.4,
               maxChildSize: 0.9,
               builder: (_, scrollCtrl) {
-                return Material(
-                  key: const Key('library_tracklist_sheet'),
-                  color: KaarbitTheme.surface,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+                return SafeArea(
+                  top: false,
+                  child: Material(
+                    key: const Key('library_tracklist_sheet'),
+                    color: KaarbitTheme.surface,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -465,6 +467,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       ],
                     ),
                   ),
+                  ),
                 );
               },
             );
@@ -481,57 +484,63 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final archivedItems = state.archivedLibrary;
     final localTracks = state.localTracks;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 18, 24, 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          // Compact Header Bar
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isNarrow = constraints.maxWidth < 600;
+        final hPad = isNarrow ? 14.0 : 24.0;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(hPad, isNarrow ? 12 : 18, hPad, 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              ChoiceChip(
-                label: Text(
-                  'Active (${state.liveLibraryCount})',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: !showArchived ? FontWeight.w800 : FontWeight.w600,
-                    color: !showArchived
-                        ? KaarbitTheme.textOnAccent
-                        : KaarbitTheme.textMuted,
+              // Compact Header Bar
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  ChoiceChip(
+                    label: Text(
+                      'Active (${state.liveLibraryCount})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight:
+                            !showArchived ? FontWeight.w800 : FontWeight.w600,
+                        color: !showArchived
+                            ? KaarbitTheme.textOnAccent
+                            : KaarbitTheme.textMuted,
+                      ),
+                    ),
+                    selected: !showArchived,
+                    showCheckmark: false,
+                    backgroundColor: KaarbitTheme.chipUnselected,
+                    selectedColor: KaarbitTheme.chipSelected,
+                    side: BorderSide.none,
+                    onSelected: (_) => state.setLibraryShowArchived(false),
                   ),
-                ),
-                selected: !showArchived,
-                showCheckmark: false,
-                backgroundColor: KaarbitTheme.chipUnselected,
-                selectedColor: KaarbitTheme.chipSelected,
-                side: BorderSide.none,
-                onSelected: (_) => state.setLibraryShowArchived(false),
-              ),
-              ChoiceChip(
-                label: Text(
-                  'Deleted / Trash (${archivedItems.length})',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: showArchived ? FontWeight.w800 : FontWeight.w600,
-                    color: showArchived
-                        ? KaarbitTheme.textOnAccent
-                        : KaarbitTheme.textMuted,
+                  ChoiceChip(
+                    label: Text(
+                      'Deleted / Trash (${archivedItems.length})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight:
+                            showArchived ? FontWeight.w800 : FontWeight.w600,
+                        color: showArchived
+                            ? KaarbitTheme.textOnAccent
+                            : KaarbitTheme.textMuted,
+                      ),
+                    ),
+                    selected: showArchived,
+                    showCheckmark: false,
+                    backgroundColor: KaarbitTheme.chipUnselected,
+                    selectedColor: KaarbitTheme.chipSelected,
+                    side: BorderSide.none,
+                    onSelected: (_) => state.setLibraryShowArchived(true),
                   ),
-                ),
-                selected: showArchived,
-                showCheckmark: false,
-                backgroundColor: KaarbitTheme.chipUnselected,
-                selectedColor: KaarbitTheme.chipSelected,
-                side: BorderSide.none,
-                onSelected: (_) => state.setLibraryShowArchived(true),
-              ),
-              SizedBox(
-                width: 240,
-                height: 36,
-                child: TextField(
+                  SizedBox(
+                    width: isNarrow ? double.infinity : 240,
+                    height: 36,
+                    child: TextField(
                   controller: _searchCtrl,
                   onChanged: state.setLibrarySearchQuery,
                   decoration: const InputDecoration(
@@ -639,6 +648,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ],
         ],
       ),
+        );
+      },
     );
   }
 
@@ -913,190 +924,296 @@ class _LibraryCinemaHero extends StatelessWidget {
         ? 'YOUR PERSONAL DIRECT MEDIA VAULT • $totalCount PACKS'
         : 'ALBUM BY $artistLabel • $trackCount ${trackCount == 1 ? 'TRACK' : 'TRACKS'} • $mediaKind';
 
-    return Container(
-      height: 232,
-      decoration: BoxDecoration(
-        color: KaarbitTheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: KaarbitTheme.border, width: 1.0),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          if (grp != null && grp.coverArtB64.isNotEmpty)
-            Positioned.fill(
-              child: Opacity(
-                opacity: 0.45,
-                child: KenBurnsArtwork(
-                  child: CoverArtwork(
-                    coverArtB64: grp.coverArtB64,
-                    aspectRatio: 16 / 9,
-                    borderRadius: 0,
-                    isVideo: grp.hasVideo,
-                  ),
-                ),
-              ),
-            ),
-          Positioned.fill(
-            child: AmbientHeroGlow(
-              seed: grp?.title ?? 'library',
-              intensity: 0.14,
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompactHero = constraints.maxWidth < 560;
+        return Container(
+          constraints: BoxConstraints(
+            minHeight: isCompactHero ? 184 : 232,
           ),
-          // Dark vignette gradient
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: <Color>[
-                    KaarbitTheme.canvas.withValues(alpha: 0.94),
-                    KaarbitTheme.canvas.withValues(alpha: 0.65),
-                    KaarbitTheme.canvas.withValues(alpha: 0.90),
-                  ],
-                ),
-              ),
-            ),
+          decoration: BoxDecoration(
+            color: KaarbitTheme.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: KaarbitTheme.border, width: 1.0),
           ),
-          if (grp != null)
-            Positioned(
-              right: 12,
-              bottom: 12,
-              child: ListenableBuilder(
-                listenable: playback,
-                builder: (context, _) => Material(
-                  color: KaarbitTheme.canvas.withValues(alpha: 0.78),
-                  shape: const CircleBorder(
-                    side: BorderSide(color: KaarbitTheme.activeBorder),
-                  ),
-                  child: IconButton(
-                    key: const Key('library_hero_mute_pill'),
-                    tooltip: playback.isMuted ? 'Unmute' : 'Mute',
-                    iconSize: 18,
-                    constraints: const BoxConstraints(
-                      minWidth: 34,
-                      minHeight: 34,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: playback.toggleMute,
-                    icon: Icon(
-                      playback.isMuted
-                          ? Icons.volume_off_rounded
-                          : Icons.volume_up_rounded,
-                      color: KaarbitTheme.textPrimary,
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: <Widget>[
+              if (grp != null && grp.coverArtB64.isNotEmpty)
+                Positioned.fill(
+                  child: Opacity(
+                    opacity: 0.45,
+                    child: KenBurnsArtwork(
+                      child: CoverArtwork(
+                        coverArtB64: grp.coverArtB64,
+                        aspectRatio: 16 / 9,
+                        borderRadius: 0,
+                        isVideo: grp.hasVideo,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Expanded(
-                  flex: 5,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        'MY\nLIBRARY',
-                        style: KaarbitTheme.editorialDisplay(
-                          fontSize: 52,
-                          letterSpacing: -2.0,
-                          height: 0.88,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          ElevatedButton.icon(
-                            onPressed: onPlay,
-                            style: KaarbitTheme.primaryCtaStyle(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 11,
-                              ),
-                            ),
-                            icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                            label: const Text('PLAY'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: onOpenTracklist,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: KaarbitTheme.textPrimary,
-                              side: const BorderSide(
-                                color: KaarbitTheme.textPrimary,
-                                width: 1.2,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 11,
-                              ),
-                            ),
-                            icon: const Icon(
-                              Icons.format_list_bulleted_rounded,
-                              size: 16,
-                            ),
-                            label: const Text(
-                              'TRACKLIST',
-                              style: TextStyle(
-                                fontFamily: KaarbitTheme.displayFontFamily,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.6,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+              Positioned.fill(
+                child: AmbientHeroGlow(
+                  seed: grp?.title ?? 'library',
+                  intensity: 0.14,
                 ),
-                if (grp != null) ...<Widget>[
-                  const SizedBox(width: 20),
-                  Expanded(
-                    flex: 5,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: <Widget>[
-                        Text(
-                          grp.title.toUpperCase(),
-                          textAlign: TextAlign.right,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: KaarbitTheme.editorialDisplay(
-                            fontSize: 40,
-                            letterSpacing: -1.6,
-                            height: 0.92,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          metaLine,
-                          textAlign: TextAlign.right,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: KaarbitTheme.editorialKicker(
-                            fontSize: 11,
-                            color: KaarbitTheme.textMuted,
-                            letterSpacing: 1.4,
-                          ),
-                        ),
+              ),
+              // Dark vignette gradient
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: <Color>[
+                        KaarbitTheme.canvas.withValues(alpha: 0.94),
+                        KaarbitTheme.canvas.withValues(alpha: 0.65),
+                        KaarbitTheme.canvas.withValues(alpha: 0.90),
                       ],
                     ),
                   ),
-                ],
-              ],
-            ),
+                ),
+              ),
+              if (grp != null)
+                Positioned(
+                  right: 12,
+                  bottom: 12,
+                  child: ListenableBuilder(
+                    listenable: playback,
+                    builder: (context, _) => Material(
+                      color: KaarbitTheme.canvas.withValues(alpha: 0.78),
+                      shape: const CircleBorder(
+                        side: BorderSide(color: KaarbitTheme.activeBorder),
+                      ),
+                      child: IconButton(
+                        key: const Key('library_hero_mute_pill'),
+                        tooltip: playback.isMuted ? 'Unmute' : 'Mute',
+                        iconSize: 18,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: playback.toggleMute,
+                        icon: Icon(
+                          playback.isMuted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          color: KaarbitTheme.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: isCompactHero ? 16 : 24,
+                  vertical: isCompactHero ? 16 : 20,
+                ),
+                child: isCompactHero
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            'MY LIBRARY',
+                            style: KaarbitTheme.editorialDisplay(
+                              fontSize: 32,
+                              letterSpacing: -1.4,
+                              height: 0.92,
+                            ),
+                          ),
+                          if (grp != null) ...<Widget>[
+                            const SizedBox(height: 8),
+                            Text(
+                              grp.title.toUpperCase(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: KaarbitTheme.editorialDisplay(
+                                fontSize: 24,
+                                letterSpacing: -1.0,
+                                height: 0.96,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              metaLine,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: KaarbitTheme.editorialKicker(
+                                fontSize: 10.5,
+                                color: KaarbitTheme.textMuted,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 14),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 44),
+                            child: Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                ElevatedButton.icon(
+                                  onPressed: onPlay,
+                                  style: KaarbitTheme.primaryCtaStyle(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('PLAY'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: onOpenTracklist,
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: KaarbitTheme.textPrimary,
+                                    side: const BorderSide(
+                                      color: KaarbitTheme.textPrimary,
+                                      width: 1.2,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.format_list_bulleted_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'TRACKLIST',
+                                    style: TextStyle(
+                                      fontFamily: KaarbitTheme.displayFontFamily,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.6,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    : SizedBox(
+                        height: 192,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            Expanded(
+                              flex: 5,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: <Widget>[
+                                  Text(
+                                    'MY\nLIBRARY',
+                                    style: KaarbitTheme.editorialDisplay(
+                                      fontSize: 52,
+                                      letterSpacing: -2.0,
+                                      height: 0.88,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 8,
+                                    children: <Widget>[
+                                      ElevatedButton.icon(
+                                        onPressed: onPlay,
+                                        style: KaarbitTheme.primaryCtaStyle(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 20,
+                                            vertical: 11,
+                                          ),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.play_arrow_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('PLAY'),
+                                      ),
+                                      OutlinedButton.icon(
+                                        onPressed: onOpenTracklist,
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor:
+                                              KaarbitTheme.textPrimary,
+                                          side: const BorderSide(
+                                            color: KaarbitTheme.textPrimary,
+                                            width: 1.2,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                            vertical: 11,
+                                          ),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.format_list_bulleted_rounded,
+                                          size: 16,
+                                        ),
+                                        label: const Text(
+                                          'TRACKLIST',
+                                          style: TextStyle(
+                                            fontFamily:
+                                                KaarbitTheme.displayFontFamily,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 0.6,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (grp != null) ...<Widget>[
+                              const SizedBox(width: 20),
+                              Expanded(
+                                flex: 5,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: <Widget>[
+                                    Text(
+                                      grp.title.toUpperCase(),
+                                      textAlign: TextAlign.right,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: KaarbitTheme.editorialDisplay(
+                                        fontSize: 40,
+                                        letterSpacing: -1.6,
+                                        height: 0.92,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      metaLine,
+                                      textAlign: TextAlign.right,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: KaarbitTheme.editorialKicker(
+                                        fontSize: 11,
+                                        color: KaarbitTheme.textMuted,
+                                        letterSpacing: 1.4,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

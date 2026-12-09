@@ -15,8 +15,12 @@ $env:PUB_CACHE         = Join-Path $ToolchainRoot 'pub-cache'
 $env:JAVA_HOME         = Join-Path $ToolchainRoot 'jdk'
 $env:ANDROID_HOME      = Join-Path $ToolchainRoot 'android-sdk'
 $env:ANDROID_SDK_ROOT  = $env:ANDROID_HOME
+$env:ANDROID_NDK_HOME  = Join-Path $env:ANDROID_HOME 'ndk\28.2.13676358'
+$env:ANDROID_NDK_ROOT  = $env:ANDROID_NDK_HOME
 $env:ANDROID_USER_HOME = Join-Path $ToolchainRoot 'android-user'
 $env:GRADLE_USER_HOME  = Join-Path $ToolchainRoot 'gradle-home'
+$env:VCPKG_DOWNLOADS   = Join-Path $ToolchainRoot 'vcpkg-android\downloads'
+$env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $ToolchainRoot 'vcpkg-android\bincache'
 $env:TEMP              = Join-Path $ToolchainRoot 'tmp'
 $env:TMP               = $env:TEMP
 
@@ -28,6 +32,8 @@ $DirsToCreate = @(
     $env:ANDROID_HOME,
     $env:ANDROID_USER_HOME,
     $env:GRADLE_USER_HOME,
+    $env:VCPKG_DOWNLOADS,
+    $env:VCPKG_DEFAULT_BINARY_CACHE,
     $env:TEMP
 )
 

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -5,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../l10n/app_localizations.dart';
 import '../models/milestone_models.dart';
@@ -74,17 +76,29 @@ class _MilestoneCelebrationOverlayState
         throw StateError('Failed to encode share card PNG.');
       }
       final pngBytes = byteData.buffer.asUint8List();
-      final savedUri = await FilePicker.saveFile(
-        dialogTitle: 'Save KAARBIT Milestone Share Card',
-        fileName: 'kaarbit_${milestone.milestoneKey.toLowerCase()}.png',
-        mimeType: 'image/png',
-        bytes: pngBytes,
-      );
+      final fileName = 'kaarbit_${milestone.milestoneKey.toLowerCase()}.png';
+      Uri? savedUri;
+      String? fallbackPath;
+      try {
+        savedUri = await FilePicker.saveFile(
+          dialogTitle: 'Save KAARBIT Milestone Share Card',
+          fileName: fileName,
+          mimeType: 'image/png',
+          bytes: pngBytes,
+        );
+      } catch (_) {
+        final docsDir = await getApplicationDocumentsDirectory();
+        final outFile = File('${docsDir.path}${Platform.pathSeparator}$fileName');
+        await outFile.writeAsBytes(pngBytes, flush: true);
+        fallbackPath = outFile.path;
+      }
       if (!mounted) return;
       setState(() {
-        _saveFeedback = savedUri == null
+        _saveFeedback = (savedUri == null && fallbackPath == null)
             ? null
-            : 'Saved share card PNG!';
+            : (fallbackPath != null
+                ? 'Saved share card PNG to $fallbackPath'
+                : 'Saved share card PNG!');
       });
     } catch (e) {
       if (!mounted) return;
@@ -143,135 +157,157 @@ class _MilestoneCelebrationOverlayState
                 ),
               ),
             Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 640),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: <Widget>[
-                          IconButton(
-                            tooltip: _muted ? 'Unmute chime' : 'Mute chime',
-                            onPressed: () => setState(() => _muted = !_muted),
-                            icon: Icon(
-                              _muted
-                                  ? Icons.volume_off_rounded
-                                  : Icons.volume_up_rounded,
-                              color: KaarbitTheme.textMuted,
+              child: SafeArea(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isCompact = constraints.maxWidth < 420;
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.all(isCompact ? 16 : 24),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: <Widget>[
+                                IconButton(
+                                  tooltip:
+                                      _muted ? 'Unmute chime' : 'Mute chime',
+                                  onPressed: () =>
+                                      setState(() => _muted = !_muted),
+                                  icon: Icon(
+                                    _muted
+                                        ? Icons.volume_off_rounded
+                                        : Icons.volume_up_rounded,
+                                    color: KaarbitTheme.textMuted,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
-                      RepaintBoundary(
-                        key: _shareCardKey,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: Container(
-                            width: 420,
-                            decoration: BoxDecoration(
-                              color: KaarbitTheme.surface,
-                              border: Border.all(color: KaarbitTheme.border),
-                            ),
-                            child: Container(
-                              decoration: const BoxDecoration(
-                                border: Border(
-                                  top: BorderSide(
-                                    color: KaarbitTheme.accent,
-                                    width: 5,
-                                  ),
-                                  left: BorderSide(
-                                    color: KaarbitTheme.accent,
-                                    width: 5,
-                                  ),
-                                ),
-                              ),
-                              padding: const EdgeInsets.all(28),
-                              child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Text(
-                                'KAARBIT • CREATOR MILESTONE',
-                                style: KaarbitTheme.editorialKicker(
-                                  fontSize: 11,
-                                  color: KaarbitTheme.textMuted,
-                                  letterSpacing: 2.0,
-                                ),
-                              ),
-                              const SizedBox(height: 18),
-                              Transform.rotate(
-                                angle: -0.035,
-                                child: Text(
-                                  milestone.headline,
-                                  style: KaarbitTheme.editorialDisplay(
-                                    fontSize: 44,
-                                    letterSpacing: -1.6,
-                                    height: 0.92,
-                                    color: KaarbitTheme.textPrimary,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              Text(
-                                milestone.subtitle,
-                                style: const TextStyle(
-                                  color: KaarbitTheme.textMuted,
-                                  fontSize: 14,
-                                  height: 1.45,
-                                ),
-                              ),
-                              const SizedBox(height: 22),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: KaarbitTheme.accent,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: <Widget>[
-                                    Flexible(
-                                      child: Text(
-                                        artistName.toUpperCase(),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: KaarbitTheme.textOnAccent,
-                                          fontWeight: FontWeight.w900,
-                                          fontSize: 12,
-                                          letterSpacing: 0.6,
+                            RepaintBoundary(
+                              key: _shareCardKey,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 420),
+                                  child: Container(
+                                    width: double.infinity,
+                                    decoration: BoxDecoration(
+                                      color: KaarbitTheme.surface,
+                                      border:
+                                          Border.all(color: KaarbitTheme.border),
+                                    ),
+                                    child: Container(
+                                      decoration: const BoxDecoration(
+                                        border: Border(
+                                          top: BorderSide(
+                                            color: KaarbitTheme.accent,
+                                            width: 5,
+                                          ),
+                                          left: BorderSide(
+                                            color: KaarbitTheme.accent,
+                                            width: 5,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
-                                        shareLink,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: KaarbitTheme.textOnAccent,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 11,
-                                        ),
+                                      padding:
+                                          EdgeInsets.all(isCompact ? 18 : 28),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          Text(
+                                            'KAARBIT • CREATOR MILESTONE',
+                                            style: KaarbitTheme.editorialKicker(
+                                              fontSize: 11,
+                                              color: KaarbitTheme.textMuted,
+                                              letterSpacing: 2.0,
+                                            ),
+                                          ),
+                                          SizedBox(height: isCompact ? 12 : 18),
+                                          Transform.rotate(
+                                            angle: -0.035,
+                                            child: Text(
+                                              milestone.headline,
+                                              style:
+                                                  KaarbitTheme.editorialDisplay(
+                                                fontSize: isCompact ? 32 : 44,
+                                                letterSpacing: -1.6,
+                                                height: 0.92,
+                                                color: KaarbitTheme.textPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                          SizedBox(height: isCompact ? 12 : 16),
+                                          Text(
+                                            milestone.subtitle,
+                                            style: const TextStyle(
+                                              color: KaarbitTheme.textMuted,
+                                              fontSize: 14,
+                                              height: 1.45,
+                                            ),
+                                          ),
+                                          SizedBox(height: isCompact ? 16 : 22),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 8,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: KaarbitTheme.accent,
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment
+                                                      .spaceBetween,
+                                              children: <Widget>[
+                                                Flexible(
+                                                  child: Text(
+                                                    artistName.toUpperCase(),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      color: KaarbitTheme
+                                                          .textOnAccent,
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      fontSize: 12,
+                                                      letterSpacing: 0.6,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Flexible(
+                                                  child: Text(
+                                                    shareLink,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      color: KaarbitTheme
+                                                          .textOnAccent,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                  ],
+                                  ),
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                            ),
                       if (_saveFeedback != null) ...<Widget>[
                         const SizedBox(height: 10),
                         Text(
@@ -308,6 +344,9 @@ class _MilestoneCelebrationOverlayState
                       ),
                     ],
                   ),
+                ),
+              );
+                  },
                 ),
               ),
             ),

@@ -72,6 +72,7 @@ class SpotlightBillboard extends StatefulWidget {
 class _SpotlightBillboardState extends State<SpotlightBillboard> {
   int _pageIndex = 0;
   int _slideDirection = 1;
+  int _activePageSize = SpotlightBillboard.pageSize;
   bool _isHovered = false;
   String _lastCategory = '';
   Timer? _rotationTimer;
@@ -118,9 +119,10 @@ class _SpotlightBillboardState extends State<SpotlightBillboard> {
     super.dispose();
   }
 
-  int _pageCountFor(int length) {
-    if (length <= 0) return 0;
-    return ((length - 1) ~/ SpotlightBillboard.pageSize) + 1;
+  int _pageCountFor(int length, [int? pageSizeOverride]) {
+    final size = pageSizeOverride ?? _activePageSize;
+    if (length <= 0 || size <= 0) return 0;
+    return ((length - 1) ~/ size) + 1;
   }
 
   void _onAppStateChanged() {
@@ -228,65 +230,90 @@ class _SpotlightBillboardState extends State<SpotlightBillboard> {
     final items = widget.appState.spotlightItems;
     final category = widget.appState.spotlightCategory;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final pageCount = _pageCountFor(items.length);
-    final clampedPage = pageCount > 0 ? _pageIndex.clamp(0, pageCount - 1) : 0;
-    final start = clampedPage * SpotlightBillboard.pageSize;
-    final end = math.min(start + SpotlightBillboard.pageSize, items.length);
-    final pageItems =
-        items.isEmpty ? const <SpotlightChartItem>[] : items.sublist(start, end);
 
-    return MouseRegion(
-      key: const Key('spotlight_billboard_hover_region'),
-      onEnter: (_) => _setHovered(true),
-      onExit: (_) => _setHovered(false),
-      child: GestureDetector(
-        key: const Key('spotlight_billboard_surface_tap'),
-        behavior: HitTestBehavior.opaque,
-        onTap: _handleOpenFullChart,
-        child: Container(
-          key: const Key('spotlight_billboard'),
-          margin: const EdgeInsets.only(bottom: 18),
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: KaarbitTheme.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: KaarbitTheme.border),
-          ),
-          child: Container(
-            decoration: const BoxDecoration(
-              border: Border(
-                top: BorderSide(color: KaarbitTheme.accent, width: 3),
-                left: BorderSide(color: KaarbitTheme.accent, width: 4),
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final isCompactMobile = outerConstraints.maxWidth < 560;
+        final effectivePageSize =
+            isCompactMobile ? 2 : SpotlightBillboard.pageSize;
+        if (_activePageSize != effectivePageSize) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            setState(() {
+              _activePageSize = effectivePageSize;
+              final nextCount = _pageCountFor(
+                widget.appState.spotlightItems.length,
+                effectivePageSize,
+              );
+              if (nextCount > 0 && _pageIndex >= nextCount) {
+                _pageIndex = 0;
+              }
+            });
+            _syncRotationTimer();
+          });
+        }
+
+        final pageCount = _pageCountFor(items.length, effectivePageSize);
+        final clampedPage =
+            pageCount > 0 ? _pageIndex.clamp(0, pageCount - 1) : 0;
+        final start = clampedPage * effectivePageSize;
+        final end = math.min(start + effectivePageSize, items.length);
+        final pageItems = items.isEmpty
+            ? const <SpotlightChartItem>[]
+            : items.sublist(start, end);
+
+        return MouseRegion(
+          key: const Key('spotlight_billboard_hover_region'),
+          onEnter: (_) => _setHovered(true),
+          onExit: (_) => _setHovered(false),
+          child: GestureDetector(
+            key: const Key('spotlight_billboard_surface_tap'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _handleOpenFullChart,
+            child: Container(
+              key: const Key('spotlight_billboard'),
+              margin: const EdgeInsets.only(bottom: 18),
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: KaarbitTheme.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: KaarbitTheme.border),
               ),
-            ),
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 10,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+              child: Container(
+                decoration: const BoxDecoration(
+                  border: Border(
+                    top: BorderSide(color: KaarbitTheme.accent, width: 3),
+                    left: BorderSide(color: KaarbitTheme.accent, width: 4),
+                  ),
+                ),
+                padding: EdgeInsets.all(isCompactMobile ? 12 : 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        key: const Key('spotlight_billboard_header_tap'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _handleOpenFullChart,
-                        child: Wrap(
-                          spacing: 10,
-                          runSpacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: <Widget>[
-                            Text(
-                              l10n.spotlightTitle,
-                              style: KaarbitTheme.editorialDisplay(
-                                fontSize: 28,
-                                letterSpacing: -0.9,
-                              ),
-                            ),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            key: const Key('spotlight_billboard_header_tap'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _handleOpenFullChart,
+                            child: Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: <Widget>[
+                                Text(
+                                  l10n.spotlightTitle,
+                                  style: KaarbitTheme.editorialDisplay(
+                                    fontSize: isCompactMobile ? 22 : 28,
+                                    letterSpacing: -0.9,
+                                  ),
+                                ),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
@@ -528,45 +555,59 @@ class _SpotlightBillboardState extends State<SpotlightBillboard> {
                             ),
                           ),
                         ],
-                        const Spacer(),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: List<Widget>.generate(pageCount, (i) {
-                            final isActive = i == clampedPage;
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 3),
-                              child: InkWell(
-                                key: Key('spotlight_page_dot_$i'),
-                                borderRadius: BorderRadius.circular(999),
-                                onTap: () => _goToPage(i),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 2,
-                                    vertical: 4,
-                                  ),
-                                  child: AnimatedContainer(
-                                    duration: reducedMotion
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 180),
-                                    width: isActive ? 18 : 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      color: isActive
-                                          ? KaarbitTheme.accentHover
-                                          : KaarbitTheme.hairline,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: List<Widget>.generate(pageCount, (i) {
+                                  final isActive = i == clampedPage;
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                                    child: InkWell(
+                                      key: Key('spotlight_page_dot_$i'),
                                       borderRadius: BorderRadius.circular(999),
+                                      onTap: () => _goToPage(i),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 2,
+                                          vertical: 4,
+                                        ),
+                                        child: AnimatedContainer(
+                                          duration: reducedMotion
+                                              ? Duration.zero
+                                              : const Duration(milliseconds: 180),
+                                          width: isActive ? 16 : 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            color: isActive
+                                                ? KaarbitTheme.accentHover
+                                                : KaarbitTheme.hairline,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
+                                  );
+                                }),
                               ),
-                            );
-                          }),
+                            ),
+                          ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 4),
                         IconButton(
                           key: const Key('spotlight_page_prev_btn'),
                           tooltip: 'Previous',
                           visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
                           iconSize: 18,
                           onPressed: () => _stepPage(-1),
                           icon: const Icon(Icons.chevron_left_rounded),
@@ -575,6 +616,11 @@ class _SpotlightBillboardState extends State<SpotlightBillboard> {
                           key: const Key('spotlight_page_next_btn'),
                           tooltip: 'Next',
                           visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
                           iconSize: 18,
                           onPressed: () => _stepPage(1),
                           icon: const Icon(Icons.chevron_right_rounded),
@@ -588,6 +634,8 @@ class _SpotlightBillboardState extends State<SpotlightBillboard> {
           ),
         ),
       ),
+        );
+      },
     );
   }
 }
@@ -642,217 +690,254 @@ class SpotlightChartRow extends StatelessWidget {
         key: Key('${keyPrefix}_row_${item.packId}_${item.trackIndex}'),
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: KaarbitTheme.hairlineSoft),
-          ),
-          child: Row(
-            children: <Widget>[
-              SizedBox(
-                width: 40,
-                child: Text(
-                  rankText,
-                  textAlign: TextAlign.center,
-                  style: KaarbitTheme.editorialDisplay(
-                    fontSize: 30,
-                    letterSpacing: -1.4,
-                    color: KaarbitTheme.textPrimary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: CoverArtwork(
-                    coverArtB64: item.coverArtB64,
-                    isVideo: item.isMovie,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: KaarbitTheme.textPrimary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13.5,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isCompactRow = constraints.maxWidth < 460;
+            final redownloadButton = (isOwned && needsRedownload)
+                ? Tooltip(
+                    message: canRedownload
+                        ? (item.isKaarbitHosted
+                            ? 'Restore & Re-download from KAARBIT Spotlight'
+                            : 'Restore & Re-download')
+                        : 'Creator Offline',
+                    child: ElevatedButton.icon(
+                      key: Key(
+                        '${keyPrefix}_redownload_${item.packId}_${item.trackIndex}',
+                      ),
+                      onPressed: (!canRedownload || isDownloading)
+                          ? null
+                          : onRedownload,
+                      style: KaarbitTheme.primaryCtaStyle(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                      icon: const Icon(Icons.cloud_download_rounded, size: 14),
+                      label: Text(
+                        isDownloading ? 'Downloading...' : 'Re-download',
+                        style: const TextStyle(fontSize: 11),
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${item.artistName} • ${KaarbitTheme.formatUsdCents(item.priceCents)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: KaarbitTheme.textMuted,
-                        fontSize: 11.5,
-                      ),
+                  )
+                : null;
+            final playButton = IconButton(
+              key: Key('${keyPrefix}_play_${item.packId}_${item.trackIndex}'),
+              tooltip: 'Preview',
+              onPressed: onPlayPreview,
+              visualDensity:
+                  isCompactRow ? VisualDensity.compact : VisualDensity.standard,
+              icon: const Icon(
+                Icons.play_circle_filled_rounded,
+                color: KaarbitTheme.accentHover,
+                size: 26,
+              ),
+            );
+            final wishlistButton = OutlinedButton.icon(
+              key: Key(
+                '${keyPrefix}_wishlist_${item.packId}_${item.trackIndex}',
+              ),
+              onPressed: onToggleWishlist,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: item.isWishlisted
+                    ? KaarbitTheme.accent
+                    : Colors.transparent,
+                foregroundColor: item.isWishlisted
+                    ? KaarbitTheme.textOnAccent
+                    : KaarbitTheme.textPrimary,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: const Size(0, 32),
+              ),
+              icon: Icon(
+                item.isWishlisted
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                size: 15,
+              ),
+              label: Text(
+                '${item.wishlistCount}',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            );
+
+            final infoColumn = Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: KaarbitTheme.textPrimary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
                     ),
-                    if (moveText.isNotEmpty ||
-                        item.isKaarbitHosted ||
-                        (isOwned && !needsRedownload)) ...<Widget>[
-                      const SizedBox(height: 5),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: <Widget>[
-                          if (moveText.isNotEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${item.artistName} • ${KaarbitTheme.formatUsdCents(item.priceCents)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: KaarbitTheme.textMuted,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                  if (moveText.isNotEmpty ||
+                      item.isKaarbitHosted ||
+                      (isOwned && !needsRedownload)) ...<Widget>[
+                    const SizedBox(height: 5),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: <Widget>[
+                        if (moveText.isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KaarbitTheme.ownedGreen
+                                  .withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
                                 color: KaarbitTheme.ownedGreen
-                                    .withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: KaarbitTheme.ownedGreen
-                                      .withValues(alpha: 0.5),
-                                ),
-                              ),
-                              child: Text(
-                                moveText,
-                                style: const TextStyle(
-                                  color: KaarbitTheme.ownedGreen,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                ),
+                                    .withValues(alpha: 0.5),
                               ),
                             ),
-                          if (item.isKaarbitHosted)
-                            Container(
-                              key: hostedBadgeKey,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: KaarbitTheme.accent,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                hostedLabel,
-                                style: const TextStyle(
-                                  color: KaarbitTheme.textOnAccent,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 0.5,
-                                ),
+                            child: Text(
+                              moveText,
+                              style: const TextStyle(
+                                color: KaarbitTheme.ownedGreen,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
                               ),
                             ),
-                          if (isOwned && !needsRedownload)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: KaarbitTheme.ownedTintBg,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: KaarbitTheme.ownedGreen
-                                      .withValues(alpha: 0.55),
-                                ),
-                              ),
-                              child: const Text(
-                                'OWNED',
-                                style: TextStyle(
-                                  color: KaarbitTheme.ownedTintText,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
+                          ),
+                        if (item.isKaarbitHosted)
+                          Container(
+                            key: hostedBadgeKey,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KaarbitTheme.accent,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              hostedLabel,
+                              style: const TextStyle(
+                                color: KaarbitTheme.textOnAccent,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.5,
                               ),
                             ),
-                        ],
-                      ),
-                    ],
+                          ),
+                        if (isOwned && !needsRedownload)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KaarbitTheme.ownedTintBg,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: KaarbitTheme.ownedGreen
+                                    .withValues(alpha: 0.55),
+                              ),
+                            ),
+                            child: const Text(
+                              'OWNED',
+                              style: TextStyle(
+                                color: KaarbitTheme.ownedTintText,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
-                ),
+                ],
               ),
-              if (isOwned && needsRedownload) ...<Widget>[
-                Tooltip(
-                  message: canRedownload
-                      ? (item.isKaarbitHosted
-                          ? 'Restore & Re-download from KAARBIT Spotlight'
-                          : 'Restore & Re-download')
-                      : 'Creator Offline',
-                  child: ElevatedButton.icon(
-                    key: Key(
-                      '${keyPrefix}_redownload_${item.packId}_${item.trackIndex}',
-                    ),
-                    onPressed: (!canRedownload || isDownloading)
-                        ? null
-                        : onRedownload,
-                    style: KaarbitTheme.primaryCtaStyle(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
+            );
+
+            return Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompactRow ? 10 : 12,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: KaarbitTheme.hairlineSoft),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      SizedBox(
+                        width: isCompactRow ? 32 : 40,
+                        child: Text(
+                          rankText,
+                          textAlign: TextAlign.center,
+                          style: KaarbitTheme.editorialDisplay(
+                            fontSize: isCompactRow ? 24 : 30,
+                            letterSpacing: -1.4,
+                            color: KaarbitTheme.textPrimary,
+                          ),
+                        ),
                       ),
-                    ),
-                    icon: const Icon(Icons.cloud_download_rounded, size: 14),
-                    label: Text(
-                      isDownloading ? 'Downloading...' : 'Re-download',
-                      style: const TextStyle(fontSize: 11),
-                    ),
+                      const SizedBox(width: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: SizedBox(
+                          width: isCompactRow ? 40 : 44,
+                          height: isCompactRow ? 40 : 44,
+                          child: CoverArtwork(
+                            coverArtB64: item.coverArtB64,
+                            isVideo: item.isMovie,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      infoColumn,
+                      if (!isCompactRow && redownloadButton != null) ...<Widget>[
+                        redownloadButton,
+                        const SizedBox(width: 6),
+                      ],
+                      playButton,
+                      if (!isCompactRow) wishlistButton,
+                    ],
                   ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              IconButton(
-                key: Key('${keyPrefix}_play_${item.packId}_${item.trackIndex}'),
-                tooltip: 'Preview',
-                onPressed: onPlayPreview,
-                icon: const Icon(
-                  Icons.play_circle_filled_rounded,
-                  color: KaarbitTheme.accentHover,
-                  size: 26,
-                ),
+                  if (isCompactRow) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        ?redownloadButton,
+                        wishlistButton,
+                      ],
+                    ),
+                  ],
+                ],
               ),
-              OutlinedButton.icon(
-                key: Key(
-                  '${keyPrefix}_wishlist_${item.packId}_${item.trackIndex}',
-                ),
-                onPressed: onToggleWishlist,
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: item.isWishlisted
-                      ? KaarbitTheme.accent
-                      : Colors.transparent,
-                  foregroundColor: item.isWishlisted
-                      ? KaarbitTheme.textOnAccent
-                      : KaarbitTheme.textPrimary,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  minimumSize: const Size(0, 32),
-                ),
-                icon: Icon(
-                  item.isWishlisted
-                      ? Icons.favorite_rounded
-                      : Icons.favorite_border_rounded,
-                  size: 15,
-                ),
-                label: Text(
-                  '${item.wishlistCount}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

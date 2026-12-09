@@ -81,65 +81,84 @@ class KaarbitDownloadProgressCard extends StatelessWidget {
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: KaarbitTheme.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: KaarbitTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompactWidth = constraints.maxWidth < 400;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: KaarbitTheme.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: KaarbitTheme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const Icon(
-                Icons.downloading_rounded,
-                size: 17,
-                color: KaarbitTheme.ownedGreen,
+              Row(
+                children: <Widget>[
+                  const Icon(
+                    Icons.downloading_rounded,
+                    size: 17,
+                    color: KaarbitTheme.ownedGreen,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      headline,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: KaarbitTheme.tabularMetric(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: KaarbitTheme.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (!isCompactWidth && metaParts.isNotEmpty) ...<Widget>[
+                    const SizedBox(width: 10),
+                    Text(
+                      metaParts.join(' • '),
+                      style: KaarbitTheme.tabularMetric(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: KaarbitTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  headline,
+              if (isCompactWidth && metaParts.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                Text(
+                  metaParts.join(' • '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: KaarbitTheme.tabularMetric(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: KaarbitTheme.textPrimary,
-                  ),
-                ),
-              ),
-              if (metaParts.isNotEmpty) ...<Widget>[
-                const SizedBox(width: 10),
-                Text(
-                  metaParts.join(' • '),
-                  style: KaarbitTheme.tabularMetric(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: KaarbitTheme.textMuted,
                   ),
                 ),
               ],
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: progress.hasDeterminateProgress
+                      ? progress.fraction
+                      : null,
+                  minHeight: 5,
+                  backgroundColor: KaarbitTheme.elevated,
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                    KaarbitTheme.ownedGreen,
+                  ),
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              value:
-                  progress.hasDeterminateProgress ? progress.fraction : null,
-              minHeight: 5,
-              backgroundColor: KaarbitTheme.elevated,
-              valueColor: const AlwaysStoppedAnimation<Color>(
-                KaarbitTheme.ownedGreen,
-              ),
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

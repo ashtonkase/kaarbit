@@ -1,4 +1,4 @@
-package ng.kaarbit.kaarbit_app
+package ng.kaarbit.app
 
 import io.flutter.embedding.android.FlutterActivity
 

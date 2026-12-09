@@ -125,16 +125,25 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
               if (matchedStore != null)
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
-                  child: OutlinedButton.icon(
-                    onPressed: () => _openCreatorStore(pk),
-                    icon: const Icon(Icons.storefront_rounded, size: 16),
-                    label: Text(l10n.heroVisitStore),
-                  ),
+                  child: (MediaQuery.maybeSizeOf(context)?.width ?? 0) > 0 &&
+                          MediaQuery.maybeSizeOf(context)!.width < 480
+                      ? IconButton(
+                          tooltip: l10n.heroVisitStore,
+                          onPressed: () => _openCreatorStore(pk),
+                          icon: const Icon(Icons.storefront_rounded, size: 20),
+                        )
+                      : OutlinedButton.icon(
+                          onPressed: () => _openCreatorStore(pk),
+                          icon: const Icon(Icons.storefront_rounded, size: 16),
+                          label: Text(l10n.heroVisitStore),
+                        ),
                 ),
             ],
           ),
-          body: LayoutBuilder(
-            builder: (context, constraints) {
+          body: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
               final isWide = constraints.maxWidth >= 880;
               return SingleChildScrollView(
                 padding: EdgeInsets.symmetric(
@@ -199,6 +208,7 @@ class _PackDetailScreenState extends State<PackDetailScreen> {
               );
             },
           ),
+        ),
         );
       },
     );

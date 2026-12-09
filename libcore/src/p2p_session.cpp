@@ -1544,6 +1544,8 @@ void NodeEngine::handle_incoming_sdp_offer(
             .type = "sdp_answer",
             .target_peer_id = from_peer_id,
             .sdp = std::string(desc),
+            .candidate = {},
+            .sdp_mid = {},
             .pack_id = pack_id,
             .receipt_id = receipt_id,
         }));
@@ -1557,6 +1559,7 @@ void NodeEngine::handle_incoming_sdp_offer(
         (void)eng->send_ws_text(to_json(WsOutboundSignal{
             .type = "ice_candidate",
             .target_peer_id = from_peer_id,
+            .sdp = {},
             .candidate = std::string(cand),
             .sdp_mid = cand.mid(),
             .pack_id = pack_id,
@@ -2216,11 +2219,11 @@ void NodeEngine::announce_all_relay_packs() {
         }
     }
     for (const auto& pid : pack_ids) {
-        (void)send_ws_text(to_json(WsOutboundAnnouncePack{
-            .type = "announce_pack",
-            .pack_id = pid,
-            .role = "relay",
-        }));
+        WsOutboundAnnouncePack msg{};
+        msg.type = "announce_pack";
+        msg.pack_id = pid;
+        msg.role = "relay";
+        (void)send_ws_text(to_json(msg));
     }
 }
 
@@ -2271,11 +2274,11 @@ bool NodeEngine::store_relay_canonical_blob(
     }
 
     if (should_announce && ensure_ws_connected()) {
-        (void)send_ws_text(to_json(WsOutboundAnnouncePack{
-            .type = "announce_pack",
-            .pack_id = pack_id,
-            .role = "relay",
-        }));
+        WsOutboundAnnouncePack msg{};
+        msg.type = "announce_pack";
+        msg.pack_id = pack_id;
+        msg.role = "relay";
+        (void)send_ws_text(to_json(msg));
     }
     return true;
 }
@@ -2304,6 +2307,9 @@ int NodeEngine::relay_configure(bool enabled, std::uint32_t max_upload_kbps, std
     (void)send_ws_text(to_json(WsOutboundUnannouncePack{
         .type = "unannounce_pack",
         .pack_id = "",
+        .peer_id = {},
+        .seller_id = {},
+        .store_id = {},
         .role = "relay",
     }));
     return 0;
@@ -2501,6 +2507,8 @@ int NodeEngine::buyer_pull_pack(
                 .type = "sdp_offer",
                 .target_peer_id = target_peer_id,
                 .sdp = std::string(desc),
+                .candidate = {},
+                .sdp_mid = {},
                 .pack_id = pack_id,
                 .receipt_id = receipt_id,
             }));
@@ -2514,6 +2522,7 @@ int NodeEngine::buyer_pull_pack(
             (void)eng->send_ws_text(to_json(WsOutboundSignal{
                 .type = "ice_candidate",
                 .target_peer_id = target_peer_id,
+                .sdp = {},
                 .candidate = std::string(cand),
                 .sdp_mid = cand.mid(),
                 .pack_id = pack_id,

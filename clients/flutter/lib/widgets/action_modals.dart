@@ -21,12 +21,13 @@ Future<void> showRateSellerModal({
       builder: (context, setState) {
         return AlertDialog(
           title: const Text('Rate Seller'),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
                 Text(
                   'Pack: $packTitle',
                   style: const TextStyle(fontWeight: FontWeight.w700),
@@ -88,6 +89,7 @@ Future<void> showRateSellerModal({
                 ],
               ],
             ),
+          ),
           ),
           actions: <Widget>[
             TextButton(
@@ -159,12 +161,13 @@ Future<void> showReportAbuseModal({
       builder: (context, setState) {
         return AlertDialog(
           title: const Text('Report Abuse'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
                 Text(
                   'Pack: $packTitle',
                   style: const TextStyle(fontWeight: FontWeight.w700),
@@ -213,6 +216,7 @@ Future<void> showReportAbuseModal({
                 ],
               ],
             ),
+          ),
           ),
           actions: <Widget>[
             TextButton(
@@ -292,12 +296,13 @@ Future<void> showLibraryDeleteModal({
       builder: (context, setState) {
         return AlertDialog(
           title: const Text('Remove from Library'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
                 Text(
                   'Pack: $packTitle',
                   style: const TextStyle(fontWeight: FontWeight.w700),
@@ -334,6 +339,7 @@ Future<void> showLibraryDeleteModal({
                 ],
               ],
             ),
+          ),
           ),
           actions: <Widget>[
             TextButton(

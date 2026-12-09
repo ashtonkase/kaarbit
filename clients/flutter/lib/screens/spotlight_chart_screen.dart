@@ -111,13 +111,17 @@ class _SpotlightChartScreenState extends State<SpotlightChartScreen> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        l10n.spotlightUpdatedLive,
-                        style: const TextStyle(
-                          color: KaarbitTheme.ownedTintText,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.0,
+                      Flexible(
+                        child: Text(
+                          l10n.spotlightUpdatedLive,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: KaarbitTheme.ownedTintText,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.0,
+                          ),
                         ),
                       ),
                     ],
@@ -133,17 +137,22 @@ class _SpotlightChartScreenState extends State<SpotlightChartScreen> {
               ),
             ],
           ),
-          body: RefreshIndicator(
-            onRefresh: () => appState.refreshSpotlight(),
-            child: CustomScrollView(
-              slivers: <Widget>[
-                SliverToBoxAdapter(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1120),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 20, 24, 14),
-                        child: Column(
+          body: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final hPad = constraints.maxWidth < 600 ? 14.0 : 24.0;
+                return RefreshIndicator(
+                  onRefresh: () => appState.refreshSpotlight(),
+                  child: CustomScrollView(
+                    slivers: <Widget>[
+                      SliverToBoxAdapter(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1120),
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 14),
+                              child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
                             Container(
@@ -316,7 +325,7 @@ class _SpotlightChartScreenState extends State<SpotlightChartScreen> {
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 1120),
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 32),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               vertical: 20,
@@ -342,7 +351,7 @@ class _SpotlightChartScreenState extends State<SpotlightChartScreen> {
                   )
                 else
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+                    padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 32),
                     sliver: SliverList.separated(
                       itemCount: items.length,
                       separatorBuilder: (_, _) => const SizedBox(height: 10),
@@ -407,8 +416,11 @@ class _SpotlightChartScreenState extends State<SpotlightChartScreen> {
                   ),
               ],
             ),
-          ),
-        );
+          );
+        },
+      ),
+    ),
+  );
       },
     );
   }

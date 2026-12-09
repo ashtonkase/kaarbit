@@ -300,14 +300,14 @@ class KaarbitTheme {
             return const TextStyle(
               fontFamily: bodyFontFamily,
               color: textPrimary,
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
             );
           }
           return const TextStyle(
             fontFamily: bodyFontFamily,
             color: textMuted,
-            fontSize: 12,
+            fontSize: 11,
             fontWeight: FontWeight.w500,
           );
         }),

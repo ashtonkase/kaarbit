@@ -125,26 +125,40 @@ class _WatermarkScreenState extends State<WatermarkScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: TextField(
-                          key: const Key('watermark_wav_input'),
-                          controller: _mediaPathCtrl,
-                          decoration: const InputDecoration(
-                            hintText:
-                                'Select or enter path to a video or audio file (.mp4, .mkv, .wav, .mp3, .flac...)',
-                          ),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final field = TextField(
+                        key: const Key('watermark_wav_input'),
+                        controller: _mediaPathCtrl,
+                        decoration: const InputDecoration(
+                          hintText:
+                              'Select or enter path to a video or audio file (.mp4, .mkv, .wav, .mp3, .flac...)',
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      OutlinedButton.icon(
+                      );
+                      final btn = OutlinedButton.icon(
                         key: const Key('watermark_browse_btn'),
                         onPressed: _checking ? null : _browseMedia,
                         icon: const Icon(Icons.folder_open_rounded, size: 16),
                         label: const Text('Browse Media...'),
-                      ),
-                    ],
+                      );
+                      if (constraints.maxWidth < 480) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            field,
+                            const SizedBox(height: 10),
+                            Align(alignment: Alignment.centerLeft, child: btn),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: <Widget>[
+                          Expanded(child: field),
+                          const SizedBox(width: 12),
+                          btn,
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 16),
                   ElevatedButton.icon(

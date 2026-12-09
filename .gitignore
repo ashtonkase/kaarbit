@@ -31,3 +31,6 @@ clients/flutter/android/key.properties
 # Local toolchains (Flutter, JDK, Android SDK/NDK, Gradle/Pub caches)
 .toolchains/
 
+# Generated Android native libcore.so (rebuilt via scripts/build_android_libcore.ps1)
+clients/flutter/android/app/src/main/jniLibs/
+

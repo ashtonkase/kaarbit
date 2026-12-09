@@ -147,20 +147,25 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final discoverPacks = state.discoverPacks;
     final seriesList = state.seriesList;
 
-    return RefreshIndicator(
-      onRefresh: () async {
-        await state.refreshDiscover();
-        await state.refreshSeries(silent: true);
-      },
-      child: CustomScrollView(
-        slivers: <Widget>[
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  if (MediaQuery.of(context).size.width < 900) ...<Widget>[
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final isNarrow = outerConstraints.maxWidth < 600;
+        final hPad = isNarrow ? 14.0 : 24.0;
+        final railCardWidth = math.min(310.0, math.max(220.0, outerConstraints.maxWidth - 40.0));
+        return RefreshIndicator(
+          onRefresh: () async {
+            await state.refreshDiscover();
+            await state.refreshSeries(silent: true);
+          },
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(hPad, isNarrow ? 14 : 20, hPad, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (outerConstraints.maxWidth < 900) ...<Widget>[
                     TextField(
                       controller: _mobileSearchController,
                       onSubmitted: state.setSearchQuery,
@@ -284,7 +289,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         return StaggeredEntrance(
                           index: idx,
                           child: SizedBox(
-                            width: 310,
+                            width: railCardWidth,
                             child: LiveStoreCard(
                               key: Key('discover_live_store_${st.storeId}'),
                               store: st,
@@ -321,7 +326,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       itemBuilder: (context, idx) {
                         final s = seriesList[idx];
                         return SizedBox(
-                          width: 310,
+                          width: railCardWidth,
                           child: HoverLiftCard(
                             onTap: () => state.inspectSeries(s),
                             padding: const EdgeInsets.all(12),
@@ -381,12 +386,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   Row(
                     children: <Widget>[
                       Expanded(child: _RailHeader(title: l10n.browseCatalogTitle)),
-                      Text(
-                        '${discoverPacks.length} ${discoverPacks.length == 1 ? 'release' : 'releases'} online',
-                        style: const TextStyle(
-                          color: KaarbitTheme.textMuted,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '${discoverPacks.length} ${discoverPacks.length == 1 ? 'release' : 'releases'} online',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: KaarbitTheme.textMuted,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
                     ],
@@ -539,7 +549,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             )
           else if (discoverPacks.isNotEmpty)
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(24, 6, 24, 32),
+              padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 32),
               sliver: SliverLayoutBuilder(
                 builder: (context, constraints) {
                   const maxExtent = 276.0;
@@ -629,6 +639,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             ),
         ],
       ),
+        );
+      },
     );
   }
 
@@ -900,7 +912,7 @@ class _EditorialHeroShowcase extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 680;
+        final isWide = constraints.maxWidth >= 900;
         final isCompactEmpty = featPack == null && featSeries == null;
 
         final textBlock = Column(
@@ -1114,7 +1126,12 @@ class _EditorialHeroShowcase extends StatelessWidget {
                 width: 1.0,
               ),
             ),
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+            padding: EdgeInsets.fromLTRB(
+              constraints.maxWidth < 480 ? 16 : 24,
+              18,
+              constraints.maxWidth < 480 ? 16 : 24,
+              18,
+            ),
             child: textBlock,
           );
         }

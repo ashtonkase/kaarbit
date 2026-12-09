@@ -208,8 +208,9 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
                       ),
                     ],
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: <Widget>[
                       OutlinedButton.icon(
                         onPressed: () async {
@@ -225,7 +226,6 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
                         icon: const Icon(Icons.refresh_rounded, size: 16),
                         label: const Text('Refresh'),
                       ),
-                      const SizedBox(width: 8),
                       ElevatedButton.icon(
                         onPressed: _exportCsv,
                         icon: const Icon(Icons.download_rounded, size: 16),
@@ -269,8 +269,10 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: <Widget>[
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: <Widget>[
                       const Text(
                         'Autonomous Paystack Payouts',
@@ -279,7 +281,6 @@ class _PayoutsScreenState extends State<PayoutsScreen> {
                           fontWeight: FontWeight.w800,
                         ),
                       ),
-                      const SizedBox(width: 10),
                       Container(
                         key: const Key('payout_bank_status_badge'),
                         padding: const EdgeInsets.symmetric(
